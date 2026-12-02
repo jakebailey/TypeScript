@@ -1382,6 +1382,8 @@ func (t *UniqueESSymbolType) setName(name ast.SymbolName) {
 	t.data[1] = uint32(name >> 32)
 }
 
+func (t *UniqueESSymbolType) Name() ast.SymbolName { return t.name() }
+
 // ConstrainedType (type with computed base constraint)
 
 type ConstrainedType struct {
@@ -2107,6 +2109,8 @@ func (t *UnionType) setConstituentMap(c *Checker, v map[TypeId]TypeId) {
 	t.union(c).constituentMap = v
 }
 
+func (t *UnionType) Origin(c *Checker) *Type { return t.origin(c) }
+
 // IntersectionType: the resolved apparent type in word 2.
 
 type IntersectionType struct {
@@ -2300,6 +2304,14 @@ type ConditionalRoot struct {
 	alias               *TypeAlias
 }
 
+func (r *ConditionalRoot) Node() ast.Node                { return r.node.Node }
+func (r *ConditionalRoot) CheckType() TypeId             { return r.checkType }
+func (r *ConditionalRoot) ExtendsType() TypeId           { return r.extendsType }
+func (r *ConditionalRoot) IsDistributive() bool          { return r.isDistributive }
+func (r *ConditionalRoot) InferTypeParameters() []TypeId { return r.inferTypeParameters }
+func (r *ConditionalRoot) OuterTypeParameters() []TypeId { return r.outerTypeParameters }
+func (r *ConditionalRoot) Alias() *TypeAlias             { return r.alias }
+
 // ConditionalType: its own record's index plus one in word 0, and the check and extends types in words 1 and 2.
 
 type ConditionalType struct {
@@ -2320,12 +2332,13 @@ type conditionalData struct {
 func (t *ConditionalType) cond(c *Checker) *conditionalData {
 	return c.conditionalDatas.At(t.data[0] - 1)
 }
-func (t *ConditionalType) CheckType(c *Checker) *Type   { return t.checkType(c) }
-func (t *ConditionalType) ExtendsType(c *Checker) *Type { return t.extendsType(c) }
-func (t *ConditionalType) checkType(c *Checker) *Type   { return c.typ(TypeId(t.data[1])) }
-func (t *ConditionalType) setCheckType(v *Type)         { t.data[1] = uint32(v.ref()) }
-func (t *ConditionalType) extendsType(c *Checker) *Type { return c.typ(TypeId(t.data[2])) }
-func (t *ConditionalType) setExtendsType(v *Type)       { t.data[2] = uint32(v.ref()) }
+func (t *ConditionalType) CheckType(c *Checker) *Type       { return t.checkType(c) }
+func (t *ConditionalType) ExtendsType(c *Checker) *Type     { return t.extendsType(c) }
+func (t *ConditionalType) checkType(c *Checker) *Type       { return c.typ(TypeId(t.data[1])) }
+func (t *ConditionalType) setCheckType(v *Type)             { t.data[1] = uint32(v.ref()) }
+func (t *ConditionalType) extendsType(c *Checker) *Type     { return c.typ(TypeId(t.data[2])) }
+func (t *ConditionalType) setExtendsType(v *Type)           { t.data[2] = uint32(v.ref()) }
+func (t *ConditionalType) Root(c *Checker) *ConditionalRoot { return t.cond(c).root }
 
 // SignatureFlags
 
