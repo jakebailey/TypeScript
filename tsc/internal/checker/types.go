@@ -1267,6 +1267,8 @@ func (t *UniqueESSymbolType) setName(name ast.SymbolName) {
 	t.data.w1 = uint32(name >> 32)
 }
 
+func (t *UniqueESSymbolType) Name() string { return t.name().String() }
+
 // ConstrainedType (type with computed base constraint)
 
 type ConstrainedType struct {
@@ -1902,6 +1904,7 @@ func (t *UnionType) union() *unionData {
 // Denormalized union, intersection, or index type in which union originates
 func (t *UnionType) origin() *Type     { return fromPayload[Type](t.data.p1) }
 func (t *UnionType) setOrigin(v *Type) { t.data.p1 = toPayload(v) }
+func (t *UnionType) Origin() *Type     { return t.origin() }
 
 func (t *UnionType) resolvedReducedType() *Type {
 	if d := t.union(); d != nil {
@@ -2137,6 +2140,14 @@ type ConditionalRoot struct {
 	alias               *TypeAlias
 }
 
+func (r *ConditionalRoot) Node() ast.Node               { return r.node.AsNode() }
+func (r *ConditionalRoot) CheckType() *Type             { return r.checkType }
+func (r *ConditionalRoot) ExtendsType() *Type           { return r.extendsType }
+func (r *ConditionalRoot) IsDistributive() bool         { return r.isDistributive }
+func (r *ConditionalRoot) InferTypeParameters() []*Type { return r.inferTypeParameters }
+func (r *ConditionalRoot) OuterTypeParameters() []*Type { return r.outerTypeParameters }
+func (r *ConditionalRoot) Alias() *TypeAlias            { return r.alias }
+
 // ConditionalType: its own record in p0, and the check and extends types in p1 and p2.
 
 type ConditionalType struct {
@@ -2155,6 +2166,7 @@ type conditionalData struct {
 }
 
 func (t *ConditionalType) cond() *conditionalData { return fromPayload[conditionalData](t.data.p0) }
+func (t *ConditionalType) Root() *ConditionalRoot { return t.cond().root }
 func (t *ConditionalType) CheckType() *Type       { return t.checkType() }
 func (t *ConditionalType) ExtendsType() *Type     { return t.extendsType() }
 func (t *ConditionalType) checkType() *Type       { return fromPayload[Type](t.data.p1) }
