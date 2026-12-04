@@ -7,6 +7,7 @@ import (
 	"weak"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/jsnum"
 )
 
 // checkerTable maps a compact uint16 checkerSlot (stored inside noscan Types, Signatures, etc.)
@@ -14,11 +15,26 @@ import (
 const maxCheckerSlots = 65536
 
 var (
-	checkerSlots     [maxCheckerSlots]atomic.Pointer[weak.Pointer[Checker]]
-	checkerSlotsMu   sync.Mutex
-	checkerSlotsFree []uint16
-	checkerSlotsNext uint32 = 1 // 0 reserved as invalid
+	checkerSlots       [maxCheckerSlots]atomic.Pointer[weak.Pointer[Checker]]
+	checkerSlotsActive [maxCheckerSlots]atomic.Pointer[Checker]
+	checkerSlotsMu     sync.Mutex
+	checkerSlotsFree   []uint16
+	checkerSlotsNext   uint32 = 1 // 0 reserved as invalid
 )
+
+func (c *Checker) pinCheckerSlot() {
+	if c.slotPinCount == 0 && c.checkerSlot != 0 {
+		checkerSlotsActive[c.checkerSlot].Store(c)
+	}
+	c.slotPinCount++
+}
+
+func (c *Checker) unpinCheckerSlot() {
+	c.slotPinCount--
+	if c.slotPinCount == 0 && c.checkerSlot != 0 {
+		checkerSlotsActive[c.checkerSlot].Store(nil)
+	}
+}
 
 func registerCheckerSlot(c *Checker) uint16 {
 	checkerSlotsMu.Lock()
@@ -59,6 +75,9 @@ func releaseCheckerSlot(slot uint16) {
 }
 
 func lookupCheckerSlot(slot uint16) *Checker {
+	if c := checkerSlotsActive[slot].Load(); c != nil {
+		return c
+	}
 	if p := checkerSlots[slot].Load(); p != nil {
 		return p.Value()
 	}
@@ -78,7 +97,7 @@ const (
 	poolChunkMask  = poolChunkSize - 1
 )
 
-type idPool[T ~uint32] struct {
+type idPool[T ~uint32 | ~int32] struct {
 	chunks [][]T
 	cur    []T
 	curIdx uint32
@@ -114,6 +133,86 @@ func (p *idPool[T]) get(ref sliceRef) []T {
 	start := ref.off & poolChunkMask
 	return chunk[start : start+ref.len : start+ref.len]
 }
+
+// smallSlicePool is a 100% noscan chunked slice pool for 8-12 byte value elements
+// such as strRef and TupleElementInfo (4096 elements per chunk).
+const (
+	smallPoolChunkShift = 12
+	smallPoolChunkSize  = 1 << smallPoolChunkShift
+	smallPoolChunkMask  = smallPoolChunkSize - 1
+)
+
+type smallSlicePool[T any] struct {
+	chunks [][]T
+	cur    []T
+	curIdx uint32
+}
+
+func (p *smallSlicePool[T]) alloc(n int) (sliceRef, []T) {
+	if n == 0 {
+		return sliceRef{}, nil
+	}
+	if n > smallPoolChunkSize {
+		chunkIdx := uint32(len(p.chunks))
+		buf := make([]T, n)
+		p.chunks = append(p.chunks, buf)
+		return sliceRef{off: chunkIdx << smallPoolChunkShift, len: uint32(n)}, buf
+	}
+	if len(p.cur)+n > cap(p.cur) {
+		p.curIdx = uint32(len(p.chunks))
+		buf := make([]T, 0, smallPoolChunkSize)
+		p.chunks = append(p.chunks, buf[:smallPoolChunkSize])
+		p.cur = buf
+	}
+	start := uint32(len(p.cur))
+	end := start + uint32(n)
+	p.cur = p.cur[:end]
+	return sliceRef{off: (p.curIdx << smallPoolChunkShift) | start, len: uint32(n)}, p.cur[start:end:end]
+}
+
+func (p *smallSlicePool[T]) get(ref sliceRef) []T {
+	if ref.len == 0 {
+		return nil
+	}
+	chunk := p.chunks[ref.off>>smallPoolChunkShift]
+	start := ref.off & smallPoolChunkMask
+	return chunk[start : start+ref.len : start+ref.len]
+}
+
+// strRef is a 1-based index into litStringPool.strings (0 = "").
+type strRef uint64
+
+type litStringPool struct {
+	strings []string
+}
+
+func (p *litStringPool) add(s string) strRef {
+	if len(s) == 0 {
+		return 0
+	}
+	if len(p.strings) == 0 {
+		p.strings = append(p.strings, "")
+	}
+	idx := strRef(len(p.strings))
+	p.strings = append(p.strings, s)
+	return idx
+}
+
+func (p *litStringPool) get(ref strRef) string {
+	if ref == 0 {
+		return ""
+	}
+	return p.strings[ref]
+}
+
+// nodeIdx is a compact 4-byte checker-local handle to an *ast.Node (0 = nil).
+type nodeIdx uint32
+
+// symTableId is a compact 4-byte checker-local handle to an ast.SymbolTable (0 = nil).
+type symTableId uint32
+
+// IndexInfoId is a 1-based index into Checker.indexInfoArena (0 = nil).
+type IndexInfoId uint32
 
 // chunkedArena allocates fixed-size 1024-element chunks so element addresses never move.
 // When T contains zero Go pointers, every chunk is allocated in a Go runtime noscan span.
@@ -182,19 +281,7 @@ func (c *Checker) symOf(id SymId) *ast.Symbol {
 }
 
 func (c *Checker) sigOf(id SignatureId) *Signature {
-	if id == 0 {
-		return nil
-	}
-	return c.sigById[id>>arenaChunkShift][id&arenaChunkMask]
-}
-
-func (c *Checker) registerSig(s *Signature) {
-	id := s.id
-	ci := id >> arenaChunkShift
-	for int(ci) >= len(c.sigById) {
-		c.sigById = append(c.sigById, new([arenaChunkSize]*Signature))
-	}
-	c.sigById[ci][id&arenaChunkMask] = s
+	return c.sigArena.get(uint32(id))
 }
 
 func sigIdOf(s *Signature) SignatureId {
@@ -208,16 +295,7 @@ func (c *Checker) typeOf(id TypeId) *Type {
 	if id == 0 {
 		return nil
 	}
-	return c.typeById[id>>arenaChunkShift][id&arenaChunkMask]
-}
-
-func (c *Checker) registerType(t *Type) {
-	id := t.id
-	ci := id >> arenaChunkShift
-	for int(ci) >= len(c.typeById) {
-		c.typeById = append(c.typeById, new([arenaChunkSize]*Type))
-	}
-	c.typeById[ci][id&arenaChunkMask] = t
+	return &c.typeArena.get(uint32(id)).Type
 }
 
 func typeIdOf(t *Type) TypeId {
@@ -225,6 +303,134 @@ func typeIdOf(t *Type) TypeId {
 		return 0
 	}
 	return t.id
+}
+
+func (c *Checker) indexInfoOf(id IndexInfoId) *IndexInfo {
+	return c.indexInfoArena.get(uint32(id))
+}
+
+func indexInfoIdOf(info *IndexInfo) IndexInfoId {
+	if info == nil {
+		return 0
+	}
+	return info.id
+}
+
+func aliasIdOf(a *TypeAlias) uint32 {
+	if a == nil {
+		return 0
+	}
+	return a.id
+}
+
+func (c *Checker) nodeToIdx(n *ast.Node) nodeIdx {
+	if n == nil {
+		return 0
+	}
+	if idx, ok := c.astNodeMap[n]; ok {
+		return idx
+	}
+	if c.astNodeMap == nil {
+		c.astNodeMap = make(map[*ast.Node]nodeIdx)
+		c.astNodes = append(c.astNodes, nil)
+	}
+	idx := nodeIdx(len(c.astNodes))
+	c.astNodes = append(c.astNodes, n)
+	c.astNodeMap[n] = idx
+	return idx
+}
+
+func (c *Checker) nodeOf(idx nodeIdx) *ast.Node {
+	if idx == 0 {
+		return nil
+	}
+	return c.astNodes[idx]
+}
+
+func (c *Checker) symTableOf(id symTableId) ast.SymbolTable {
+	if id == 0 {
+		return nil
+	}
+	return c.symTables[id]
+}
+
+func (c *Checker) newSymTableId(tbl ast.SymbolTable) symTableId {
+	if tbl == nil {
+		return 0
+	}
+	if len(c.symTables) == 0 {
+		c.symTables = append(c.symTables, nil)
+	}
+	id := symTableId(len(c.symTables))
+	c.symTables = append(c.symTables, tbl)
+	return id
+}
+
+func (c *Checker) instantiationMapIsInit(id uint32) bool {
+	if id == 0 {
+		return false
+	}
+	return c.instantiationMaps[id].isInit()
+}
+
+func (c *Checker) instantiationMapGet(id uint32, key CacheHashKey) TypeId {
+	if id == 0 {
+		return 0
+	}
+	return c.instantiationMaps[id].get(key)
+}
+
+func (c *Checker) instantiationMapLookup(id uint32, key CacheHashKey) (TypeId, bool) {
+	if id == 0 {
+		return 0, false
+	}
+	return c.instantiationMaps[id].lookup(key)
+}
+
+func (c *Checker) instantiationMapSet(id *uint32, key CacheHashKey, val TypeId) {
+	if *id == 0 {
+		if len(c.instantiationMaps) == 0 {
+			c.instantiationMaps = append(c.instantiationMaps, flatTypeMap{})
+		}
+		*id = uint32(len(c.instantiationMaps))
+		c.instantiationMaps = append(c.instantiationMaps, flatTypeMap{})
+	}
+	c.instantiationMaps[*id].set(key, val)
+}
+
+func (c *Checker) newConstituentMap(m map[TypeId]TypeId) uint32 {
+	if m == nil {
+		return 0
+	}
+	if len(c.constituentMaps) == 0 {
+		c.constituentMaps = append(c.constituentMaps, nil)
+	}
+	id := uint32(len(c.constituentMaps))
+	c.constituentMaps = append(c.constituentMaps, m)
+	return id
+}
+
+func (c *Checker) constituentMapGet(id uint32, key TypeId) TypeId {
+	if id == 0 {
+		return 0
+	}
+	return c.constituentMaps[id][key]
+}
+
+func (c *Checker) addBigInt(v jsnum.PseudoBigInt) uint32 {
+	if len(c.bigInts) == 0 {
+		c.bigInts = append(c.bigInts, jsnum.PseudoBigInt{})
+	}
+	idx := uint32(len(c.bigInts))
+	c.bigInts = append(c.bigInts, v)
+	return idx
+}
+
+func (c *Checker) bigIntOf(idx uint32) jsnum.PseudoBigInt {
+	if idx == 0 {
+		return jsnum.PseudoBigInt{}
+	}
+	return c.bigInts[idx]
 }
 
 func (c *Checker) allocTypeIdSlice(types []*Type) sliceRef {
@@ -238,6 +444,177 @@ func (c *Checker) allocTypeIdSlice(types []*Type) sliceRef {
 		}
 	}
 	return ref
+}
+
+func (c *Checker) allocTypeIdSliceFromIds(ids []TypeId) sliceRef {
+	if len(ids) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.typeIdPool.alloc(len(ids))
+	copy(dst, ids)
+	return ref
+}
+
+func (c *Checker) allocSymIdSlice(syms []*ast.Symbol) sliceRef {
+	if len(syms) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.symIdPool.alloc(len(syms))
+	for i, s := range syms {
+		dst[i] = c.symToId(s)
+	}
+	return ref
+}
+
+func (c *Checker) symIdSliceToSyms(ref sliceRef) []*ast.Symbol {
+	ids := c.symIdPool.get(ref)
+	if len(ids) == 0 {
+		return nil
+	}
+	res := make([]*ast.Symbol, len(ids))
+	for i, id := range ids {
+		res[i] = c.symOf(id)
+	}
+	return res
+}
+
+func (c *Checker) allocSigIdSlice(sigs []*Signature) sliceRef {
+	if len(sigs) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.sigIdPool.alloc(len(sigs))
+	for i, s := range sigs {
+		dst[i] = sigIdOf(s)
+	}
+	return ref
+}
+
+func (c *Checker) sigIdSliceToSigs(ref sliceRef) []*Signature {
+	ids := c.sigIdPool.get(ref)
+	if len(ids) == 0 {
+		return nil
+	}
+	res := make([]*Signature, len(ids))
+	for i, id := range ids {
+		res[i] = c.sigOf(id)
+	}
+	return res
+}
+
+func (c *Checker) allocIndexInfoIdSlice(infos []*IndexInfo) sliceRef {
+	if len(infos) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.indexInfoIdPool.alloc(len(infos))
+	for i, info := range infos {
+		dst[i] = indexInfoIdOf(info)
+	}
+	return ref
+}
+
+func (c *Checker) indexInfoIdSliceToInfos(ref sliceRef) []*IndexInfo {
+	ids := c.indexInfoIdPool.get(ref)
+	if len(ids) == 0 {
+		return nil
+	}
+	res := make([]*IndexInfo, len(ids))
+	for i, id := range ids {
+		res[i] = c.indexInfoOf(id)
+	}
+	return res
+}
+
+func (c *Checker) allocNodeIdxSlice(nodes []*ast.Node) sliceRef {
+	if len(nodes) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.nodeIdxPool.alloc(len(nodes))
+	for i, n := range nodes {
+		dst[i] = c.nodeToIdx(n)
+	}
+	return ref
+}
+
+func (c *Checker) nodeIdxSliceToNodes(ref sliceRef) []*ast.Node {
+	ids := c.nodeIdxPool.get(ref)
+	if len(ids) == 0 {
+		return nil
+	}
+	res := make([]*ast.Node, len(ids))
+	for i, id := range ids {
+		res[i] = c.nodeOf(id)
+	}
+	return res
+}
+
+func (c *Checker) allocInt32Slice(vals []int32) sliceRef {
+	if len(vals) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.int32Pool.alloc(len(vals))
+	copy(dst, vals)
+	return ref
+}
+
+func (c *Checker) allocStrRefSlice(strs []string) sliceRef {
+	if len(strs) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.strRefPool.alloc(len(strs))
+	for i, s := range strs {
+		dst[i] = c.litStringBuf.add(s)
+	}
+	return ref
+}
+
+func (c *Checker) strRefSliceToStrings(ref sliceRef) []string {
+	refs := c.strRefPool.get(ref)
+	if len(refs) == 0 {
+		return nil
+	}
+	res := make([]string, len(refs))
+	for i, r := range refs {
+		res[i] = c.litStringBuf.get(r)
+	}
+	return res
+}
+
+func (c *Checker) allocTupleElemSlice(infos []TupleElementInfo) sliceRef {
+	if len(infos) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.tupleElemPool.alloc(len(infos))
+	copy(dst, infos)
+	return ref
+}
+
+func (c *Checker) someTypeId(ids []TypeId, fn func(*Type) bool) bool {
+	for _, id := range ids {
+		if fn(c.typeOf(id)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Checker) everyTypeId(ids []TypeId, fn func(*Type) bool) bool {
+	for _, id := range ids {
+		if !fn(c.typeOf(id)) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Checker) getPropagatingFlagsOfTypeIds(ids []TypeId, excludeKinds TypeFlags) ObjectFlags {
+	result := ObjectFlagsNone
+	for _, id := range ids {
+		t := c.typeOf(id)
+		if t.flags&excludeKinds == 0 {
+			result |= t.objectFlags
+		}
+	}
+	return result & ObjectFlagsPropagatingFlags
 }
 
 type inferScope struct {

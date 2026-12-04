@@ -280,7 +280,8 @@ func IsTupleType(t *Type) bool {
 }
 
 func GetEndElementCount(t *TupleType, flags ElementFlags) int {
-	return getEndElementCount(t, flags)
+	c := lookupCheckerSlot(t.checkerSlot)
+	return c.getEndElementCount(t, flags)
 }
 
 func IsTupleTypeTarget(t *Type) bool {

@@ -176,7 +176,7 @@ func (b *NodeBuilderImpl) checkTruncationLengthIfExpanding() bool {
 // When isAlias is true, checks whether t's alias symbol is from user code (not lib).
 func (b *NodeBuilderImpl) isExpandableType(t *Type, isAlias bool) bool {
 	if isAlias {
-		return !b.ch.IsLibSymbolForHoverVerbosity(t.alias.Symbol())
+		return !b.ch.IsLibSymbolForHoverVerbosity(t.getAlias(b.ch).getSymbol(b.ch))
 	}
 	if b.ch.IsLibTypeForHoverVerbosity(t) {
 		return false
@@ -187,8 +187,8 @@ func (b *NodeBuilderImpl) isExpandableType(t *Type, isAlias bool) bool {
 		objectFlags&ObjectFlagsClassOrInterface != 0 {
 		return true
 	}
-	if objectFlags&ObjectFlagsAnonymous != 0 && t.symbol != nil &&
-		t.symbol.Flags()&(ast.SymbolFlagsClass|ast.SymbolFlagsEnum|ast.SymbolFlagsValueModule|ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 {
+	if objectFlags&ObjectFlagsAnonymous != 0 && t.symbol != NoSym &&
+		t.getSymbol(b.ch).Flags()&(ast.SymbolFlagsClass|ast.SymbolFlagsEnum|ast.SymbolFlagsValueModule|ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 {
 		return true
 	}
 	return false
@@ -251,7 +251,7 @@ func (b *NodeBuilderImpl) checkTypeExpandability(t *Type) {
 	if b.isTypeOnStack(t) {
 		return
 	}
-	if t.alias != nil {
+	if t.alias != 0 {
 		b.shouldExpandType(t, true)
 	}
 	if !b.ctx.canIncreaseExpansionDepth {
@@ -339,7 +339,8 @@ func getAccessStack(ref *ast.Node) []*ast.Node {
 }
 
 func isClassInstanceSide(c *Checker, t *Type) bool {
-	return t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsClass != 0 && (t == c.getDeclaredTypeOfClassOrInterface(t.symbol) || (t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsIsClassInstanceClone != 0))
+	sym := t.getSymbol(c)
+	return sym != nil && sym.Flags()&ast.SymbolFlagsClass != 0 && (t == c.getDeclaredTypeOfClassOrInterface(sym) || (t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsIsClassInstanceClone != 0))
 }
 
 func (b *NodeBuilderImpl) createElidedInformationPlaceholder() *ast.TypeNode {
@@ -483,7 +484,7 @@ func arrayIsHomogeneous[T any](array []T, comparer func(a, B T) bool) bool {
 }
 
 func typesAreSameReference(a, b *Type) bool {
-	return a == b || a.symbol != nil && a.symbol == b.symbol || a.alias != nil && a.alias == b.alias
+	return a == b || a.symbol != NoSym && a.symbol == b.symbol || a.alias != 0 && a.alias == b.alias
 }
 
 func (b *NodeBuilderImpl) setCommentRange(node *ast.Node, range_ *ast.Node) {
@@ -543,10 +544,11 @@ func (b *NodeBuilderImpl) existingTypeNodeIsNotReferenceOrIsReferenceWithCompati
 	// before we go comparing their type argument counts.
 
 	existingTarget := b.ch.getDeclaredTypeOfSymbol(symbol)
-	if existingTarget == nil || existingTarget != t.AsTypeReference().target {
+	refTarget := b.ch.typeOf(t.AsTypeReference().target)
+	if existingTarget == nil || existingTarget != refTarget {
 		return true
 	}
-	return len(existing.TypeArguments()) >= b.ch.getMinTypeArgumentCount(t.AsTypeReference().target.AsInterfaceType().TypeParameters())
+	return len(existing.TypeArguments()) >= b.ch.getMinTypeArgumentCount(refTarget.AsInterfaceType().typeParameters(b.ch))
 }
 
 func (b *NodeBuilderImpl) tryReuseExistingNonParameterTypeNode(existing *ast.TypeNode, t *Type, host *ast.Node, annotationType *Type) *ast.TypeNode {
@@ -566,22 +568,24 @@ func (b *NodeBuilderImpl) tryReuseExistingNonParameterTypeNode(existing *ast.Typ
 }
 
 func (b *NodeBuilderImpl) getResolvedTypeWithoutAbstractConstructSignatures(t *StructuredType) *Type {
-	if len(t.ConstructSignatures()) == 0 {
+	if len(t.ConstructSigIds(b.ch)) == 0 {
 		return t.AsType()
 	}
-	if t.extra.objectTypeWithoutAbstractConstructSignatures != nil {
-		return t.extra.objectTypeWithoutAbstractConstructSignatures
+	extra := b.ch.structuredTypeExtraArena.get(t.extra)
+	if extra.objectTypeWithoutAbstractConstructSignatures != 0 {
+		return b.ch.typeOf(extra.objectTypeWithoutAbstractConstructSignatures)
 	}
-	constructSignatures := core.Filter(t.ConstructSignatures(), func(signature *Signature) bool {
+	origConstruct := t.constructSignatures(b.ch)
+	constructSignatures := core.Filter(origConstruct, func(signature *Signature) bool {
 		return signature.flags&SignatureFlagsAbstract == 0
 	})
-	if len(constructSignatures) == len(t.ConstructSignatures()) {
-		t.extra.objectTypeWithoutAbstractConstructSignatures = t.AsType()
+	if len(constructSignatures) == len(origConstruct) {
+		extra.objectTypeWithoutAbstractConstructSignatures = t.id
 		return t.AsType()
 	}
-	typeCopy := b.ch.newAnonymousType(t.symbol, t.getMembers(), t.CallSignatures(), core.IfElse(len(constructSignatures) > 0, constructSignatures, []*Signature{}), t.getIndexInfos())
-	t.extra.objectTypeWithoutAbstractConstructSignatures = typeCopy
-	typeCopy.AsStructuredType().ensureExtra().objectTypeWithoutAbstractConstructSignatures = typeCopy
+	typeCopy := b.ch.newAnonymousType(t.getSymbol(b.ch), t.getMembers(b.ch), t.callSignatures(b.ch), core.IfElse(len(constructSignatures) > 0, constructSignatures, []*Signature{}), t.getIndexInfos(b.ch))
+	extra.objectTypeWithoutAbstractConstructSignatures = typeCopy.id
+	typeCopy.AsStructuredType().ensureExtra(b.ch).objectTypeWithoutAbstractConstructSignatures = typeCopy.id
 	return typeCopy
 }
 
@@ -596,9 +600,10 @@ func (b *NodeBuilderImpl) symbolToNode(symbol *ast.Symbol, meaning ast.SymbolFla
 		if b.ch.valueSymbolLinks.Has(symbol) {
 			nameType := b.ch.valueSymbolLinks.Get(symbol).getNameType(b.ch)
 			if nameType != nil && nameType.flags&(TypeFlagsEnumLiteral|TypeFlagsUniqueESSymbol) != 0 {
+				nameSym := nameType.getSymbol(b.ch)
 				oldEnclosing := b.ctx.enclosingDeclaration
-				b.ctx.enclosingDeclaration = nameType.symbol.ValueDeclaration()
-				result := b.f.NewComputedPropertyName(b.symbolToExpressionWorker(nameType.symbol, meaning))
+				b.ctx.enclosingDeclaration = nameSym.ValueDeclaration()
+				result := b.f.NewComputedPropertyName(b.symbolToExpressionWorker(nameSym, meaning))
 				b.ctx.enclosingDeclaration = oldEnclosing
 				return result
 			}
@@ -941,14 +946,15 @@ func (b *NodeBuilderImpl) getNameOfSymbolFromNameType(symbol *ast.Symbol) string
 		}
 		if nameType.flags&TypeFlagsStringOrNumberLiteral != 0 {
 			var name string
-			switch v := nameType.AsLiteralType().value.(type) {
+			litVal := nameType.AsLiteralType().valueWith(b.ch)
+			switch v := litVal.(type) {
 			case string:
 				name = v
 			case jsnum.Number:
 				name = v.String()
 			}
 			if !scanner.IsIdentifierText(name, core.LanguageVariantStandard) && !jsnum.IsNumericLiteralName(name) {
-				return b.ch.valueToString(nameType.AsLiteralType().value)
+				return b.ch.valueToString(litVal)
 			}
 			if jsnum.IsNumericLiteralName(name) && strings.HasPrefix(name, "-") {
 				return fmt.Sprintf("[%s]", name)
@@ -956,7 +962,7 @@ func (b *NodeBuilderImpl) getNameOfSymbolFromNameType(symbol *ast.Symbol) string
 			return name
 		}
 		if nameType.flags&TypeFlagsUniqueESSymbol != 0 {
-			text := b.getNameOfSymbolAsWritten(nameType.AsUniqueESSymbolType().symbol)
+			text := b.getNameOfSymbolAsWritten(nameType.getSymbol(b.ch))
 			return fmt.Sprintf("[%s]", text)
 		}
 	}
@@ -1484,7 +1490,7 @@ func (b *NodeBuilderImpl) setTextRange(range_ *ast.Node, location *ast.Node) *as
 func (b *NodeBuilderImpl) typeParameterShadowsOtherTypeParameterInScope(name string, typeParameter *Type) bool {
 	result := b.ch.resolveName(b.ctx.enclosingDeclaration, name, ast.SymbolFlagsType, nil, false, false)
 	if result != nil && result.Flags()&ast.SymbolFlagsTypeParameter != 0 {
-		return result != typeParameter.symbol
+		return result != typeParameter.getSymbol(b.ch)
 	}
 	return false
 }
@@ -1495,12 +1501,13 @@ func (b *NodeBuilderImpl) typeParameterToName(typeParameter *Type) *ast.Identifi
 			return cached
 		}
 	}
-	result := b.symbolToName(typeParameter.symbol, ast.SymbolFlagsType /*expectsIdentifier*/, true)
+	tpSym := typeParameter.getSymbol(b.ch)
+	result := b.symbolToName(tpSym, ast.SymbolFlagsType /*expectsIdentifier*/, true)
 	if !ast.IsIdentifier(result) {
 		return b.f.NewIdentifier("(Missing type parameter)").AsIdentifier()
 	}
-	if typeParameter.symbol != nil && len(typeParameter.symbol.Declarations()) > 0 {
-		decl := typeParameter.symbol.Declarations()[0]
+	if tpSym != nil && len(tpSym.Declarations()) > 0 {
+		decl := tpSym.Declarations()[0]
 		if decl != nil && ast.IsTypeParameterDeclaration(decl) {
 			result = b.setTextRange(result, decl.Name())
 		}
@@ -1521,7 +1528,7 @@ func (b *NodeBuilderImpl) typeParameterToName(typeParameter *Type) *ast.Identifi
 		if text != rawText {
 			// !!! TODO: smuggle type arguments out
 			// const typeArguments = getIdentifierTypeArguments(result);
-			result = b.newIdentifier(text, typeParameter.symbol)
+			result = b.newIdentifier(text, tpSym)
 			// setIdentifierTypeArguments(result, typeArguments);
 		}
 
@@ -1540,19 +1547,20 @@ func (b *NodeBuilderImpl) isMappedTypeHomomorphic(mapped *Type) bool {
 }
 
 func (b *NodeBuilderImpl) isHomomorphicMappedTypeWithNonHomomorphicInstantiation(mapped *MappedType) bool {
-	return mapped.target != nil && !b.isMappedTypeHomomorphic(mapped.AsType()) && b.isMappedTypeHomomorphic(mapped.target)
+	return mapped.target != 0 && !b.isMappedTypeHomomorphic(mapped.AsType()) && b.isMappedTypeHomomorphic(b.ch.typeOf(mapped.target))
 }
 
 func (b *NodeBuilderImpl) createMappedTypeNodeFromType(t *Type) *ast.TypeNode {
 	debug.Assert(t.Flags()&TypeFlagsObject != 0)
 	mapped := t.AsMappedType()
+	decl := b.ch.nodeOf(mapped.mdata(b.ch).declaration).AsMappedTypeNode()
 	var readonlyToken *ast.Node
-	if mapped.declaration.ReadonlyToken != nil {
-		readonlyToken = b.f.NewToken(mapped.declaration.ReadonlyToken.Kind)
+	if decl.ReadonlyToken != nil {
+		readonlyToken = b.f.NewToken(decl.ReadonlyToken.Kind)
 	}
 	var questionToken *ast.Node
-	if mapped.declaration.QuestionToken != nil {
-		questionToken = b.f.NewToken(mapped.declaration.QuestionToken.Kind)
+	if decl.QuestionToken != nil {
+		questionToken = b.f.NewToken(decl.QuestionToken.Kind)
 	}
 	var appropriateConstraintTypeNode *ast.Node
 	var newTypeVariable *ast.Node
@@ -1573,7 +1581,7 @@ func (b *NodeBuilderImpl) createMappedTypeNodeFromType(t *Type) *ast.TypeNode {
 				b.ch.newSymbol(ast.SymbolFlagsTypeParameter, "T"),
 			)
 			name := b.typeParameterToName(newConstraintParam)
-			target := t.Target()
+			target := t.targetType(b.ch)
 			newTypeVariable = b.f.NewTypeReferenceNode(name.AsNode(), nil)
 			templateType = b.ch.instantiateType(b.ch.getTemplateTypeFromMappedType(target), b.ch.newTypeMapper([]*Type{b.ch.getTypeParameterFromMappedType(target), b.ch.getModifiersTypeFromMappedType(target)}, []*Type{typeParameter, newConstraintParam}))
 		}
@@ -1596,10 +1604,10 @@ func (b *NodeBuilderImpl) createMappedTypeNodeFromType(t *Type) *ast.TypeNode {
 	}
 
 	// nameType and templateType nodes have to be in the new scope
-	cleanup := b.enterNewScope(mapped.declaration.AsNode(), nil, []*Type{b.ch.getTypeParameterFromMappedType(t)}, nil, NoMapper)
+	cleanup := b.enterNewScope(decl.AsNode(), nil, []*Type{b.ch.getTypeParameterFromMappedType(t)}, nil, NoMapper)
 	typeParameterDeclarationNode := b.typeParameterToDeclarationWithConstraint(typeParameter, appropriateConstraintTypeNode)
 	var nameTypeNode *ast.Node
-	if mapped.declaration.NameType != nil {
+	if decl.NameType != nil {
 		nameTypeNode = b.typeToTypeNode(b.ch.getNameTypeFromMappedType(t))
 	}
 	templateTypeNode := b.typeToTypeNode(b.ch.removeMissingType(
@@ -1623,7 +1631,7 @@ func (b *NodeBuilderImpl) createMappedTypeNodeFromType(t *Type) *ast.TypeNode {
 		// wrap it with a conditional like `SomeModifiersType extends infer U ? {..the mapped type...} : never` to ensure the resulting
 		// type stays homomorphic
 
-		rawConstraintTypeFromDeclaration := b.getTypeFromTypeNode(mapped.declaration.TypeParameter.AsTypeParameterDeclaration().Constraint.Type(), false)
+		rawConstraintTypeFromDeclaration := b.getTypeFromTypeNode(decl.TypeParameter.AsTypeParameterDeclaration().Constraint.Type(), false)
 		if rawConstraintTypeFromDeclaration != nil {
 			rawConstraintTypeFromDeclaration = b.ch.getConstraintOfTypeParameter(rawConstraintTypeFromDeclaration)
 		}
@@ -1666,14 +1674,14 @@ func (b *NodeBuilderImpl) typePredicateToTypePredicateNode(predicate *TypePredic
 	}
 	var parameterName *ast.Node
 	if predicate.kind == TypePredicateKindIdentifier || predicate.kind == TypePredicateKindAssertsIdentifier {
-		parameterName = b.f.NewIdentifier(predicate.parameterName)
+		parameterName = b.f.NewIdentifier(predicate.parameterName.String())
 		b.e.AddEmitFlags(parameterName, printer.EFNoAsciiEscaping)
 	} else {
 		parameterName = b.f.NewThisTypeNode()
 	}
 	var typeNode *ast.Node
-	if predicate.t != nil {
-		typeNode = b.typeToTypeNode(predicate.t)
+	if predicate.t != 0 {
+		typeNode = b.typeToTypeNode(b.ch.typeOf(predicate.t))
 	}
 	return b.f.NewTypePredicateNode(
 		assertsModifier,
@@ -1859,14 +1867,14 @@ func (b *NodeBuilderImpl) typePredicateToTypePredicateNodeHelper(typePredicate *
 	}
 	var parameterName *ast.Node
 	if typePredicate.kind == TypePredicateKindIdentifier || typePredicate.kind == TypePredicateKindAssertsIdentifier {
-		parameterName = b.newIdentifier(typePredicate.parameterName, nil /*symbol*/)
+		parameterName = b.newIdentifier(typePredicate.parameterName.String(), nil /*symbol*/)
 		b.e.SetEmitFlags(parameterName, printer.EFNoAsciiEscaping)
 	} else {
 		parameterName = b.f.NewThisTypeNode()
 	}
 	var typeNode *ast.Node
-	if typePredicate.t != nil {
-		typeNode = b.typeToTypeNode(typePredicate.t)
+	if typePredicate.t != 0 {
+		typeNode = b.typeToTypeNode(b.ch.typeOf(typePredicate.t))
 	}
 	return b.f.NewTypePredicateNode(assertsModifier, parameterName, typeNode)
 }
@@ -1885,22 +1893,26 @@ func (b *NodeBuilderImpl) signatureToSignatureDeclarationHelper(signature *Signa
 	b.ctx.approximateLength += 3
 	// Usually a signature contributes a few more characters than this, but 3 is the minimum
 
-	if b.ctx.flags&nodebuilder.FlagsWriteTypeArgumentsOfSignature != 0 && signature.target != nil && signature.mapper != NoMapper && len(signature.target.TypeParameters()) != 0 {
-		for _, parameter := range signature.target.TypeParameters() {
-			typeArguments = append(typeArguments, b.typeToTypeNode(b.ch.instantiateType(parameter, signature.mapper)))
+	if b.ctx.flags&nodebuilder.FlagsWriteTypeArgumentsOfSignature != 0 && signature.target != 0 && signature.mapper != NoMapper && signature.getTarget(b.ch).hasTypeParameters(b.ch) {
+		for _, id := range signature.getTarget(b.ch).TypeParamIds(b.ch) {
+			typeArguments = append(typeArguments, b.typeToTypeNode(b.ch.instantiateType(b.ch.typeOf(id), signature.mapper)))
 		}
 	} else {
-		for _, parameter := range signature.TypeParameters() {
-			typeParameters = append(typeParameters, b.typeParameterToDeclaration(parameter))
+		for _, id := range signature.TypeParamIds(b.ch) {
+			typeParameters = append(typeParameters, b.typeParameterToDeclaration(b.ch.typeOf(id)))
 		}
 	}
 
 	restoreFlags := b.saveRestoreFlags()
 	b.ctx.flags &^= nodebuilder.FlagsSuppressAnyReturnType
 	// If the expanded parameter list had a variadic in a non-trailing position, don't expand it
-	parameters := core.Map(core.IfElse(core.Some(expandedParams, func(p *ast.Symbol) bool {
+	paramsToUse := expandedParams
+	if core.Some(expandedParams, func(p *ast.Symbol) bool {
 		return p != expandedParams[len(expandedParams)-1] && p.CheckFlags()&ast.CheckFlagsRestParameter != 0
-	}), signature.parameters, expandedParams), func(parameter *ast.Symbol) *ast.Node {
+	}) {
+		paramsToUse = signature.getParameters(b.ch)
+	}
+	parameters := core.Map(paramsToUse, func(parameter *ast.Symbol) *ast.Node {
 		return b.symbolToParameterDeclaration(parameter, kind == ast.KindConstructor)
 	})
 	var thisParameter *ast.Node
@@ -1999,12 +2011,13 @@ func (b *NodeBuilderImpl) signatureToSignatureDeclarationHelper(signature *Signa
 }
 
 func (c *Checker) getExpandedParameters(sig *Signature, skipUnionExpanding bool) [][]*ast.Symbol {
+	sigParams := sig.getParameters(c)
 	if signatureHasRestParameter(sig) {
-		restIndex := len(sig.parameters) - 1
-		restSymbol := sig.parameters[restIndex]
+		restIndex := len(sigParams) - 1
+		restSymbol := sigParams[restIndex]
 		restType := c.getTypeOfSymbol(restSymbol)
 		getUniqAssociatedNamesFromTupleType := func(t *Type, restSymbol *ast.Symbol) []string {
-			names := core.MapIndex(t.Target().AsTupleType().elementInfos, func(info TupleElementInfo, i int) string {
+			names := core.MapIndex(t.targetTupleType(c).elementInfos(c), func(info TupleElementInfo, i int) string {
 				return c.getTupleElementLabel(info, restSymbol, i)
 			})
 			if len(names) > 0 {
@@ -2045,17 +2058,10 @@ func (c *Checker) getExpandedParameters(sig *Signature, skipUnionExpanding bool)
 		expandSignatureParametersWithTupleMembers := func(restType *Type, restIndex int, restSymbol *ast.Symbol) []*ast.Symbol {
 			elementTypes := c.getTypeArguments(restType)
 			associatedNames := getUniqAssociatedNamesFromTupleType(restType, restSymbol)
+			elemInfos := restType.targetTupleType(c).elementInfos(c)
 			restParams := core.MapIndex(elementTypes, func(t *Type, i int) *ast.Symbol {
-				// Lookup the label from the individual tuple passed in before falling back to the signature `rest` parameter name
-				// TODO: getTupleElementLabel can no longer fail, investigate if this lack of falliability meaningfully changes output
-				// var name *string
-				// if associatedNames != nil && associatedNames[i] != nil {
-				// 	name = associatedNames[i]
-				// } else {
-				// 	name = c.getParameterNameAtPosition(sig, restIndex+i, restType)
-				// }
 				name := associatedNames[i]
-				flags := restType.Target().AsTupleType().elementInfos[i].flags
+				flags := elemInfos[i].flags
 				var checkFlags ast.CheckFlags
 				switch {
 				case flags&ElementFlagsVariable != 0:
@@ -2072,36 +2078,29 @@ func (c *Checker) getExpandedParameters(sig *Signature, skipUnionExpanding bool)
 				}
 				return symbol
 			})
-			return core.Concatenate(sig.parameters[0:restIndex], restParams)
+			return core.Concatenate(sigParams[0:restIndex], restParams)
 		}
 
 		if isTupleType(restType) {
 			return [][]*ast.Symbol{expandSignatureParametersWithTupleMembers(restType, restIndex, restSymbol)}
-		} else if !skipUnionExpanding && restType.flags&TypeFlagsUnion != 0 && core.Every(restType.AsUnionType().types, isTupleType) {
-			return core.Map(restType.AsUnionType().types, func(t *Type) []*ast.Symbol {
-				return expandSignatureParametersWithTupleMembers(t, restIndex, restSymbol)
-			})
+		} else if !skipUnionExpanding && restType.flags&TypeFlagsUnion != 0 && c.everyTypeId(restType.AsUnionType().TypeIds(c), isTupleType) {
+			ids := restType.AsUnionType().TypeIds(c)
+			res := make([][]*ast.Symbol, len(ids))
+			for i, id := range ids {
+				res[i] = expandSignatureParametersWithTupleMembers(c.typeOf(id), restIndex, restSymbol)
+			}
+			return res
 		}
 	}
-	return [][]*ast.Symbol{sig.parameters}
+	return [][]*ast.Symbol{sigParams}
 }
 
 func (b *NodeBuilderImpl) tryGetThisParameterDeclaration(signature *Signature) *ast.Node {
-	if signature.ThisParameter() != nil {
-		return b.symbolToParameterDeclaration(signature.ThisParameter(), false)
+	if thisParam := signature.getThisParameter(b.ch); thisParam != nil {
+		return b.symbolToParameterDeclaration(thisParam, false)
 	}
-	if signature.declaration != nil && ast.IsInJSFile(signature.declaration) {
+	if decl := signature.getDeclaration(b.ch); decl != nil && ast.IsInJSFile(decl) {
 		// !!! JSDoc Support
-		// thisTag := getJSDocThisTag(signature.declaration)
-		// if (thisTag && thisTag.typeExpression) {
-		// 	return factory.createParameterDeclaration(
-		// 		/*modifiers*/ undefined,
-		// 		/*dotDotDotToken*/ undefined,
-		// 		"this",
-		// 		/*questionToken*/ undefined,
-		// 		typeToTypeNodeHelper(getTypeFromTypeNode(context, thisTag.typeExpression), context),
-		// 	);
-		// }
 	}
 	return nil
 }
@@ -2118,8 +2117,9 @@ func (b *NodeBuilderImpl) serializeReturnTypeForSignature(signature *Signature, 
 	var returnTypeNode *ast.Node
 
 	var returnType *Type
-	if signature.declaration != nil && !ast.NodeIsSynthesized(signature.declaration) {
-		symbol := b.ch.getSymbolOfDeclaration(signature.declaration)
+	sigDecl := signature.getDeclaration(b.ch)
+	if sigDecl != nil && !ast.NodeIsSynthesized(sigDecl) {
+		symbol := b.ch.getSymbolOfDeclaration(sigDecl)
 		var ok bool
 		returnType, ok = b.ctx.enclosingSymbolTypes[ast.GetSymbolId(symbol)]
 		if !ok || returnType == nil {
@@ -2129,10 +2129,10 @@ func (b *NodeBuilderImpl) serializeReturnTypeForSignature(signature *Signature, 
 		returnType = b.ch.getReturnTypeOfSignature(signature)
 	}
 	if !(suppressAny && IsTypeAny(returnType)) {
-		if !b.isActivelyExpanding() && tryReuse && b.ctx.enclosingDeclaration != nil && signature.declaration != nil && !ast.NodeIsSynthesized(signature.declaration) {
-			declarationSymbol := b.ch.getSymbolOfDeclaration(signature.declaration)
+		if !b.isActivelyExpanding() && tryReuse && b.ctx.enclosingDeclaration != nil && sigDecl != nil && !ast.NodeIsSynthesized(sigDecl) {
+			declarationSymbol := b.ch.getSymbolOfDeclaration(sigDecl)
 			restore := b.addSymbolTypeToContext(declarationSymbol, returnType)
-			pt := b.pc.GetReturnTypeOfSignature(signature.declaration)
+			pt := b.pc.GetReturnTypeOfSignature(sigDecl)
 			if b.pseudoTypeEquivalentToType(pt, returnType, false, !b.ctx.suppressReportInferenceFallback) {
 				// Also verify the pseudo type captures any inferred type predicate, not just the boolean return type.
 				// The pseudochecker is unaware of inferred type predicates, so it produces boolean where
@@ -2140,7 +2140,7 @@ func (b *NodeBuilderImpl) serializeReturnTypeForSignature(signature *Signature, 
 				typePredicate := b.ch.getTypePredicateOfSignature(signature)
 				if typePredicate != nil && !b.pseudoReturnTypeMatchesPredicate(pt, typePredicate) {
 					if !b.ctx.suppressReportInferenceFallback {
-						b.ctx.tracker.ReportInferenceFallback(signature.declaration)
+						b.ctx.tracker.ReportInferenceFallback(sigDecl)
 					}
 					pt = nil
 				}
@@ -2173,12 +2173,13 @@ func (b *NodeBuilderImpl) isTriviallySerializableComputedName(e *ast.Node) bool 
 }
 
 func (b *NodeBuilderImpl) indexInfoToObjectComputedNamesOrSignatureDeclaration(indexInfo *IndexInfo, typeNode *ast.TypeNode) []*ast.Node {
-	if len(indexInfo.components) > 0 {
+	if indexInfo.components.len > 0 {
+		components := indexInfo.getComponents(b.ch)
 		// Index info is derived from object or class computed property names (plus explicit named members) - we can clone those instead of writing out the result computed index signature
-		allComponentComputedNamesSerializable := b.ctx.enclosingDeclaration != nil && core.Every(indexInfo.components, b.isTriviallySerializableComputedName)
+		allComponentComputedNamesSerializable := b.ctx.enclosingDeclaration != nil && core.Every(components, b.isTriviallySerializableComputedName)
 		if allComponentComputedNamesSerializable {
 			// Only use computed name serialization form if all components are visible and take the `a.b.c` form
-			newComponents := core.Filter(indexInfo.components, func(c *ast.Node) bool {
+			newComponents := core.Filter(components, func(c *ast.Node) bool {
 				// skip late bound props that contribute to the index signature - they'll be created by property creation anyway
 				return !b.ch.hasLateBindableName(c)
 			})
@@ -2225,17 +2226,17 @@ func (b *NodeBuilderImpl) indexInfoToObjectComputedNamesOrSignatureDeclaration(i
 
 func (b *NodeBuilderImpl) indexInfoToIndexSignatureDeclarationHelper(indexInfo *IndexInfo, typeNode *ast.TypeNode) *ast.Node {
 	name := getNameFromIndexInfo(indexInfo)
-	indexerTypeNode := b.typeToTypeNode(indexInfo.keyType)
+	indexerTypeNode := b.typeToTypeNode(b.ch.typeOf(indexInfo.keyType))
 
 	indexingParameter := b.f.NewParameterDeclaration(nil, nil, b.newIdentifier(name, nil /*symbol*/), nil, indexerTypeNode, nil)
 	if typeNode == nil {
-		if indexInfo.valueType == nil {
+		if indexInfo.valueType == 0 {
 			typeNode = b.f.NewKeywordTypeNode(ast.KindAnyKeyword)
 		} else {
-			typeNode = b.typeToTypeNode(indexInfo.valueType)
+			typeNode = b.typeToTypeNode(b.ch.typeOf(indexInfo.valueType))
 		}
 	}
-	if indexInfo.valueType == nil && b.ctx.flags&nodebuilder.FlagsAllowEmptyIndexInfoType == 0 {
+	if indexInfo.valueType == 0 && b.ctx.flags&nodebuilder.FlagsAllowEmptyIndexInfoType == 0 {
 		b.ctx.encounteredError = true
 	}
 	b.ctx.approximateLength += len(name) + 4
@@ -2307,7 +2308,7 @@ func (b *NodeBuilderImpl) serializeTypeForDeclaration(declaration *ast.Declarati
 	}
 
 	restoreFlags := b.saveRestoreFlags()
-	if t.flags&TypeFlagsUniqueESSymbol != 0 && t.symbol == symbol && (b.ctx.enclosingDeclaration == nil || core.Some(symbol.Declarations(), func(d *ast.Declaration) bool {
+	if t.flags&TypeFlagsUniqueESSymbol != 0 && t.getSymbol(b.ch) == symbol && (b.ctx.enclosingDeclaration == nil || core.Some(symbol.Declarations(), func(d *ast.Declaration) bool {
 		return ast.GetSourceFileOfNode(d) == b.ctx.enclosingFile
 	})) {
 		b.ctx.flags |= nodebuilder.FlagsAllowUniqueESSymbolType
@@ -2430,7 +2431,7 @@ func (b *NodeBuilderImpl) shouldUsePlaceholderForProperty(propertySymbol *ast.Sy
 	}
 	propertyLinks := b.ch.ReverseMappedSymbolLinks.TryGet(propertySymbol)
 	propMappedType := propertyLinks.mappedType
-	if propMappedType == nil || propMappedType.symbol == nil {
+	if propMappedType == nil || propMappedType.symbol == NoSym {
 		return false
 	}
 	for i := range b.ctx.reverseMappedStack {
@@ -2556,26 +2557,26 @@ func (b *NodeBuilderImpl) getPropertyNameNodeForSymbolFromNameType(symbol *ast.S
 		enumEnclosingDeclaration = b.ctx.enclosingFile.AsNode()
 	}
 	if nameType.flags&TypeFlagsEnumLiteral != 0 {
-		enumSymbol := nameType.symbol.Parent()
+		nameSym := nameType.getSymbol(b.ch)
+		enumSymbol := nameSym.Parent()
 		if enumSymbol == nil {
-			enumSymbol = nameType.symbol
+			enumSymbol = nameSym
 		}
 		if enumEnclosingDeclaration != nil &&
 			b.ch.IsSymbolAccessibleByFlags(enumSymbol, enumEnclosingDeclaration, ast.SymbolFlagsValue) {
 			saveEnclosingDeclaration := b.ctx.enclosingDeclaration
 			b.ctx.enclosingDeclaration = enumEnclosingDeclaration
-			result := b.f.NewComputedPropertyName(b.symbolToExpression(nameType.symbol, ast.SymbolFlagsValue))
+			result := b.f.NewComputedPropertyName(b.symbolToExpression(nameSym, ast.SymbolFlagsValue))
 			b.ctx.enclosingDeclaration = saveEnclosingDeclaration
 			return result
 		}
 	}
 	if nameType.flags&TypeFlagsStringOrNumberLiteral != 0 {
 		var name string
-		switch nameType.AsLiteralType().value.(type) {
-		case jsnum.Number:
-			name = nameType.AsLiteralType().value.(jsnum.Number).String()
-		case string:
-			name = nameType.AsLiteralType().value.(string)
+		if nameType.flags&TypeFlagsNumberLiteral != 0 {
+			name = nameType.AsLiteralType().numberValue().String()
+		} else {
+			name = nameType.AsLiteralType().stringValue(b.ch)
 		}
 		if !scanner.IsIdentifierText(name, core.LanguageVariantStandard) && (stringNamed || !jsnum.IsNumericLiteralName(name)) {
 			node := b.f.NewStringLiteral(name, core.IfElse(singleQuote, ast.TokenFlagsSingleQuote, ast.TokenFlagsNone))
@@ -2589,7 +2590,7 @@ func (b *NodeBuilderImpl) getPropertyNameNodeForSymbolFromNameType(symbol *ast.S
 	if nameType.flags&TypeFlagsUniqueESSymbol != 0 {
 		// The reference was tracked in the destination scope by trackComputedName.
 		// Reconstructing its spelling in the source scope must not paint that scope's declarations visible.
-		return b.f.NewComputedPropertyName(b.symbolToExpressionWorker(nameType.AsUniqueESSymbolType().symbol, ast.SymbolFlagsValue))
+		return b.f.NewComputedPropertyName(b.symbolToExpressionWorker(nameType.getSymbol(b.ch), ast.SymbolFlagsValue))
 	}
 	return nil
 }
@@ -2698,7 +2699,7 @@ func (b *NodeBuilderImpl) addPropertyToElementList(propertySymbol *ast.Symbol, t
 				name:          propertyName,
 				questionToken: optionalToken,
 			})
-			b.setCommentRange(methodDeclaration, core.Coalesce(signature.declaration, propertySymbol.ValueDeclaration()))
+			b.setCommentRange(methodDeclaration, core.Coalesce(signature.getDeclaration(b.ch), propertySymbol.ValueDeclaration()))
 			typeElements = append(typeElements, methodDeclaration)
 		}
 		if len(signatures) != 0 || optionalToken == nil {
@@ -2753,7 +2754,7 @@ func (b *NodeBuilderImpl) createTypeNodesFromResolvedType(resolvedType *Structur
 		}
 		typeElements = append(typeElements, b.signatureToSignatureDeclarationHelper(signature, ast.KindConstructSignature, nil))
 	}
-	for _, info := range resolvedType.getIndexInfos() {
+	for _, info := range resolvedType.getIndexInfos(b.ch) {
 		var typeNode *ast.TypeNode
 		if resolvedType.objectFlags&ObjectFlagsReverseMapped != 0 && b.ctx.flags&nodebuilder.FlagsAllowAnonymousIdentifier != 0 {
 			typeNode = b.createElidedInformationPlaceholder()
@@ -2761,7 +2762,7 @@ func (b *NodeBuilderImpl) createTypeNodesFromResolvedType(resolvedType *Structur
 		typeElements = slices.Concat(typeElements, b.indexInfoToObjectComputedNamesOrSignatureDeclaration(info, typeNode))
 	}
 
-	properties := resolvedType.getProperties()
+	properties := resolvedType.getProperties(b.ch)
 	if len(properties) == 0 {
 		return b.f.NewNodeList(typeElements)
 	}
@@ -2803,14 +2804,14 @@ func (b *NodeBuilderImpl) createTypeNodesFromResolvedType(resolvedType *Structur
 }
 
 func (b *NodeBuilderImpl) createTypeNodeFromObjectType(t *Type) *ast.TypeNode {
-	if b.ch.isGenericMappedType(t) || (t.objectFlags&ObjectFlagsMapped != 0 && t.AsMappedType().containsError) {
+	if b.ch.isGenericMappedType(t) || (t.objectFlags&ObjectFlagsMapped != 0 && t.AsMappedType().mdata(b.ch).containsError) {
 		return b.createMappedTypeNodeFromType(t)
 	}
 
 	resolved := b.ch.resolveStructuredTypeMembers(t)
-	callSigs := resolved.CallSignatures()
-	ctorSigs := resolved.ConstructSignatures()
-	if len(resolved.getProperties()) == 0 && len(resolved.getIndexInfos()) == 0 {
+	callSigs := resolved.callSignatures(b.ch)
+	ctorSigs := resolved.constructSignatures(b.ch)
+	if len(resolved.PropertyIds(b.ch)) == 0 && len(resolved.IndexInfoIds(b.ch)) == 0 {
 		if len(callSigs) == 0 && len(ctorSigs) == 0 {
 			b.ctx.approximateLength += 2
 			result := b.f.NewTypeLiteralNode(b.f.NewNodeList([]*ast.Node{}))
@@ -2839,9 +2840,10 @@ func (b *NodeBuilderImpl) createTypeNodeFromObjectType(t *Type) *ast.TypeNode {
 			return b.ch.getOrCreateTypeFromSignature(s)
 		})
 		// count the number of type elements excluding abstract constructors
-		typeElementCount := len(callSigs) + (len(ctorSigs) - len(abstractSignatures)) + len(resolved.getIndexInfos()) + core.IfElse(b.ctx.flags&nodebuilder.FlagsWriteClassExpressionAsTypeLiteral != 0, core.CountWhere(resolved.getProperties(), func(p *ast.Symbol) bool {
+		resolvedProps := resolved.getProperties(b.ch)
+		typeElementCount := len(callSigs) + (len(ctorSigs) - len(abstractSignatures)) + len(resolved.IndexInfoIds(b.ch)) + core.IfElse(b.ctx.flags&nodebuilder.FlagsWriteClassExpressionAsTypeLiteral != 0, core.CountWhere(resolvedProps, func(p *ast.Symbol) bool {
 			return p.Flags()&ast.SymbolFlagsPrototype == 0
-		}), len(resolved.getProperties()))
+		}), len(resolvedProps))
 		// don't include an empty object literal if there were no other static-side
 		// properties to write, i.e. `abstract class C { }` becomes `abstract new () => {}`
 		// and not `(abstract new () => {}) & {}`
@@ -2863,8 +2865,9 @@ func (b *NodeBuilderImpl) createTypeNodeFromObjectType(t *Type) *ast.TypeNode {
 }
 
 func getTypeAliasForTypeLiteral(c *Checker, t *Type) *ast.Symbol {
-	if t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsTypeLiteral != 0 && t.symbol.Declarations() != nil {
-		node := ast.WalkUpParenthesizedTypes(t.symbol.Declarations()[0].Parent)
+	sym := t.getSymbol(c)
+	if sym != nil && sym.Flags()&ast.SymbolFlagsTypeLiteral != 0 && sym.Declarations() != nil {
+		node := ast.WalkUpParenthesizedTypes(sym.Declarations()[0].Parent)
 		if ast.IsTypeAliasDeclaration(node) {
 			return c.getSymbolOfDeclaration(node)
 		}
@@ -2927,12 +2930,12 @@ func (b *NodeBuilderImpl) shouldEmitTypeOfSymbol(forceExpansion bool, forceClass
 
 func (b *NodeBuilderImpl) createAnonymousTypeNodeEx(t *Type, forceClassExpansion bool, forceExpansion bool) *ast.TypeNode {
 	typeId := t.id
-	symbol := t.symbol
+	symbol := t.getSymbol(b.ch)
 	if symbol != nil {
 		isInstantiationExpressionType := t.objectFlags&ObjectFlagsInstantiationExpressionType != 0
 		if isInstantiationExpressionType {
 			instantiationExpressionType := t.AsInstantiationExpressionType()
-			existing := instantiationExpressionType.node
+			existing := b.ch.nodeOf(instantiationExpressionType.node)
 			//  instantiationExpressionType.node is unreliable for constituents of unions and intersections.
 			// declare const Err: typeof ErrImpl & (<T>() => T);
 			// type ErrAlias<U> = typeof Err<U>;
@@ -3039,32 +3042,25 @@ func (b *NodeBuilderImpl) conditionalTypeToTypeNode(_t *Type) *ast.TypeNode {
 		return b.createElidedInformationPlaceholder()
 	}
 	t := _t.AsConditionalType()
-	checkTypeNode := b.typeToTypeNode(t.checkType)
+	root := t.getRoot(b.ch)
+	checkType := b.ch.typeOf(t.checkType)
+	checkTypeNode := b.typeToTypeNode(checkType)
 	b.ctx.approximateLength += 15
-	if b.ctx.flags&nodebuilder.FlagsGenerateNamesForShadowedTypeParams != 0 && t.root.isDistributive && t.checkType.flags&TypeFlagsTypeParameter == 0 {
+	if b.ctx.flags&nodebuilder.FlagsGenerateNamesForShadowedTypeParams != 0 && root.isDistributive && checkType.flags&TypeFlagsTypeParameter == 0 {
 		newParam := b.ch.newTypeParameter(b.ch.newSymbol(ast.SymbolFlagsTypeParameter, "T" /* as __String */))
 		name := b.typeParameterToName(newParam)
 		newTypeVariable := b.f.NewTypeReferenceNode(name.AsNode(), nil)
 		b.ctx.approximateLength += 37
 		// 15 each for two added conditionals, 7 for an added infer type
-		newMapper := b.ch.prependTypeMapping(t.root.checkType, newParam, t.mapper)
+		newMapper := b.ch.prependTypeMapping(b.ch.typeOf(root.checkType), newParam, t.mapper)
 		saveInferTypeParameters := b.ctx.inferTypeParameters
-		b.ctx.inferTypeParameters = t.root.inferTypeParameters
-		extendsTypeNode := b.typeToTypeNode(b.ch.instantiateType(t.root.extendsType, newMapper))
+		b.ctx.inferTypeParameters = b.ch.typeIdSliceToTypes(root.inferTypeParameters)
+		extendsTypeNode := b.typeToTypeNode(b.ch.instantiateType(b.ch.typeOf(root.extendsType), newMapper))
 		b.ctx.inferTypeParameters = saveInferTypeParameters
-		trueTypeNode := b.typeToTypeNodeOrCircularityElision(b.ch.instantiateType(b.getTypeFromTypeNode(t.root.node.TrueType, false), newMapper))
-		falseTypeNode := b.typeToTypeNodeOrCircularityElision(b.ch.instantiateType(b.getTypeFromTypeNode(t.root.node.FalseType, false), newMapper))
+		rootNode := root.getNode(b.ch).AsConditionalTypeNode()
+		trueTypeNode := b.typeToTypeNodeOrCircularityElision(b.ch.instantiateType(b.getTypeFromTypeNode(rootNode.TrueType, false), newMapper))
+		falseTypeNode := b.typeToTypeNodeOrCircularityElision(b.ch.instantiateType(b.getTypeFromTypeNode(rootNode.FalseType, false), newMapper))
 
-		// outermost conditional makes `T` a type parameter, allowing the inner conditionals to be distributive
-		// second conditional makes `T` have `T & checkType` substitution, so it is correctly usable as the checkType
-		// inner conditional runs the check the user provided on the check type (distributively) and returns the result
-		// checkType extends infer T ? T extends checkType ? T extends extendsType<T> ? trueType<T> : falseType<T> : never : never;
-		// this is potentially simplifiable to
-		// checkType extends infer T ? T extends checkType & extendsType<T> ? trueType<T> : falseType<T> : never;
-		// but that may confuse users who read the output more.
-		// On the other hand,
-		// checkType extends infer T extends checkType ? T extends extendsType<T> ? trueType<T> : falseType<T> : never;
-		// may also work with `infer ... extends ...` in, but would produce declarations only compatible with the latest TS.
 		newId := newTypeVariable.AsTypeReferenceNode().TypeName.AsIdentifier().Clone(b.f)
 		syntheticExtendsNode := b.f.NewInferTypeNode(b.f.NewTypeParameterDeclaration(nil, newId, nil, nil, nil))
 		innerCheckConditionalNode := b.f.NewConditionalTypeNode(newTypeVariable, extendsTypeNode, trueTypeNode, falseTypeNode)
@@ -3072,8 +3068,8 @@ func (b *NodeBuilderImpl) conditionalTypeToTypeNode(_t *Type) *ast.TypeNode {
 		return b.f.NewConditionalTypeNode(checkTypeNode, syntheticExtendsNode, syntheticTrueNode, b.f.NewKeywordTypeNode(ast.KindNeverKeyword))
 	}
 	saveInferTypeParameters := b.ctx.inferTypeParameters
-	b.ctx.inferTypeParameters = t.root.inferTypeParameters
-	extendsTypeNode := b.typeToTypeNode(t.extendsType)
+	b.ctx.inferTypeParameters = b.ch.typeIdSliceToTypes(root.inferTypeParameters)
+	extendsTypeNode := b.typeToTypeNode(b.ch.typeOf(t.extendsType))
 	b.ctx.inferTypeParameters = saveInferTypeParameters
 	trueTypeNode := b.typeToTypeNodeOrCircularityElision(b.ch.getTrueTypeFromConditionalType(_t))
 	falseTypeNode := b.typeToTypeNodeOrCircularityElision(b.ch.getFalseTypeFromConditionalType(_t))
@@ -3081,14 +3077,9 @@ func (b *NodeBuilderImpl) conditionalTypeToTypeNode(_t *Type) *ast.TypeNode {
 }
 
 func (b *NodeBuilderImpl) getParentSymbolOfTypeParameter(typeParameter *TypeParameter) *ast.Symbol {
-	tp := ast.GetDeclarationOfKind(typeParameter.symbol, ast.KindTypeParameter)
+	tp := ast.GetDeclarationOfKind(typeParameter.getSymbol(b.ch), ast.KindTypeParameter)
 	var host *ast.Node
-	// !!! JSDoc support
-	// if ast.IsJSDocTemplateTag(tp.Parent) {
-	// 	host = getEffectiveContainerForJSDocTemplateTag(tp.Parent)
-	// } else {
 	host = tp.Parent
-	// }
 	if host == nil {
 		return nil
 	}
@@ -3097,27 +3088,31 @@ func (b *NodeBuilderImpl) getParentSymbolOfTypeParameter(typeParameter *TypePara
 
 func (b *NodeBuilderImpl) arrayOrTupleTypeToNode(t *Type) *ast.TypeNode {
 	var typeArguments []*Type = b.ch.getTypeArguments(t)
-	if t.Target() == b.ch.globalArrayType || t.Target() == b.ch.globalReadonlyArrayType {
+	target := t.targetType(b.ch)
+	if target == b.ch.globalArrayType || target == b.ch.globalReadonlyArrayType {
 		if b.ctx.flags&nodebuilder.FlagsWriteArrayAsGenericType != 0 {
 			typeArgumentNode := b.typeToTypeNode(typeArguments[0])
 			return b.f.NewTypeReferenceNode(
-				b.newIdentifier(core.IfElse(t.Target() == b.ch.globalArrayType, "Array", "ReadonlyArray"), t.Target().symbol),
+				b.newIdentifier(core.IfElse(target == b.ch.globalArrayType, "Array", "ReadonlyArray"), target.getSymbol(b.ch)),
 				b.f.NewNodeList([]*ast.TypeNode{typeArgumentNode}),
 			)
 		}
 		elementType := b.typeToTypeNode(typeArguments[0])
 		arrayType := b.f.NewArrayTypeNode(elementType)
-		if t.Target() == b.ch.globalArrayType {
+		if target == b.ch.globalArrayType {
 			return arrayType
 		} else {
 			return b.f.NewTypeOperatorNode(ast.KindReadonlyKeyword, arrayType)
 		}
 	} else {
-		debug.Assert(t.Target().objectFlags&ObjectFlagsTuple != 0)
+		debug.Assert(target.objectFlags&ObjectFlagsTuple != 0)
+		tupleTarget := target.AsTupleType()
+		elemInfos := tupleTarget.elementInfos(b.ch)
+		isReadonly := tupleTarget.tdata(b.ch).readonly
 		typeArguments = core.SameMapIndex(typeArguments, func(arg *Type, i int) *Type {
 			isOptional := false
-			if i < len(t.Target().AsTupleType().elementInfos) {
-				isOptional = t.Target().AsTupleType().elementInfos[i].flags&ElementFlagsOptional != 0
+			if i < len(elemInfos) {
+				isOptional = elemInfos[i].flags&ElementFlagsOptional != 0
 			}
 			return b.ch.removeMissingType(arg, isOptional)
 		})
@@ -3126,13 +3121,13 @@ func (b *NodeBuilderImpl) arrayOrTupleTypeToNode(t *Type) *ast.TypeNode {
 			tupleConstituentNodes := b.mapToTypeNodes(typeArguments[0:arity], false /*isBareList*/)
 			if tupleConstituentNodes != nil {
 				for i := 0; i < len(tupleConstituentNodes.Nodes); i++ {
-					flags := t.Target().AsTupleType().elementInfos[i].flags
-					labeledElementDeclaration := t.Target().AsTupleType().elementInfos[i].labeledDeclaration
+					flags := elemInfos[i].flags
+					labeledElementDeclaration := elemInfos[i].labeledDeclarationNode(b.ch)
 
 					if labeledElementDeclaration != nil {
 						tupleConstituentNodes.Nodes[i] = b.f.NewNamedTupleMember(
 							core.IfElse(flags&ElementFlagsVariable != 0, b.f.NewToken(ast.KindDotDotDotToken), nil),
-							b.newIdentifier(b.ch.getTupleElementLabel(t.Target().AsTupleType().elementInfos[i], nil, i), nil /*symbol*/),
+							b.newIdentifier(b.ch.getTupleElementLabel(elemInfos[i], nil, i), nil /*symbol*/),
 							core.IfElse(flags&ElementFlagsOptional != 0, b.f.NewToken(ast.KindQuestionToken), nil),
 							core.IfElse(flags&ElementFlagsRest != 0, b.f.NewArrayTypeNode(tupleConstituentNodes.Nodes[i]), tupleConstituentNodes.Nodes[i]),
 						)
@@ -3147,7 +3142,7 @@ func (b *NodeBuilderImpl) arrayOrTupleTypeToNode(t *Type) *ast.TypeNode {
 				}
 				tupleTypeNode := b.f.NewTupleTypeNode(tupleConstituentNodes)
 				b.e.SetEmitFlags(tupleTypeNode, printer.EFSingleLine)
-				if t.Target().AsTupleType().readonly {
+				if isReadonly {
 					return b.f.NewTypeOperatorNode(ast.KindReadonlyKeyword, tupleTypeNode)
 				} else {
 					return tupleTypeNode
@@ -3157,7 +3152,7 @@ func (b *NodeBuilderImpl) arrayOrTupleTypeToNode(t *Type) *ast.TypeNode {
 		if b.ctx.encounteredError || (b.ctx.flags&nodebuilder.FlagsAllowEmptyTuple != 0) {
 			tupleTypeNode := b.f.NewTupleTypeNode(b.f.NewNodeList([]*ast.TypeNode{}))
 			b.e.SetEmitFlags(tupleTypeNode, printer.EFSingleLine)
-			if t.Target().AsTupleType().readonly {
+			if isReadonly {
 				return b.f.NewTypeOperatorNode(ast.KindReadonlyKeyword, tupleTypeNode)
 			} else {
 				return tupleTypeNode
@@ -3171,10 +3166,12 @@ func (b *NodeBuilderImpl) arrayOrTupleTypeToNode(t *Type) *ast.TypeNode {
 
 func (b *NodeBuilderImpl) typeReferenceToTypeNode(t *Type) *ast.TypeNode {
 	var typeArguments []*Type = b.ch.getTypeArguments(t)
-	if b.ctx.flags&nodebuilder.FlagsWriteClassExpressionAsTypeLiteral != 0 && t.symbol.ValueDeclaration() != nil && ast.IsClassLike(t.symbol.ValueDeclaration()) && !b.ch.IsValueSymbolAccessible(t.symbol, b.ctx.enclosingDeclaration) {
+	tsym := t.getSymbol(b.ch)
+	if b.ctx.flags&nodebuilder.FlagsWriteClassExpressionAsTypeLiteral != 0 && tsym.ValueDeclaration() != nil && ast.IsClassLike(tsym.ValueDeclaration()) && !b.ch.IsValueSymbolAccessible(tsym, b.ctx.enclosingDeclaration) {
 		return b.createAnonymousTypeNode(t)
 	} else {
-		outerTypeParameters := t.Target().AsInterfaceType().OuterTypeParameters()
+		targetIface := t.targetInterfaceType(b.ch)
+		outerTypeParameters := targetIface.outerTypeParameters(b.ch)
 		i := 0
 		var resultType *ast.TypeNode
 		if outerTypeParameters != nil {
@@ -3206,19 +3203,16 @@ func (b *NodeBuilderImpl) typeReferenceToTypeNode(t *Type) *ast.TypeNode {
 		var typeArgumentNodes *ast.NodeList
 		if len(typeArguments) > 0 {
 			typeParameterCount := 0
-			typeParams := t.Target().AsInterfaceType().TypeParameters()
-			if typeParams != nil {
-				typeParameterCount = min(len(typeParams), len(typeArguments))
+			typeParamIds := targetIface.typeParamIds(b.ch)
+			if len(typeParamIds) != 0 {
+				typeParameterCount = min(len(typeParamIds), len(typeArguments))
 
-				// Maybe we should do this for more types, but for now we only elide type arguments that are
-				// identical to their associated type parameters' defaults for `Iterable`, `IterableIterator`,
-				// `AsyncIterable`, and `AsyncIterableIterator` to provide backwards-compatible .d.ts emit due
-				// to each now having three type parameters instead of only one.
 				if b.ch.isReferenceToType(t, b.ch.getGlobalIterableType()) || b.ch.isReferenceToType(t, b.ch.getGlobalIterableIteratorType()) || b.ch.isReferenceToType(t, b.ch.getGlobalAsyncIterableType()) || b.ch.isReferenceToType(t, b.ch.getGlobalAsyncIterableIteratorType()) {
-					if t.AsTypeReference().node == nil || !ast.IsTypeReferenceNode(t.AsTypeReference().node) || t.AsTypeReference().node.TypeArguments() == nil || len(t.AsTypeReference().node.TypeArguments()) < typeParameterCount {
+					refNode := b.ch.nodeOf(t.AsTypeReference().node)
+					if refNode == nil || !ast.IsTypeReferenceNode(refNode) || refNode.TypeArguments() == nil || len(refNode.TypeArguments()) < typeParameterCount {
 						for typeParameterCount > 0 {
 							typeArgument := typeArguments[typeParameterCount-1]
-							typeParameter := t.Target().AsInterfaceType().TypeParameters()[typeParameterCount-1]
+							typeParameter := b.ch.typeOf(typeParamIds[typeParameterCount-1])
 							defaultType := b.ch.getDefaultFromTypeParameter(typeParameter)
 							if defaultType == nil || !b.ch.isTypeIdenticalTo(typeArgument, defaultType) {
 								break
@@ -3233,7 +3227,7 @@ func (b *NodeBuilderImpl) typeReferenceToTypeNode(t *Type) *ast.TypeNode {
 		}
 		restoreFlags := b.saveRestoreFlags()
 		b.ctx.flags |= nodebuilder.FlagsForbidIndexedAccessSymbolReferences
-		finalRef := b.symbolToTypeNode(t.symbol, ast.SymbolFlagsType, typeArgumentNodes)
+		finalRef := b.symbolToTypeNode(tsym, ast.SymbolFlagsType, typeArgumentNodes)
 		restoreFlags()
 		if resultType == nil {
 			return finalRef
@@ -3252,26 +3246,27 @@ func (b *NodeBuilderImpl) visitAndTransformType(t *Type, transform func(b *NodeB
 	isArrayOrTuple := b.ch.isArrayOrTupleType(t)
 	if isArrayOrTuple {
 		// Deferred and regular references share a cycle identity.
-		typeId = b.ch.createTypeReference(t.Target(), b.ch.getTypeArguments(t)).id
+		typeId = b.ch.createTypeReference(t.targetType(b.ch), b.ch.getTypeArguments(t)).id
 	}
 	if b.ctx.visitedTypes.Has(typeId) {
 		return b.createElidedInformationPlaceholder()
 	}
 
-	isConstructorObject := t.objectFlags&ObjectFlagsAnonymous != 0 && t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsClass != 0
+	tsym := t.getSymbol(b.ch)
+	isConstructorObject := t.objectFlags&ObjectFlagsAnonymous != 0 && tsym != nil && tsym.Flags()&ast.SymbolFlagsClass != 0
 	var id *CompositeSymbolIdentity
 	switch {
-	case t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().node != nil:
+	case t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().node != 0:
 		// A deferred reference, array and tuple ones included, nests through its
 		// node, which is how a recursive type nests without end.
-		id = &CompositeSymbolIdentity{false, 0, ast.GetNodeId(t.AsTypeReference().node)}
+		id = &CompositeSymbolIdentity{false, 0, ast.GetNodeId(b.ch.nodeOf(t.AsTypeReference().node))}
 	case t.flags&TypeFlagsConditional != 0:
-		id = &CompositeSymbolIdentity{false, 0, ast.GetNodeId(t.AsConditionalType().root.node.AsNode())}
+		id = &CompositeSymbolIdentity{false, 0, ast.GetNodeId(t.AsConditionalType().getRoot(b.ch).getNode(b.ch))}
 	case isArrayOrTuple:
 		// Do not bound finite container nesting by the shared Array symbol or tuple origin.
 		id = nil
-	case t.symbol != nil:
-		id = &CompositeSymbolIdentity{isConstructorObject, ast.GetSymbolId(t.symbol), 0}
+	case tsym != nil:
+		id = &CompositeSymbolIdentity{isConstructorObject, ast.GetSymbolId(tsym), 0}
 	default:
 		id = nil
 	}
@@ -3286,16 +3281,11 @@ func (b *NodeBuilderImpl) visitAndTransformType(t *Type, transform func(b *NodeB
 	if len(b.ctx.inferTypeParameters) != 0 {
 		key.inferTypeParameters = getTypeListKey(b.ctx.inferTypeParameters)
 	}
-	// Don't rely on type cache if we're expanding a type, because we need to compute `canIncreaseExpansionDepth`.
-	// Display type arguments are cleared after each operation, and outer type
-	// parameters are written only at their first occurrence in an operation,
-	// so skip the cache when display flags are set.
 	canUseCache := b.ctx.maxExpansionDepth < 0 && b.ctx.flags&displayFlags == 0
 	if canUseCache && b.ctx.enclosingDeclaration != nil && b.links.Has(b.ctx.enclosingDeclaration) {
 		links := b.links.Get(b.ctx.enclosingDeclaration)
 		cachedResult, ok := links.serializedTypes[key]
 		if ok {
-			// TODO:: check if we instead store late painted statements associated with this?
 			for _, arg := range cachedResult.trackedSymbols {
 				b.ctx.tracker.TrackSymbol(arg.symbol, arg.enclosingDeclaration, arg.meaning)
 			}
@@ -3310,7 +3300,8 @@ func (b *NodeBuilderImpl) visitAndTransformType(t *Type, transform func(b *NodeB
 	if t.objectFlags&ObjectFlagsReverseMapped != 0 {
 		// Growing type arguments can prevent a reverse mapped type from repeating.
 		// Bound expansion by its mapped declaration as well as its type identity.
-		origin := CompositeSymbolIdentity{nodeId: ast.GetNodeId(t.AsReverseMappedType().mappedType.AsMappedType().declaration.AsNode())}
+		mappedDecl := b.ch.nodeOf(b.ch.typeOf(t.AsReverseMappedType().mappedType).AsMappedType().mdata(b.ch).declaration)
+		origin := CompositeSymbolIdentity{nodeId: ast.GetNodeId(mappedDecl)}
 		depth := b.ctx.symbolDepth[origin]
 		if depth >= 100 {
 			b.ctx.truncating = true
@@ -3400,8 +3391,8 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 	}
 
 	if t.flags&TypeFlagsAny != 0 {
-		if t.alias != nil {
-			return t.alias.ToTypeReferenceNode(b)
+		if alias := t.getAlias(b.ch); alias != nil {
+			return alias.ToTypeReferenceNode(b)
 		}
 		if t == b.ch.unresolvedType {
 			return b.e.AddSyntheticLeadingComment(b.f.NewKeywordTypeNode(ast.KindAnyKeyword), ast.KindMultiLineCommentTrivia, "unresolved", false /*hasTrailingNewLine*/)
@@ -3424,19 +3415,20 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 		b.ctx.approximateLength += 6
 		return b.f.NewKeywordTypeNode(ast.KindBigIntKeyword)
 	}
-	if t.flags&TypeFlagsBoolean != 0 && t.alias == nil {
+	if t.flags&TypeFlagsBoolean != 0 && t.alias == 0 {
 		b.ctx.approximateLength += 7
 		return b.f.NewKeywordTypeNode(ast.KindBooleanKeyword)
 	}
 	expandingEnum := false
 	if t.flags&TypeFlagsEnumLike != 0 {
-		if t.symbol.Flags()&ast.SymbolFlagsEnumMember != 0 {
-			parentSymbol := b.ch.getParentOfSymbol(t.symbol)
+		tsym := t.getSymbol(b.ch)
+		if tsym.Flags()&ast.SymbolFlagsEnumMember != 0 {
+			parentSymbol := b.ch.getParentOfSymbol(tsym)
 			parentName := b.symbolToTypeNode(parentSymbol, ast.SymbolFlagsType, nil)
 			if b.ch.getDeclaredTypeOfSymbol(parentSymbol) == t {
 				return parentName
 			}
-			memberName := ast.SymbolName(t.symbol)
+			memberName := ast.SymbolName(tsym)
 			if scanner.IsIdentifierText(memberName, core.LanguageVariantStandard) {
 				return b.appendReferenceToType(parentName /* as TypeReference | ImportTypeNode */, b.f.NewTypeReferenceNode(b.f.NewIdentifier(memberName), nil /*typeArguments*/))
 			}
@@ -3451,18 +3443,19 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 			}
 		}
 		if t.flags&TypeFlagsUnion == 0 || !b.shouldExpandType(t, false /*isAlias*/) {
-			return b.symbolToTypeNode(t.symbol, ast.SymbolFlagsType, nil)
+			return b.symbolToTypeNode(tsym, ast.SymbolFlagsType, nil)
 		}
 		expandingEnum = true
 	}
 	if t.flags&TypeFlagsStringLiteral != 0 {
-		b.ctx.approximateLength += len(t.AsLiteralType().value.(string)) + 2
-		lit := b.newStringLiteral(t.AsLiteralType().value.(string))
+		s := t.AsLiteralType().stringValue(b.ch)
+		b.ctx.approximateLength += len(s) + 2
+		lit := b.newStringLiteral(s)
 		b.e.AddEmitFlags(lit, printer.EFNoAsciiEscaping)
 		return b.f.NewLiteralTypeNode(lit)
 	}
 	if t.flags&TypeFlagsNumberLiteral != 0 {
-		value := t.AsLiteralType().value.(jsnum.Number)
+		value := t.AsLiteralType().numberValue()
 		b.ctx.approximateLength += len(value.String())
 		if value < 0 {
 			return b.f.NewLiteralTypeNode(b.f.NewPrefixUnaryExpression(ast.KindMinusToken, b.f.NewNumericLiteral(value.String()[1:], ast.TokenFlagsNone)))
@@ -3471,11 +3464,11 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 		}
 	}
 	if t.flags&TypeFlagsBigIntLiteral != 0 {
-		b.ctx.approximateLength += len(pseudoBigIntToString(getBigIntLiteralValue(t))) + 1
-		return b.f.NewLiteralTypeNode(b.f.NewBigIntLiteral(pseudoBigIntToString(getBigIntLiteralValue(t))+"n", ast.TokenFlagsNone))
+		b.ctx.approximateLength += len(pseudoBigIntToString(t.AsLiteralType().bigIntValue(b.ch))) + 1
+		return b.f.NewLiteralTypeNode(b.f.NewBigIntLiteral(pseudoBigIntToString(t.AsLiteralType().bigIntValue(b.ch))+"n", ast.TokenFlagsNone))
 	}
 	if t.flags&TypeFlagsBooleanLiteral != 0 {
-		if t.AsLiteralType().value.(bool) {
+		if t.AsLiteralType().boolValue() {
 			b.ctx.approximateLength += 4
 			return b.f.NewLiteralTypeNode(b.f.NewKeywordExpression(ast.KindTrueKeyword))
 		} else {
@@ -3485,9 +3478,10 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 	}
 	if t.flags&TypeFlagsUniqueESSymbol != 0 {
 		if b.ctx.flags&nodebuilder.FlagsAllowUniqueESSymbolType == 0 {
-			if b.ch.IsValueSymbolAccessible(t.symbol, b.ctx.enclosingDeclaration) {
+			tsym := t.getSymbol(b.ch)
+			if b.ch.IsValueSymbolAccessible(tsym, b.ctx.enclosingDeclaration) {
 				b.ctx.approximateLength += 6
-				return b.symbolToTypeNode(t.symbol, ast.SymbolFlagsValue, nil)
+				return b.symbolToTypeNode(tsym, ast.SymbolFlagsValue, nil)
 			}
 			b.ctx.tracker.ReportInaccessibleUniqueSymbolError()
 		}
@@ -3529,22 +3523,25 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 		return b.f.NewThisTypeNode()
 	}
 
-	if inTypeAlias == 0 && t.alias != nil && (b.ctx.flags&nodebuilder.FlagsUseAliasDefinedOutsideCurrentScope != 0 || b.ch.IsTypeSymbolAccessible(t.alias.Symbol(), b.ctx.enclosingDeclaration)) {
-		// If we should expand this type alias, skip the alias and fall through to expand the underlying type
-		if !b.shouldExpandType(t, true /*isAlias*/) {
-			sym := t.alias.Symbol()
-			typeArgumentNodes := b.mapToTypeNodes(t.alias.TypeArguments(), false /*isBareList*/)
-			if isReservedMemberName(sym.Name()) && sym.Flags()&ast.SymbolFlagsClass == 0 {
-				return b.f.NewTypeReferenceNode(b.f.NewIdentifier(""), typeArgumentNodes)
+	if inTypeAlias == 0 && t.alias != 0 {
+		alias := t.getAlias(b.ch)
+		aliasSym := alias.getSymbol(b.ch)
+		if b.ctx.flags&nodebuilder.FlagsUseAliasDefinedOutsideCurrentScope != 0 || b.ch.IsTypeSymbolAccessible(aliasSym, b.ctx.enclosingDeclaration) {
+			// If we should expand this type alias, skip the alias and fall through to expand the underlying type
+			if !b.shouldExpandType(t, true /*isAlias*/) {
+				typeArgumentNodes := b.mapToTypeNodes(alias.getTypeArguments(b.ch), false /*isBareList*/)
+				if isReservedMemberName(aliasSym.Name()) && aliasSym.Flags()&ast.SymbolFlagsClass == 0 {
+					return b.f.NewTypeReferenceNode(b.f.NewIdentifier(""), typeArgumentNodes)
+				}
+				if typeArgumentNodes != nil && len(typeArgumentNodes.Nodes) == 1 && alias.symbol == b.ch.globalArrayType.symbol {
+					return b.f.NewArrayTypeNode(typeArgumentNodes.Nodes[0])
+				}
+				return b.symbolToTypeNode(aliasSym, ast.SymbolFlagsType, typeArgumentNodes)
 			}
-			if typeArgumentNodes != nil && len(typeArgumentNodes.Nodes) == 1 && sym == b.ch.globalArrayType.symbol {
-				return b.f.NewArrayTypeNode(typeArgumentNodes.Nodes[0])
-			}
-			return b.symbolToTypeNode(sym, ast.SymbolFlagsType, typeArgumentNodes)
+			// Expanding: increment depth and process the underlying type
+			b.ctx.depth++
+			defer func() { b.ctx.depth-- }()
 		}
-		// Expanding: increment depth and process the underlying type
-		b.ctx.depth++
-		defer func() { b.ctx.depth-- }()
 	}
 
 	objectFlags := t.objectFlags
@@ -3560,7 +3557,7 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 		}
 		if b.ch.isArrayOrTupleType(t) {
 			return b.visitAndTransformType(t, (*NodeBuilderImpl).arrayOrTupleTypeToNode)
-		} else if t.AsTypeReference().node != nil {
+		} else if t.AsTypeReference().node != 0 {
 			return b.visitAndTransformType(t, (*NodeBuilderImpl).typeReferenceToTypeNode)
 		} else {
 			return b.typeReferenceToTypeNode(t)
@@ -3574,15 +3571,12 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 			b.ctx.depth--
 			return result
 		}
+		tsym := t.getSymbol(b.ch)
 		if t.flags&TypeFlagsTypeParameter != 0 && slices.Contains(b.ctx.inferTypeParameters, t) {
-			b.ctx.approximateLength += len(ast.SymbolName(t.symbol)) + 6
+			b.ctx.approximateLength += len(ast.SymbolName(tsym)) + 6
 			var constraintNode *ast.TypeNode
 			constraint := b.ch.getConstraintOfTypeParameter(t)
 			if constraint != nil {
-				// If the infer type has a constraint that is not the same as the constraint
-				// we would have normally inferred based on b, we emit the constraint
-				// using `infer T extends ?`. We omit inferred constraints from type references
-				// as they may be elided.
 				inferredConstraint := b.ch.getInferredTypeParameterConstraint(t, true /*omitTypeReferences*/)
 				if !(inferredConstraint != nil && b.ch.isTypeIdenticalTo(constraint, inferredConstraint)) {
 					b.ctx.approximateLength += 9
@@ -3594,29 +3588,31 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 		if b.ctx.flags&nodebuilder.FlagsGenerateNamesForShadowedTypeParams != 0 && t.flags&TypeFlagsTypeParameter != 0 {
 			name := b.typeParameterToName(t)
 			b.ctx.approximateLength += len(name.Text)
-			return b.f.NewTypeReferenceNode(b.newIdentifier(name.Text, t.symbol), nil /*typeArguments*/)
+			return b.f.NewTypeReferenceNode(b.newIdentifier(name.Text, tsym), nil /*typeArguments*/)
 		}
 		// Ignore constraint/default when creating a usage (as opposed to declaration) of a type parameter.
-		if t.symbol != nil {
-			return b.symbolToTypeNode(t.symbol, ast.SymbolFlagsType, nil)
+		if tsym != nil {
+			return b.symbolToTypeNode(tsym, ast.SymbolFlagsType, nil)
 		}
 		var name string
-		if (t == b.ch.markerSuperTypeForCheck || t == b.ch.markerSubTypeForCheck) && b.ch.varianceTypeParameter != nil && b.ch.varianceTypeParameter.symbol != nil {
-			name = core.IfElse(t == b.ch.markerSubTypeForCheck, "sub-", "super-") + ast.SymbolName(b.ch.varianceTypeParameter.symbol)
+		if (t == b.ch.markerSuperTypeForCheck || t == b.ch.markerSubTypeForCheck) && b.ch.varianceTypeParameter != nil && b.ch.varianceTypeParameter.symbol != NoSym {
+			name = core.IfElse(t == b.ch.markerSubTypeForCheck, "sub-", "super-") + ast.SymbolName(b.ch.varianceTypeParameter.getSymbol(b.ch))
 		} else {
 			name = "?"
 		}
 		return b.f.NewTypeReferenceNode(b.newIdentifier(name, nil /*symbol*/), nil /*typeArguments*/)
 	}
-	if t.flags&TypeFlagsUnion != 0 && t.AsUnionType().origin != nil {
-		t = t.AsUnionType().origin
+	if t.flags&TypeFlagsUnion != 0 {
+		if origin := t.AsUnionType().getOrigin(b.ch); origin != nil {
+			t = origin
+		}
 	}
 	if t.flags&(TypeFlagsUnion|TypeFlagsIntersection) != 0 {
 		var types []*Type
 		if t.flags&TypeFlagsUnion != 0 {
-			types = b.ch.formatUnionTypes(t.AsUnionType().types, expandingEnum)
+			types = b.ch.formatUnionTypes(t.AsUnionType().typesSlice(b.ch), expandingEnum)
 		} else {
-			types = t.AsIntersectionType().types
+			types = t.AsIntersectionType().typesSlice(b.ch)
 		}
 		if len(types) == 1 {
 			return b.typeToTypeNode(types[0])
@@ -3642,36 +3638,38 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 		return b.createAnonymousTypeNode(t)
 	}
 	if t.flags&TypeFlagsIndex != 0 {
-		indexedType := t.Target()
+		indexedType := t.targetType(b.ch)
 		b.ctx.approximateLength += 6
 		indexTypeNode := b.typeToTypeNode(indexedType)
 		return b.f.NewTypeOperatorNode(ast.KindKeyOfKeyword, indexTypeNode)
 	}
 	if t.flags&TypeFlagsTemplateLiteral != 0 {
-		texts := t.AsTemplateLiteralType().texts
-		types := t.AsTemplateLiteralType().types
-		templateHead := b.f.NewTemplateHead(texts[0], "", ast.TokenFlagsNone)
+		tl := t.AsTemplateLiteralType()
+		typeIds := tl.TypeIds(b.ch)
+		templateHead := b.f.NewTemplateHead(tl.textAt(b.ch, 0), "", ast.TokenFlagsNone)
 		b.e.AddEmitFlags(templateHead, printer.EFNoAsciiEscaping)
-		templateSpans := b.f.NewNodeList(core.MapIndex(types, func(t *Type, i int) *ast.Node {
+		spanNodes := make([]*ast.Node, len(typeIds))
+		for i, id := range typeIds {
 			var res *ast.TemplateMiddleOrTail
-			if i < len(types)-1 {
-				res = b.f.NewTemplateMiddle(texts[i+1], "", ast.TokenFlagsNone)
+			if i < len(typeIds)-1 {
+				res = b.f.NewTemplateMiddle(tl.textAt(b.ch, i+1), "", ast.TokenFlagsNone)
 			} else {
-				res = b.f.NewTemplateTail(texts[i+1], "", ast.TokenFlagsNone)
+				res = b.f.NewTemplateTail(tl.textAt(b.ch, i+1), "", ast.TokenFlagsNone)
 			}
 			b.e.AddEmitFlags(res, printer.EFNoAsciiEscaping)
-			return b.f.NewTemplateLiteralTypeSpan(b.typeToTypeNode(t), res)
-		}))
+			spanNodes[i] = b.f.NewTemplateLiteralTypeSpan(b.typeToTypeNode(b.ch.typeOf(id)), res)
+		}
+		templateSpans := b.f.NewNodeList(spanNodes)
 		b.ctx.approximateLength += 2
 		return b.f.NewTemplateLiteralTypeNode(templateHead, templateSpans)
 	}
 	if t.flags&TypeFlagsStringMapping != 0 {
-		typeNode := b.typeToTypeNode(t.Target())
-		return b.symbolToTypeNode(t.AsStringMappingType().symbol, ast.SymbolFlagsType, b.f.NewNodeList([]*ast.Node{typeNode}))
+		typeNode := b.typeToTypeNode(t.targetType(b.ch))
+		return b.symbolToTypeNode(t.getSymbol(b.ch), ast.SymbolFlagsType, b.f.NewNodeList([]*ast.Node{typeNode}))
 	}
 	if t.flags&TypeFlagsIndexedAccess != 0 {
-		objectTypeNode := b.typeToTypeNode(t.AsIndexedAccessType().objectType)
-		indexTypeNode := b.typeToTypeNode(t.AsIndexedAccessType().indexType)
+		objectTypeNode := b.typeToTypeNode(b.ch.typeOf(t.AsIndexedAccessType().objectType))
+		indexTypeNode := b.typeToTypeNode(b.ch.typeOf(t.AsIndexedAccessType().indexType))
 		b.ctx.approximateLength += 2
 		return b.f.NewIndexedAccessTypeNode(objectTypeNode, indexTypeNode)
 	}
@@ -3679,7 +3677,7 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 		return b.visitAndTransformType(t, (*NodeBuilderImpl).conditionalTypeToTypeNode)
 	}
 	if t.flags&TypeFlagsSubstitution != 0 {
-		typeNode := b.typeToTypeNode(t.AsSubstitutionType().baseType)
+		typeNode := b.typeToTypeNode(b.ch.typeOf(t.AsSubstitutionType().baseType))
 		if !b.ch.isNoInferType(t) {
 			return typeNode
 		}

@@ -2,6 +2,7 @@ package checker
 
 import (
 	"encoding/binary"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -49,55 +50,52 @@ func TestCheckerNodeLinkStores(t *testing.T) {
 
 func TestTypeCasts(t *testing.T) {
 	t.Parallel()
-	type bases interface {
-		AsType() *Type
-		AsConstrainedType() *ConstrainedType
-		AsStructuredType() *StructuredType
-		AsObjectType() *ObjectType
-		AsTypeReference() *TypeReference
-		AsInterfaceType() *InterfaceType
-		AsUnionOrIntersectionType() *UnionOrIntersectionType
-	}
 	tests := []struct {
-		kind typeKind
-		data bases
-		cast func(*Type) any
+		kind          typeKind
+		cast          func(*Type) any
+		isConstrained bool
+		isStructured  bool
+		isObject      bool
+		isTypeRef     bool
+		isInterface   bool
+		isUnionOrInt  bool
 	}{
-		{typeKindIntrinsic, &IntrinsicType{}, func(t *Type) any { return t.AsIntrinsicType() }},
-		{typeKindLiteral, &LiteralType{}, func(t *Type) any { return t.AsLiteralType() }},
-		{typeKindUniqueESSymbol, &UniqueESSymbolType{}, func(t *Type) any { return t.AsUniqueESSymbolType() }},
-		{typeKindTypeParameter, &TypeParameter{}, func(t *Type) any { return t.AsTypeParameter() }},
-		{typeKindIndex, &IndexType{}, func(t *Type) any { return t.AsIndexType() }},
-		{typeKindIndexedAccess, &IndexedAccessType{}, func(t *Type) any { return t.AsIndexedAccessType() }},
-		{typeKindTemplateLiteral, &TemplateLiteralType{}, func(t *Type) any { return t.AsTemplateLiteralType() }},
-		{typeKindStringMapping, &StringMappingType{}, func(t *Type) any { return t.AsStringMappingType() }},
-		{typeKindSubstitution, &SubstitutionType{}, func(t *Type) any { return t.AsSubstitutionType() }},
-		{typeKindConditional, &ConditionalType{}, func(t *Type) any { return t.AsConditionalType() }},
-		{typeKindObject, &ObjectType{}, func(t *Type) any { return t.AsObjectType() }},
-		{typeKindTypeReference, &TypeReference{}, func(t *Type) any { return t.AsTypeReference() }},
-		{typeKindInterface, &InterfaceType{}, func(t *Type) any { return t.AsInterfaceType() }},
-		{typeKindTuple, &TupleType{}, func(t *Type) any { return t.AsTupleType() }},
-		{typeKindInstantiationExpression, &InstantiationExpressionType{}, func(t *Type) any { return t.AsInstantiationExpressionType() }},
-		{typeKindMapped, &MappedType{}, func(t *Type) any { return t.AsMappedType() }},
-		{typeKindReverseMapped, &ReverseMappedType{}, func(t *Type) any { return t.AsReverseMappedType() }},
-		{typeKindEvolvingArray, &EvolvingArrayType{}, func(t *Type) any { return t.AsEvolvingArrayType() }},
-		{typeKindUnion, &UnionType{}, func(t *Type) any { return t.AsUnionType() }},
-		{typeKindIntersection, &IntersectionType{}, func(t *Type) any { return t.AsIntersectionType() }},
+		{typeKindIntrinsic, func(t *Type) any { return t.AsIntrinsicType() }, false, false, false, false, false, false},
+		{typeKindLiteral, func(t *Type) any { return t.AsLiteralType() }, false, false, false, false, false, false},
+		{typeKindUniqueESSymbol, func(t *Type) any { return t.AsUniqueESSymbolType() }, false, false, false, false, false, false},
+		{typeKindTypeParameter, func(t *Type) any { return t.AsTypeParameter() }, true, false, false, false, false, false},
+		{typeKindIndex, func(t *Type) any { return t.AsIndexType() }, true, false, false, false, false, false},
+		{typeKindIndexedAccess, func(t *Type) any { return t.AsIndexedAccessType() }, true, false, false, false, false, false},
+		{typeKindTemplateLiteral, func(t *Type) any { return t.AsTemplateLiteralType() }, true, false, false, false, false, false},
+		{typeKindStringMapping, func(t *Type) any { return t.AsStringMappingType() }, true, false, false, false, false, false},
+		{typeKindSubstitution, func(t *Type) any { return t.AsSubstitutionType() }, true, false, false, false, false, false},
+		{typeKindConditional, func(t *Type) any { return t.AsConditionalType() }, true, false, false, false, false, false},
+		{typeKindObject, func(t *Type) any { return t.AsObjectType() }, true, true, true, false, false, false},
+		{typeKindTypeReference, func(t *Type) any { return t.AsTypeReference() }, true, true, true, true, false, false},
+		{typeKindInterface, func(t *Type) any { return t.AsInterfaceType() }, true, true, true, true, true, false},
+		{typeKindTuple, func(t *Type) any { return t.AsTupleType() }, true, true, true, true, true, false},
+		{typeKindInstantiationExpression, func(t *Type) any { return t.AsInstantiationExpressionType() }, true, true, true, false, false, false},
+		{typeKindMapped, func(t *Type) any { return t.AsMappedType() }, true, true, true, false, false, false},
+		{typeKindReverseMapped, func(t *Type) any { return t.AsReverseMappedType() }, true, true, true, false, false, false},
+		{typeKindEvolvingArray, func(t *Type) any { return t.AsEvolvingArrayType() }, true, true, true, false, false, false},
+		{typeKindUnion, func(t *Type) any { return t.AsUnionType() }, true, true, false, false, false, true},
+		{typeKindIntersection, func(t *Type) any { return t.AsIntersectionType() }, true, true, false, false, false, true},
 	}
+	c := &Checker{}
+	c.checkerSlot = registerCheckerSlot(c)
 	for _, test := range tests {
-		c := &Checker{}
-		typ := c.newType(TypeFlagsAny, ObjectFlagsNone, test.data.AsType(), test.kind)
+		typ := c.allocType(TypeFlagsAny, ObjectFlagsNone, test.kind)
 		runtime.GC()
-		assert.Equal(t, test.cast(typ), any(test.data))
-		assert.Equal(t, typ.AsConstrainedType(), test.data.AsConstrainedType())
-		assert.Equal(t, typ.AsStructuredType(), test.data.AsStructuredType())
-		assert.Equal(t, typ.AsObjectType(), test.data.AsObjectType())
-		assert.Equal(t, typ.AsTypeReference(), test.data.AsTypeReference())
-		assert.Equal(t, typ.AsInterfaceType(), test.data.AsInterfaceType())
-		assert.Equal(t, typ.AsUnionOrIntersectionType(), test.data.AsUnionOrIntersectionType())
+		assert.Assert(t, test.cast(typ) != nil)
+		assert.Equal(t, typ.AsConstrainedType() != nil, test.isConstrained)
+		assert.Equal(t, typ.AsStructuredType() != nil, test.isStructured)
+		assert.Equal(t, typ.AsObjectType() != nil, test.isObject)
+		assert.Equal(t, typ.AsTypeReference() != nil, test.isTypeRef)
+		assert.Equal(t, typ.AsInterfaceType() != nil, test.isInterface)
+		assert.Equal(t, typ.AsUnionOrIntersectionType() != nil, test.isUnionOrInt)
 		typ.flags = TypeFlagsNever
 		typ.objectFlags = ObjectFlagsReference
-		assert.Equal(t, test.cast(typ), any(test.data))
+		assert.Assert(t, test.cast(typ) != nil)
 		assert.Assert(t, didPanic(func() { typ.AsLiteralType() }) == (test.kind != typeKindLiteral))
 	}
 }
@@ -110,7 +108,78 @@ func didPanic(f func()) (panicked bool) {
 
 func TestTypeHeaderSize(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, unsafe.Sizeof(Type{}), 16+3*unsafe.Sizeof((*Checker)(nil)))
+	assert.Equal(t, unsafe.Sizeof(Type{}), uintptr(24))
+	assert.Equal(t, unsafe.Sizeof(typeSlot{}), uintptr(typeSlotSize))
+}
+
+func assertZeroPointers(t *testing.T, rt reflect.Type, path string) {
+	t.Helper()
+	switch rt.Kind() {
+	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		return
+	case reflect.Array:
+		assertZeroPointers(t, rt.Elem(), path+"[]")
+		return
+	case reflect.Struct:
+		for i := range rt.NumField() {
+			f := rt.Field(i)
+			assertZeroPointers(t, f.Type, path+"."+f.Name)
+		}
+		return
+	default:
+		t.Errorf("noscan violation: %s has pointer-containing kind %s (%s)", path, rt.Kind(), rt)
+	}
+}
+
+func TestNoscanStructsHaveZeroPointers(t *testing.T) {
+	t.Parallel()
+	typesToCheck := []reflect.Type{
+		reflect.TypeFor[Type](),
+		reflect.TypeFor[typeSlot](),
+		reflect.TypeFor[ConstrainedType](),
+		reflect.TypeFor[StructuredType](),
+		reflect.TypeFor[UnionOrIntersectionType](),
+		reflect.TypeFor[IntrinsicType](),
+		reflect.TypeFor[LiteralType](),
+		reflect.TypeFor[UniqueESSymbolType](),
+		reflect.TypeFor[TypeParameter](),
+		reflect.TypeFor[IndexType](),
+		reflect.TypeFor[IndexedAccessType](),
+		reflect.TypeFor[TemplateLiteralType](),
+		reflect.TypeFor[StringMappingType](),
+		reflect.TypeFor[SubstitutionType](),
+		reflect.TypeFor[ConditionalType](),
+		reflect.TypeFor[ObjectType](),
+		reflect.TypeFor[TypeReference](),
+		reflect.TypeFor[InterfaceType](),
+		reflect.TypeFor[TupleType](),
+		reflect.TypeFor[InstantiationExpressionType](),
+		reflect.TypeFor[MappedType](),
+		reflect.TypeFor[ReverseMappedType](),
+		reflect.TypeFor[EvolvingArrayType](),
+		reflect.TypeFor[UnionType](),
+		reflect.TypeFor[IntersectionType](),
+		reflect.TypeFor[Signature](),
+		reflect.TypeFor[signatureExtra](),
+		reflect.TypeFor[IndexInfo](),
+		reflect.TypeFor[structuredTypeExtra](),
+		reflect.TypeFor[LazyState](),
+		reflect.TypeFor[MemberLayout](),
+		reflect.TypeFor[TypeAlias](),
+		reflect.TypeFor[ConditionalRoot](),
+		reflect.TypeFor[interfaceData](),
+		reflect.TypeFor[tupleData](),
+		reflect.TypeFor[TupleElementInfo](),
+		reflect.TypeFor[mappedData](),
+		reflect.TypeFor[unionExtra](),
+		reflect.TypeFor[TypePredicate](),
+		reflect.TypeFor[CompositeSignature](),
+	}
+	for _, rt := range typesToCheck {
+		assertZeroPointers(t, rt, rt.Name())
+	}
 }
 
 func TestKeyBuilder(t *testing.T) {
@@ -181,6 +250,7 @@ func newCompositeTestChecker() (*Checker, []*Type) {
 		unionOfUnionTypes:     make(map[UnionOfUnionKey]TypeId),
 		subtypeReductionCache: make(map[CacheHashKey][]*Type),
 	}
+	c.checkerSlot = registerCheckerSlot(c)
 	c.compareSymbols = c.compareSymbolsWorker
 	c.neverType = c.newIntrinsicType(TypeFlagsNever, "never")
 	c.unknownType = c.newIntrinsicType(TypeFlagsUnknown, "unknown")
@@ -269,7 +339,7 @@ func TestTemporaryTypeSetReuse(t *testing.T) {
 		assert.Equal(t, c.getIntersectionType(objects), intersection)
 		for set := c.freeTypeSets; set != nil; set = set.next {
 			assert.Equal(t, len(set.values), 0)
-			assert.Equal(t, len(set.valuesByKey), 0)
+			assert.Assert(t, !set.active)
 			assert.Assert(t, cap(set.values) <= 4096)
 			for _, typ := range set.values[:cap(set.values)] {
 				assert.Assert(t, typ == nil)
@@ -364,7 +434,7 @@ func TestIntersectionReductionReentrancy(t *testing.T) {
 	assert.Assert(t, c.freePropertyCounts.next != nil)
 	workspace := c.freePropertyCounts
 	conflicting := c.newSymbolEx(ast.SymbolFlagsProperty, "value", ast.CheckFlagsContainsPrivate)
-	outer.AsUnionOrIntersectionType().propertyCacheWithoutFunctionPropertyAugment.Set("value", conflicting)
+	c.symTableOf(outer.AsUnionOrIntersectionType().propertyCacheWithoutFunctionPropertyAugment).Set("value", conflicting)
 	assert.Assert(t, c.somePropertyReducesToNever(outer))
 	assert.Equal(t, c.freePropertyCounts, workspace)
 	for counts := c.freePropertyCounts; counts != nil; counts = counts.next {
@@ -526,9 +596,9 @@ func TestUnionIntersectionPropertyCacheSharing(t *testing.T) {
 					assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, !augmentedFirst), symbol)
 					assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, augmentedFirst), symbol)
 				}
-				assert.Equal(t, data.propertyCacheWithoutFunctionPropertyAugment.Len(), members.Len())
+				assert.Equal(t, c.symTableOf(data.propertyCacheWithoutFunctionPropertyAugment).Len(), members.Len())
 				if !augmentedFirst {
-					assert.Assert(t, data.propertyCache == nil)
+					assert.Assert(t, data.propertyCache == 0)
 				}
 				runtime.GC()
 				for name, symbol := range members.All() {
@@ -556,25 +626,27 @@ func TestUnionIntersectionPropertyCacheModes(t *testing.T) {
 			data := typ.AsUnionOrIntersectionType()
 			assert.Assert(t, c.getUnionOrIntersectionProperty(typ, "missing", true) == nil)
 			assert.Assert(t, c.getUnionOrIntersectionProperty(typ, "missing", false) == nil)
-			assert.Assert(t, data.propertyCache == nil)
-			assert.Assert(t, data.propertyCacheWithoutFunctionPropertyAugment == nil)
-			data.propertyCacheWithoutFunctionPropertyAugment = ast.NewSymbolTable()
-			data.propertyCache = ast.NewSymbolTable()
+			assert.Assert(t, data.propertyCache == 0)
+			assert.Assert(t, data.propertyCacheWithoutFunctionPropertyAugment == 0)
+			noAugTbl := ast.NewSymbolTable()
+			augTbl := ast.NewSymbolTable()
+			data.propertyCacheWithoutFunctionPropertyAugment = c.newSymTableId(noAugTbl)
+			data.propertyCache = c.newSymTableId(augTbl)
 			for _, flags := range []ast.CheckFlags{ast.CheckFlagsReadPartial, ast.CheckFlagsWritePartial} {
 				name := strconv.Itoa(int(flags))
 				partial := c.newSymbolEx(ast.SymbolFlagsProperty, name, flags)
 				complete := c.newSymbol(ast.SymbolFlagsProperty, name)
-				data.propertyCacheWithoutFunctionPropertyAugment.Set(name, partial)
+				noAugTbl.Set(name, partial)
 				assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, true), partial)
 				assert.Assert(t, c.getUnionOrIntersectionProperty(typ, name, false) == nil)
 				assert.Equal(t, c.getPropertyOfUnionOrIntersectionType(typ, name, true) == nil, flags&ast.CheckFlagsReadPartial != 0)
-				data.propertyCache.Set(name, complete)
+				augTbl.Set(name, complete)
 				assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, false), complete)
 			}
 			nonAugmented := c.newSymbol(ast.SymbolFlagsProperty, "different")
 			augmented := c.newSymbol(ast.SymbolFlagsProperty, "different")
-			data.propertyCacheWithoutFunctionPropertyAugment.Set("different", nonAugmented)
-			data.propertyCache.Set("different", augmented)
+			noAugTbl.Set("different", nonAugmented)
+			augTbl.Set("different", augmented)
 			assert.Equal(t, c.getUnionOrIntersectionProperty(typ, "different", true), nonAugmented)
 			assert.Equal(t, c.getUnionOrIntersectionProperty(typ, "different", false), augmented)
 		})
@@ -583,51 +655,51 @@ func TestUnionIntersectionPropertyCacheModes(t *testing.T) {
 
 func TestCompactStructuredTypeLayout(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, unsafe.Sizeof(StructuredType{}), unsafe.Sizeof(ConstrainedType{})+5*unsafe.Sizeof(uintptr(0)))
+	assert.Equal(t, unsafe.Sizeof(StructuredType{}), unsafe.Sizeof(ConstrainedType{})+16)
 }
 
 func TestStructuredTypeExtra(t *testing.T) {
 	t.Parallel()
 	c, types := newCompositeTestChecker()
 	data := c.newAnonymousType(nil, nil, nil, nil, nil).AsStructuredType()
-	assert.Assert(t, data.extra == nil)
+	assert.Assert(t, data.extra == 0)
 	assert.Assert(t, data.CallSignatures() == nil)
 	assert.Assert(t, data.ConstructSignatures() == nil)
-	assert.Assert(t, data.getIndexInfos() == nil)
+	assert.Assert(t, data.getIndexInfos(c) == nil)
 	c.setStructuredTypeSignatures(data, nil, nil, nil)
-	assert.Assert(t, data.extra == nil)
+	assert.Assert(t, data.extra == 0)
 
-	call := &Signature{}
-	construct := &Signature{}
-	info := &IndexInfo{keyType: types[0]}
+	call := c.newSignature(SignatureFlagsNone, nil, nil, nil, nil, nil, nil, 0)
+	construct := c.newSignature(SignatureFlagsNone, nil, nil, nil, nil, nil, nil, 0)
+	info := c.newIndexInfo(types[0], types[1], false, nil, nil)
 	c.setStructuredTypeSignatures(data, []*Signature{call}, []*Signature{construct}, []*IndexInfo{info})
 	assert.Equal(t, data.CallSignatures()[0], call)
 	assert.Equal(t, data.ConstructSignatures()[0], construct)
 	assert.Equal(t, cap(data.CallSignatures()), 1)
 	assert.Equal(t, cap(data.ConstructSignatures()), 1)
-	assert.Equal(t, data.getIndexInfos()[0], info)
-	extra := data.extra
-	extra.objectTypeWithoutAbstractConstructSignatures = types[2]
+	assert.Equal(t, data.getIndexInfos(c)[0], info)
+	extraId := data.extra
+	c.structuredTypeExtraArena.get(extraId).objectTypeWithoutAbstractConstructSignatures = types[2].id
 	for range 1024 {
 		other := c.newAnonymousType(nil, nil, []*Signature{call}, nil, nil)
-		assert.Assert(t, other.AsStructuredType().extra != extra)
+		assert.Assert(t, other.AsStructuredType().extra != extraId)
 	}
 	runtime.GC()
 	assert.Equal(t, data.CallSignatures()[0], call)
 	assert.Equal(t, data.ConstructSignatures()[0], construct)
-	assert.Equal(t, data.getIndexInfos()[0], info)
-	assert.Equal(t, data.extra.objectTypeWithoutAbstractConstructSignatures, types[2])
+	assert.Equal(t, data.getIndexInfos(c)[0], info)
+	assert.Equal(t, c.structuredTypeExtraArena.get(data.extra).objectTypeWithoutAbstractConstructSignatures, types[2].id)
 	c.setStructuredTypeSignatures(data, nil, []*Signature{construct}, nil)
 	assert.Equal(t, len(data.CallSignatures()), 0)
 	assert.Equal(t, data.ConstructSignatures()[0], construct)
-	assert.Assert(t, data.getIndexInfos() == nil)
+	assert.Assert(t, data.getIndexInfos(c) == nil)
 	c.setStructuredTypeSignatures(data, nil, nil, nil)
 	assert.Assert(t, data.CallSignatures() == nil)
 	assert.Assert(t, data.ConstructSignatures() == nil)
-	assert.Equal(t, data.extra, extra)
-	assert.Equal(t, extra.objectTypeWithoutAbstractConstructSignatures, types[2])
+	assert.Equal(t, data.extra, extraId)
+	assert.Equal(t, c.structuredTypeExtraArena.get(extraId).objectTypeWithoutAbstractConstructSignatures, types[2].id)
 	c.setStructuredTypeSignatures(data, nil, nil, []*IndexInfo{})
-	assert.Assert(t, data.getIndexInfos() != nil)
+	assert.Assert(t, data.getIndexInfos(c) != nil)
 	runtime.KeepAlive(c)
 }
 
@@ -661,30 +733,30 @@ func TestCompactTypeNodeLinksLayout(t *testing.T) {
 
 func TestCompactSignatureLayout(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, unsafe.Sizeof(Signature{}), 16+8*unsafe.Sizeof(uintptr(0)))
-	assert.Equal(t, unsafe.Sizeof(signatureExtra{}), 7*unsafe.Sizeof(uintptr(0)))
+	assert.Equal(t, unsafe.Sizeof(Signature{}), uintptr(48))
+	assert.Equal(t, unsafe.Sizeof(signatureExtra{}), uintptr(24))
 }
 
 func TestSignatureExtra(t *testing.T) {
 	t.Parallel()
 	c, types := newCompositeTestChecker()
-	c.noTypePredicate = &TypePredicate{}
+	c.noTypePredicate = c.newTypePredicate(TypePredicateKindIdentifier, "", 0, nil)
 	sig := c.newSignature(SignatureFlagsHasRestParameter, nil, nil, nil, nil, types[0], nil, 1)
-	assert.Assert(t, sig.extra == nil)
+	assert.Assert(t, sig.extra == 0)
 	assert.Assert(t, sig.TypeParameters() == nil)
 	assert.Assert(t, sig.ThisParameter() == nil)
-	assert.Assert(t, sig.getComposite() == nil)
-	assert.Assert(t, sig.getIsolatedSignatureType() == nil)
+	assert.Assert(t, sig.getComposite(c) == nil)
+	assert.Assert(t, sig.getIsolatedSignatureType(c) == nil)
 	assert.Assert(t, sig.getResolvedTypePredicate(c) == nil)
 	assert.Equal(t, sig.resolvedMinArgumentCount, int32(-1))
 	sig.setTypeParameters(c, nil)
 	sig.setThisParameter(c, nil)
 	sig.setComposite(c, nil)
 	sig.setResolvedTypePredicate(c, nil)
-	assert.Assert(t, sig.extra == nil)
+	assert.Assert(t, sig.extra == 0)
 	assert.Assert(t, c.getTypePredicateOfSignature(sig) == nil)
 	assert.Equal(t, sig.getResolvedTypePredicate(c), c.noTypePredicate)
-	assert.Assert(t, sig.extra == nil)
+	assert.Assert(t, sig.extra == 0)
 	assert.Assert(t, sig.flags&SignatureFlagsHasRestParameter != 0)
 	assert.Equal(t, sig.Flags(), SignatureFlagsHasRestParameter)
 	sig.setResolvedTypePredicate(c, nil)
@@ -695,27 +767,27 @@ func TestSignatureExtra(t *testing.T) {
 	list := slices.Clone(types)
 	sig.setTypeParameters(c, list)
 	list[0] = types[1]
-	assert.Equal(t, sig.TypeParameters()[0], types[1])
+	assert.Equal(t, sig.TypeParameters()[0], types[0])
 	parameter := &ast.Symbol{}
 	sig.setThisParameter(c, parameter)
 	predicate := c.newTypePredicate(TypePredicateKindIdentifier, "p", 0, types[0])
 	sig.setResolvedTypePredicate(c, predicate)
 	assert.Equal(t, c.getTypePredicateOfSignature(sig), predicate)
-	composite := &CompositeSignature{isUnion: true, signatures: []*Signature{sig}}
+	composite := c.newCompositeSignature(true, []*Signature{sig})
 	sig.setComposite(c, composite)
-	sig.ensureExtra(c).isolatedSignatureType = types[2]
+	sig.ensureExtra(c).isolatedSignatureType = types[2].id
 	clone := c.cloneSignature(sig)
 	assert.Assert(t, clone.extra != entry)
-	assert.Equal(t, clone.getComposite(), composite)
+	assert.Equal(t, clone.getComposite(c), composite)
 	assert.Equal(t, clone.ThisParameter(), parameter)
-	assert.Equal(t, clone.TypeParameters()[0], types[1])
+	assert.Equal(t, clone.TypeParameters()[0], types[0])
 	assert.Assert(t, clone.getResolvedTypePredicate(c) == nil)
-	assert.Assert(t, clone.getIsolatedSignatureType() == nil)
+	assert.Assert(t, clone.getIsolatedSignatureType(c) == nil)
 	clone.setThisParameter(c, nil)
 	assert.Equal(t, sig.ThisParameter(), parameter)
 	sig.setResolvedTypePredicate(c, c.noTypePredicate)
 	assert.Assert(t, c.getTypePredicateOfSignature(sig) == nil)
-	assert.Assert(t, entry.resolvedTypePredicate == nil)
+	assert.Assert(t, c.signatureExtraArena.get(entry).resolvedTypePredicate == 0)
 	sig.setResolvedTypePredicate(c, predicate)
 	for range 1024 {
 		other := c.newSignature(SignatureFlagsNone, nil, types, parameter, nil, nil, predicate, 0)
@@ -725,13 +797,13 @@ func TestSignatureExtra(t *testing.T) {
 	assert.Equal(t, sig.extra, entry)
 	assert.Equal(t, sig.getResolvedTypePredicate(c), predicate)
 	assert.Equal(t, sig.Flags(), SignatureFlagsHasRestParameter)
-	assert.Equal(t, sig.getIsolatedSignatureType(), types[2])
+	assert.Equal(t, sig.getIsolatedSignatureType(c), types[2])
 	sig.setTypeParameters(c, nil)
 	sig.setThisParameter(c, nil)
 	sig.setComposite(c, nil)
 	assert.Equal(t, sig.extra, entry)
 	assert.Assert(t, sig.TypeParameters() == nil)
-	assert.Equal(t, sig.resolvedReturnType, types[0])
+	assert.Equal(t, sig.resolvedReturnType, types[0].id)
 	assert.Equal(t, sig.minArgumentCount, int32(1))
 	assert.Equal(t, sig.getResolvedTypePredicate(c), predicate)
 	runtime.KeepAlive(c)

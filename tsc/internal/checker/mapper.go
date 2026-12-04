@@ -162,6 +162,78 @@ func (c *Checker) newTypeMapper(sources []*Type, targets []*Type) MapperId {
 	return c.newArrayTypeMapper(sources, targets)
 }
 
+func (c *Checker) newTypeMapperFromSourceRef(sRef sliceRef, targets []*Type) MapperId {
+	if sRef.len == 1 {
+		src := c.typeIdPool.get(sRef)[0]
+		return c.allocMapper(mapperData{
+			kind: TypeMapperKindSimple,
+			a:    uint32(src),
+			b:    uint32(typeIdOf(targets[0])),
+		})
+	}
+	if uint32(len(targets)) > sRef.len {
+		targets = targets[:sRef.len]
+	}
+	var tRef sliceRef
+	if len(targets) > 0 {
+		tRef = c.allocTypeIdSlice(targets)
+	}
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindArray,
+		a:    sRef.off,
+		b:    tRef.off,
+		c:    sRef.len,
+	})
+}
+
+func (c *Checker) newTypeMapperFromIdPair(sRef sliceRef, targetIds []TypeId, extraTarget *Type) MapperId {
+	if sRef.len == 1 {
+		src := c.typeIdPool.get(sRef)[0]
+		var dst TypeId
+		if len(targetIds) > 0 {
+			dst = targetIds[0]
+		} else if extraTarget != nil {
+			dst = extraTarget.id
+		}
+		return c.allocMapper(mapperData{
+			kind: TypeMapperKindSimple,
+			a:    uint32(src),
+			b:    uint32(dst),
+		})
+	}
+	n := len(targetIds)
+	if extraTarget != nil {
+		n++
+	}
+	if uint32(n) > sRef.len {
+		n = int(sRef.len)
+	}
+	var tRef sliceRef
+	if n > 0 {
+		var dst []TypeId
+		tRef, dst = c.typeIdPool.alloc(n)
+		copied := copy(dst, targetIds)
+		if copied < n && extraTarget != nil {
+			dst[copied] = extraTarget.id
+		}
+	}
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindArray,
+		a:    sRef.off,
+		b:    tRef.off,
+		c:    sRef.len,
+	})
+}
+
+func (c *Checker) newArrayToSingleTypeMapperFromRef(sRef sliceRef, target *Type) MapperId {
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindArrayToSingle,
+		a:    sRef.off,
+		b:    uint32(typeIdOf(target)),
+		c:    sRef.len,
+	})
+}
+
 func (c *Checker) combineTypeMappers(m1 MapperId, m2 MapperId) MapperId {
 	if m1 != NoMapper {
 		return c.newCompositeTypeMapper(m1, m2)

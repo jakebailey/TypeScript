@@ -239,7 +239,7 @@ func (r *EmitResolver) IsImplementationOfOverload(node *ast.SignatureDeclaration
 			if signature == r.checker.getSignatureOfFullSignatureType(node) {
 				return false
 			}
-			declaration := signature.declaration
+			declaration := signature.getDeclaration(r.checker)
 			if declaration != node && declaration.Flags&ast.NodeFlagsJSDoc == 0 {
 				return true
 			}
@@ -684,7 +684,7 @@ func (r *EmitResolver) CreateLiteralConstValue(node *ast.Node, tracker nodebuild
 	if t.flags&TypeFlagsEnumLike != 0 {
 		r.checkerMu.Lock()
 		defer r.checkerMu.Unlock()
-		enumResult = r.nodeBuilder().SymbolToExpression(t.symbol, ast.SymbolFlagsValue, node, nodebuilder.FlagsNone, nodebuilder.InternalFlagsNone, tracker)
+		enumResult = r.nodeBuilder().SymbolToExpression(t.getSymbol(r.checker), ast.SymbolFlagsValue, node, nodebuilder.FlagsNone, nodebuilder.InternalFlagsNone, tracker)
 		// What about regularTrueType/regularFalseType - since those aren't fresh, we never make initializers from them
 		// TODO: handle those if this function is ever used for more than initializers in declaration emit
 	} else if t == r.checker.trueType {
@@ -698,7 +698,7 @@ func (r *EmitResolver) CreateLiteralConstValue(node *ast.Node, tracker nodebuild
 	if t.flags&TypeFlagsLiteral == 0 {
 		return nil // non-literal type
 	}
-	switch value := t.AsLiteralType().value.(type) {
+	switch value := t.AsLiteralType().valueWith(r.checker).(type) {
 	case string:
 		return r.emitContext.Factory.NewStringLiteral(value, ast.TokenFlagsNone)
 	case jsnum.Number:
@@ -768,22 +768,23 @@ func (r *EmitResolver) CreateLateBoundIndexSignatures(container *ast.Node, enclo
 			continue
 		}
 		for _, info := range infoList {
-			if info.declaration != nil {
+			if info.declaration != 0 {
 				continue
 			}
 			if info == r.checker.anyBaseTypeIndexInfo {
 				continue // inherited, but looks like a late-bound signature because it has no declarations
 			}
-			if len(info.components) != 0 {
+			if info.components.len != 0 {
+				components := info.getComponents(r.checker)
 				// !!! TODO: Complete late-bound index info support - getObjectLiteralIndexInfo does not yet add late bound components to index signatures
-				allComponentComputedNamesSerializable := enclosingDeclaration != nil && core.Every(info.components, func(c *ast.Node) bool {
+				allComponentComputedNamesSerializable := enclosingDeclaration != nil && core.Every(components, func(c *ast.Node) bool {
 					return c.Name() != nil &&
 						ast.IsComputedPropertyName(c.Name()) &&
 						ast.IsEntityNameExpression(c.Name().Expression()) &&
 						r.checker.isEntityNameVisible(c.Name().Expression(), enclosingDeclaration, false).Accessibility == printer.SymbolAccessibilityAccessible
 				})
 				if allComponentComputedNamesSerializable {
-					for _, c := range info.components {
+					for _, c := range components {
 						if r.checker.hasLateBindableName(c) {
 							// skip late bound props that contribute to the index signature - they'll be preserved via other means
 							continue

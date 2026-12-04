@@ -277,16 +277,20 @@ func (c *Checker) discriminateContextualTypeByJSXAttributes(node *ast.Node, cont
 		initializer := p.Initializer()
 		return (initializer == nil || c.isPossiblyDiscriminantValue(initializer)) && c.isDiscriminantProperty(contextualType, symbol.Name())
 	})
-	discriminantMembers := core.Filter(c.getPropertiesOfType(contextualType), func(s *ast.Symbol) bool {
+	var discriminantMembers []*ast.Symbol
+	for _, pid := range c.getPropertyIdsOfType(contextualType) {
+		s := c.symOf(pid)
 		if s.Flags()&ast.SymbolFlagsOptional == 0 || node.Symbol() == nil {
-			return false
+			continue
 		}
 		element := node.Parent.Parent
 		if s.Name() == jsxChildrenPropertyName && ast.IsJsxElement(element) && len(ast.GetSemanticJsxChildren(element.Children().Nodes)) != 0 {
-			return false
+			continue
 		}
-		return node.Symbol().Members().Get(s.Name()) == nil && c.isDiscriminantProperty(contextualType, s.Name())
-	})
+		if node.Symbol().Members().Get(s.Name()) == nil && c.isDiscriminantProperty(contextualType, s.Name()) {
+			discriminantMembers = append(discriminantMembers, s)
+		}
+	}
 	discriminator := &ObjectLiteralDiscriminator{c: c, props: discriminantProperties, members: discriminantMembers}
 	discriminated := c.discriminateTypeByDiscriminableItems(contextualType, discriminator)
 	c.discriminatedContextualTypes[key] = typeIdOf(discriminated)
@@ -967,7 +971,7 @@ func (c *Checker) getJsxPropsTypeFromClassType(sig *Signature, context *ast.Node
 	apparentAttributesType := attributesType
 	intrinsicClassAttribs := c.getJsxType(JsxNames.IntrinsicClassAttributes, context)
 	if !c.isErrorType(intrinsicClassAttribs) {
-		typeParams := c.getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(intrinsicClassAttribs.symbol)
+		typeParams := c.getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(intrinsicClassAttribs.getSymbol(c))
 		hostClassType := c.getReturnTypeOfSignature(sig)
 		var libraryManagedAttributeType *Type
 		if typeParams != nil {
@@ -987,14 +991,15 @@ func (c *Checker) getJsxPropsTypeFromClassType(sig *Signature, context *ast.Node
 }
 
 func (c *Checker) getJsxPropsTypeForSignatureFromMember(sig *Signature, forcedLookupLocation string) *Type {
-	if sig.getComposite() != nil {
+	if comp := sig.getComposite(c); comp != nil {
 		// JSX Elements using the legacy `props`-field based lookup (eg, react class components) need to treat the `props` member as an input
 		// instead of an output position when resolving the signature. We need to go back to the input signatures of the composite signature,
 		// get the type of `props` on each return type individually, and then _intersect them_, rather than union them (as would normally occur
 		// for a union signature). It's an unfortunate quirk of looking in the output of the signature for the type we want to use for the input.
 		// The default behavior of `getTypeOfFirstParameterOfSignatureWithFallback` when no `props` member name is defined is much more sane.
 		var results []*Type
-		for _, signature := range sig.getComposite().signatures {
+		for _, sigId := range comp.sigIds(c) {
+			signature := c.sigOf(sigId)
 			instance := c.getReturnTypeOfSignature(signature)
 			if IsTypeAny(instance) {
 				return instance
@@ -1159,10 +1164,10 @@ func (c *Checker) getJsxReferenceKind(node *ast.Node) JsxReferenceKind {
 		return JsxReferenceKindMixed
 	}
 	tagType := c.getApparentType(c.checkExpression(node.TagName()))
-	if len(c.getSignaturesOfType(tagType, SignatureKindConstruct)) != 0 {
+	if len(c.getSignatureIdsOfType(tagType, SignatureKindConstruct)) != 0 {
 		return JsxReferenceKindComponent
 	}
-	if len(c.getSignaturesOfType(tagType, SignatureKindCall)) != 0 {
+	if len(c.getSignatureIdsOfType(tagType, SignatureKindCall)) != 0 {
 		return JsxReferenceKindFunction
 	}
 	return JsxReferenceKindMixed
@@ -1199,7 +1204,7 @@ func (c *Checker) getIntrinsicAttributesTypeFromJsxOpeningLikeElement(node *ast.
 	if links.jsxFlags&JsxFlagsIntrinsicIndexedElement != 0 {
 		indexInfo := c.getApplicableIndexInfoForName(c.getJsxType(JsxNames.IntrinsicElements, node), node.TagName().Text())
 		if indexInfo != nil {
-			links.resolvedJsxElementAttributesType = indexInfo.valueType
+			links.resolvedJsxElementAttributesType = c.typeOf(indexInfo.valueType)
 			return links.resolvedJsxElementAttributesType
 		}
 	}
@@ -1239,8 +1244,8 @@ func (c *Checker) getIntrinsicTagSymbol(node *ast.Node) *ast.Symbol {
 		}
 		if c.getTypeOfPropertyOrIndexSignatureOfType(intrinsicElementsType, propName) != nil {
 			c.jsxElementLinks.Get(node).jsxFlags |= JsxFlagsIntrinsicIndexedElement
-			links.resolvedSymbol = c.symToId(intrinsicElementsType.symbol)
-			return intrinsicElementsType.symbol
+			links.resolvedSymbol = intrinsicElementsType.symbol
+			return intrinsicElementsType.getSymbol(c)
 		}
 		// Wasn't found
 		c.error(node, diagnostics.Property_0_does_not_exist_on_type_1, tagName.Text(), "JSX."+JsxNames.IntrinsicElements)

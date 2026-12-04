@@ -79,17 +79,22 @@ func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) 
 		n.propagationType = savePropagationType
 		return
 	}
-	if source.alias != nil && target.alias != nil && source.alias.symbol == target.alias.symbol {
-		if len(source.alias.typeArguments) != 0 || len(target.alias.typeArguments) != 0 {
-			c.invokeOnce(n, source, target, (*Checker).inferFromAliasTypeArguments)
+	if source.alias != 0 && target.alias != 0 {
+		sa := source.getAlias(c)
+		ta := target.getAlias(c)
+		if sa.symbol == ta.symbol {
+			if sa.typeArguments.len != 0 || ta.typeArguments.len != 0 {
+				c.invokeOnce(n, source, target, (*Checker).inferFromAliasTypeArguments)
+			}
+			// And if there weren't any type arguments, there's no reason to run inference as the types must be the same.
+			return
 		}
-		// And if there weren't any type arguments, there's no reason to run inference as the types must be the same.
-		return
 	}
 	if source == target && source.flags&TypeFlagsUnionOrIntersection != 0 {
 		// When source and target are the same union or intersection type, just relate each constituent
 		// type to itself.
-		for _, t := range source.Types() {
+		for _, id := range source.TypeIds(c) {
+			t := c.typeOf(id)
 			c.inferFromTypes(n, t, t)
 		}
 		return
@@ -122,7 +127,7 @@ func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) 
 			return
 		}
 		source = c.getUnionType(sources)
-	} else if target.flags&TypeFlagsIntersection != 0 && !core.Every(target.Types(), c.isNonGenericObjectType) {
+	} else if target.flags&TypeFlagsIntersection != 0 && !c.everyTypeId(target.TypeIds(c), c.isNonGenericObjectType) {
 		// We reduce intersection types unless they're simple combinations of object types. For example,
 		// when inferring from 'string[] & { extra: any }' to 'string[] & T' we want to remove string[] and
 		// infer { extra: any } for T. But when inferring to 'string[] & Iterable<T>' we want to keep the
@@ -213,11 +218,11 @@ func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) 
 		if simplified != target {
 			c.inferFromTypes(n, source, simplified)
 		} else if target.flags&TypeFlagsIndexedAccess != 0 {
-			indexType := c.getSimplifiedType(target.AsIndexedAccessType().indexType, false /*writing*/)
+			indexType := c.getSimplifiedType(c.typeOf(target.AsIndexedAccessType().indexType), false /*writing*/)
 			// Generally simplifications of instantiable indexes are avoided to keep relationship checking correct, however if our target is an access, we can consider
 			// that key of that access to be "instantiated", since we're looking to find the infernce goal in any way we can.
 			if indexType.flags&TypeFlagsInstantiable != 0 {
-				simplified := c.distributeIndexOverObjectType(c.getSimplifiedType(target.AsIndexedAccessType().objectType, false /*writing*/), indexType, false /*writing*/)
+				simplified := c.distributeIndexOverObjectType(c.getSimplifiedType(c.typeOf(target.AsIndexedAccessType().objectType), false /*writing*/), indexType, false /*writing*/)
 				if simplified != nil && simplified != target {
 					c.inferFromTypes(n, source, simplified)
 				}
@@ -225,33 +230,33 @@ func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) 
 		}
 	}
 	switch {
-	case source.objectFlags&ObjectFlagsReference != 0 && target.objectFlags&ObjectFlagsReference != 0 && (source.AsTypeReference().target == target.AsTypeReference().target || c.isArrayType(source) && c.isArrayType(target)) && !(source.AsTypeReference().node != nil && target.AsTypeReference().node != nil):
+	case source.objectFlags&ObjectFlagsReference != 0 && target.objectFlags&ObjectFlagsReference != 0 && (source.AsTypeReference().target == target.AsTypeReference().target || c.isArrayType(source) && c.isArrayType(target)) && !(source.AsTypeReference().node != 0 && target.AsTypeReference().node != 0):
 		// If source and target are references to the same generic type, infer from type arguments
 		c.invokeOnce(n, source, target, (*Checker).inferFromReferenceTypeArguments)
 	case source.flags&TypeFlagsIndex != 0 && target.flags&TypeFlagsIndex != 0:
-		c.inferFromContravariantTypes(n, source.AsIndexType().target, target.AsIndexType().target)
+		c.inferFromContravariantTypes(n, c.typeOf(source.AsIndexType().target), c.typeOf(target.AsIndexType().target))
 	case (isLiteralType(source) || source.flags&TypeFlagsString != 0) && target.flags&TypeFlagsIndex != 0:
 		empty := c.createEmptyObjectTypeFromStringLiteral(source)
-		c.inferFromContravariantTypesWithPriority(n, empty, target.AsIndexType().target, InferencePriorityLiteralKeyof)
+		c.inferFromContravariantTypesWithPriority(n, empty, c.typeOf(target.AsIndexType().target), InferencePriorityLiteralKeyof)
 	case source.flags&TypeFlagsIndexedAccess != 0 && target.flags&TypeFlagsIndexedAccess != 0:
-		c.inferFromTypes(n, source.AsIndexedAccessType().objectType, target.AsIndexedAccessType().objectType)
-		c.inferFromTypes(n, source.AsIndexedAccessType().indexType, target.AsIndexedAccessType().indexType)
+		c.inferFromTypes(n, c.typeOf(source.AsIndexedAccessType().objectType), c.typeOf(target.AsIndexedAccessType().objectType))
+		c.inferFromTypes(n, c.typeOf(source.AsIndexedAccessType().indexType), c.typeOf(target.AsIndexedAccessType().indexType))
 	case source.flags&TypeFlagsStringMapping != 0 && target.flags&TypeFlagsStringMapping != 0:
 		if source.symbol == target.symbol {
-			c.inferFromTypes(n, source.AsStringMappingType().target, target.AsStringMappingType().target)
+			c.inferFromTypes(n, c.typeOf(source.AsStringMappingType().target), c.typeOf(target.AsStringMappingType().target))
 		}
 	case source.flags&TypeFlagsSubstitution != 0:
-		c.inferFromTypes(n, source.AsSubstitutionType().baseType, target)
+		c.inferFromTypes(n, c.typeOf(source.AsSubstitutionType().baseType), target)
 		// Make substitute inference at a lower priority
 		c.inferWithPriority(n, c.getSubstitutionIntersection(source), target, InferencePrioritySubstituteSource)
 	case target.flags&TypeFlagsConditional != 0:
 		c.invokeOnce(n, source, target, (*Checker).inferToConditionalType)
 	case target.flags&TypeFlagsUnionOrIntersection != 0:
-		c.inferToMultipleTypes(n, source, target.Types(), target.flags)
+		c.inferToMultipleTypes(n, source, target.typesSlice(c), target.flags)
 	case source.flags&TypeFlagsUnion != 0:
 		// Source is a union or intersection type, infer from each constituent type
-		for _, sourceType := range source.Types() {
-			c.inferFromTypes(n, sourceType, target)
+		for _, id := range source.TypeIds(c) {
+			c.inferFromTypes(n, c.typeOf(id), target)
 		}
 	case target.flags&TypeFlagsTemplateLiteral != 0:
 		c.inferToTemplateLiteralType(n, source, target.AsTemplateLiteralType())
@@ -280,16 +285,29 @@ func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) 
 func (c *Checker) inferFromAliasTypeArguments(n *InferenceState, source *Type, target *Type) {
 	// Source and target are types originating in the same generic type alias declaration.
 	// Simply infer from source type arguments to target type arguments, with defaults applied.
-	params := c.typeAliasLinks.Get(source.alias.symbol).typeParameters
+	sa := source.getAlias(c)
+	ta := target.getAlias(c)
+	aliasSym := sa.getSymbol(c)
+	params := c.typeAliasLinks.Get(aliasSym).typeParameters
 	minParams := c.getMinTypeArgumentCount(params)
-	nodeIsInJsFile := ast.IsInJSFile(source.alias.symbol.ValueDeclaration())
-	sourceTypes := c.fillMissingTypeArguments(source.alias.typeArguments, params, minParams, nodeIsInJsFile)
-	targetTypes := c.fillMissingTypeArguments(target.alias.typeArguments, params, minParams, nodeIsInJsFile)
-	c.inferFromTypeArguments(n, sourceTypes, targetTypes, c.getAliasVariances(source.alias.symbol))
+	nodeIsInJsFile := ast.IsInJSFile(aliasSym.ValueDeclaration())
+	sourceTypes := c.fillMissingTypeArguments(sa.getTypeArguments(c), params, minParams, nodeIsInJsFile)
+	targetTypes := c.fillMissingTypeArguments(ta.getTypeArguments(c), params, minParams, nodeIsInJsFile)
+	c.inferFromTypeArguments(n, sourceTypes, targetTypes, c.getAliasVariances(aliasSym))
 }
 
 func (c *Checker) inferFromReferenceTypeArguments(n *InferenceState, source *Type, target *Type) {
-	c.inferFromTypeArguments(n, c.getTypeArguments(source), c.getTypeArguments(target), c.getVariances(source.AsTypeReference().target))
+	c.inferFromTypeArgumentIds(n, c.getTypeArgumentIds(source), c.getTypeArgumentIds(target), c.getVariances(c.typeOf(source.AsTypeReference().target)))
+}
+
+func (c *Checker) inferFromTypeArgumentIds(n *InferenceState, sourceIds []TypeId, targetIds []TypeId, variances []VarianceFlags) {
+	for i := range min(len(sourceIds), len(targetIds)) {
+		if i < len(variances) && variances[i]&VarianceFlagsVarianceMask == VarianceFlagsContravariant {
+			c.inferFromContravariantTypes(n, c.typeOf(sourceIds[i]), c.typeOf(targetIds[i]))
+		} else {
+			c.inferFromTypes(n, c.typeOf(sourceIds[i]), c.typeOf(targetIds[i]))
+		}
+	}
 }
 
 func (c *Checker) inferFromTypeArguments(n *InferenceState, sourceTypes []*Type, targetTypes []*Type, variances []VarianceFlags) {
@@ -419,39 +437,48 @@ func (c *Checker) inferFromMatchingTypes(n *InferenceState, sources []*Type, tar
 
 // Compare two types first by depth and then by the regular type ordering.
 func compareTypesAndDepth(t1, t2 *Type) int {
-	d1 := getTypeDepth(t1, 3)
-	d2 := getTypeDepth(t2, 3)
+	c := lookupCheckerSlot(t1.checkerSlot)
+	d1 := c.getTypeDepth(t1, 3)
+	d2 := c.getTypeDepth(t2, 3)
 	if d1 != d2 {
 		return d2 - d1 // Largest depth sorts first
 	}
-	return CompareTypes(t1, t2)
+	return c.compareTypes(t1, t2)
 }
 
 // Return the depth of the given type up to the given maximum depth. For generic aliased types
 // and type references, the depth is one plus the largest type argument depth. For union and
 // intersection types, the depth is the largest constituent type depth. For all other types,
 // the depth is zero. The maximum depth limits infinite recursion of circular types.
-func getTypeDepth(t *Type, maxDepth int) int {
+func (c *Checker) getTypeDepth(t *Type, maxDepth int) int {
 	if maxDepth != 0 {
-		if t.alias != nil && len(t.alias.typeArguments) != 0 {
-			return getTypeListDepth(t.alias.typeArguments, maxDepth-1) + 1
+		if alias := t.getAlias(c); alias != nil && alias.typeArguments.len != 0 {
+			return c.getTypeIdListDepth(alias.typeArgIds(c), maxDepth-1) + 1
 		}
 		if t.objectFlags&ObjectFlagsReference != 0 {
-			if typeArguments := t.checker.getTypeArguments(t); len(typeArguments) != 0 {
-				return getTypeListDepth(typeArguments, maxDepth-1) + 1
+			if typeArguments := c.getTypeArguments(t); len(typeArguments) != 0 {
+				return c.getTypeListDepth(typeArguments, maxDepth-1) + 1
 			}
 		}
 		if t.flags&TypeFlagsUnionOrIntersection != 0 {
-			return getTypeListDepth(t.Types(), maxDepth)
+			return c.getTypeIdListDepth(t.TypeIds(c), maxDepth)
 		}
 	}
 	return 0
 }
 
-func getTypeListDepth(types []*Type, maxDepth int) int {
+func (c *Checker) getTypeIdListDepth(ids []TypeId, maxDepth int) int {
+	depth := 0
+	for _, id := range ids {
+		depth = max(depth, c.getTypeDepth(c.typeOf(id), maxDepth))
+	}
+	return depth
+}
+
+func (c *Checker) getTypeListDepth(types []*Type, maxDepth int) int {
 	depth := 0
 	for _, t := range types {
-		depth = max(depth, getTypeDepth(t, maxDepth))
+		depth = max(depth, c.getTypeDepth(t, maxDepth))
 	}
 	return depth
 }
@@ -493,7 +520,7 @@ func (c *Checker) inferToMultipleTypes(n *InferenceState, source *Type, targets 
 			// If every target is an intersection of types containing a single naked type variable,
 			// make a lower priority inference to that type variable. This handles inferring from
 			// 'A | B' to 'T & (X | Y)' where we want to infer 'A | B' for T.
-			intersectionTypeVariable := getSingleTypeVariableFromIntersectionTypes(n, targets)
+			intersectionTypeVariable := c.getSingleTypeVariableFromIntersectionTypes(n, targets)
 			if intersectionTypeVariable != nil {
 				c.inferWithPriority(n, source, intersectionTypeVariable, InferencePriorityNakedTypeVariable)
 			}
@@ -540,13 +567,20 @@ func (c *Checker) inferToMultipleTypes(n *InferenceState, source *Type, targets 
 	}
 }
 
-func getSingleTypeVariableFromIntersectionTypes(n *InferenceState, types []*Type) *Type {
+func (c *Checker) getSingleTypeVariableFromIntersectionTypes(n *InferenceState, types []*Type) *Type {
 	var typeVariable *Type
 	for _, t := range types {
 		if t.flags&TypeFlagsIntersection == 0 {
 			return nil
 		}
-		v := core.Find(t.Types(), func(t *Type) bool { return getInferenceInfoForType(n, t) != nil })
+		var v *Type
+		for _, id := range t.TypeIds(c) {
+			u := c.typeOf(id)
+			if getInferenceInfoForType(n, u) != nil {
+				v = u
+				break
+			}
+		}
 		if v == nil || typeVariable != nil && v != typeVariable {
 			return nil
 		}
@@ -565,8 +599,8 @@ func (c *Checker) inferToMultipleTypesWithPriority(n *InferenceState, source *Ty
 func (c *Checker) inferToConditionalType(n *InferenceState, source *Type, target *Type) {
 	if source.flags&TypeFlagsConditional != 0 {
 		source := c.getNonDistributedConditionalType(source)
-		c.inferFromTypes(n, source.AsConditionalType().checkType, target.AsConditionalType().checkType)
-		c.inferFromTypes(n, source.AsConditionalType().extendsType, target.AsConditionalType().extendsType)
+		c.inferFromTypes(n, c.typeOf(source.AsConditionalType().checkType), c.typeOf(target.AsConditionalType().checkType))
+		c.inferFromTypes(n, c.typeOf(source.AsConditionalType().extendsType), c.typeOf(target.AsConditionalType().extendsType))
 		c.inferFromTypes(n, c.getTrueTypeFromConditionalType(source), c.getTrueTypeFromConditionalType(target))
 		c.inferFromTypes(n, c.getFalseTypeFromConditionalType(source), c.getFalseTypeFromConditionalType(target))
 	} else {
@@ -577,15 +611,25 @@ func (c *Checker) inferToConditionalType(n *InferenceState, source *Type, target
 
 func (c *Checker) inferToTemplateLiteralType(n *InferenceState, source *Type, target *TemplateLiteralType) {
 	matches := c.inferTypesFromTemplateLiteralType(source, target, c.compareTypesAssignable)
-	types := target.types
+	typeIds := target.TypeIds(c)
+	allEmptyTexts := true
+	if len(matches) == 0 {
+		for _, r := range c.strRefPool.get(target.texts) {
+			if r != 0 {
+				allEmptyTexts = false
+				break
+			}
+		}
+	}
 	// When the target template literal contains only placeholders (meaning that inference is intended to extract
 	// single characters and remainder strings) and inference fails to produce matches, we want to infer 'never' for
 	// each placeholder such that instantiation with the inferred value(s) produces 'never', a type for which an
 	// assignment check will fail. If we make no inferences, we'll likely end up with the constraint 'string' which,
 	// upon instantiation, would collapse all the placeholders to just 'string', and an assignment check might
 	// succeed. That would be a pointless and confusing outcome.
-	if len(matches) != 0 || core.Every(target.texts, func(s string) bool { return s == "" }) {
-		for i, target := range types {
+	if len(matches) != 0 || allEmptyTexts {
+		for i, targetId := range typeIds {
+			target := c.typeOf(targetId)
 			var source *Type
 			if len(matches) != 0 {
 				source = matches[i]
@@ -626,7 +670,7 @@ func (c *Checker) inferToTemplateLiteralType(n *InferenceState, source *Type, ta
 									return source
 								case left.flags&TypeFlagsStringMapping != 0:
 									return left
-								case right.flags&TypeFlagsStringMapping != 0 && str == applyStringMapping(right.symbol, str):
+								case right.flags&TypeFlagsStringMapping != 0 && str == applyStringMapping(right.getSymbol(c), str):
 									return source
 								case left.flags&TypeFlagsStringLiteral != 0:
 									return left
@@ -669,11 +713,11 @@ func (c *Checker) inferToTemplateLiteralType(n *InferenceState, source *Type, ta
 									return right
 								case left.flags&TypeFlagsUndefined != 0:
 									return left
-								case right.flags&TypeFlagsUndefined != 0 && right.AsIntrinsicType().intrinsicName == str:
+								case right.flags&TypeFlagsUndefined != 0 && right.AsIntrinsicType().IntrinsicName() == str:
 									return right
 								case left.flags&TypeFlagsNull != 0:
 									return left
-								case right.flags&TypeFlagsNull != 0 && right.AsIntrinsicType().intrinsicName == str:
+								case right.flags&TypeFlagsNull != 0 && right.AsIntrinsicType().IntrinsicName() == str:
 									return right
 								default:
 									return left
@@ -717,7 +761,7 @@ func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *
 	if c.isGenericMappedType(source) && c.isGenericMappedType(target) {
 		c.inferFromGenericMappedTypes(n, source, target)
 	}
-	if target.objectFlags&ObjectFlagsMapped != 0 && target.AsMappedType().declaration.NameType == nil {
+	if target.objectFlags&ObjectFlagsMapped != 0 && c.nodeOf(target.AsMappedType().mdata(c).declaration).AsMappedTypeNode().NameType == nil {
 		constraintType := c.getConstraintTypeFromMappedType(target)
 		if c.inferToMappedType(n, source, target, constraintType) {
 			return
@@ -732,7 +776,9 @@ func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *
 			sourceArity := c.getTypeReferenceArity(source)
 			targetArity := c.getTypeReferenceArity(target)
 			elementTypes := c.getTypeArguments(target)
-			elementInfos := target.TargetTupleType().elementInfos
+			targetTuple := target.targetTupleType(c)
+			targetTupleData := targetTuple.tdata(c)
+			elementInfos := targetTuple.elementInfos(c)
 			// When source and target are tuple types with the same structure (fixed, variadic, and rest are matched
 			// to the same kind in each position), simply infer between the element types.
 			if isTupleType(source) && c.isTupleTypeStructureMatching(source, target) {
@@ -744,16 +790,18 @@ func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *
 			startLength := 0
 			endLength := 0
 			if isTupleType(source) {
-				startLength = min(source.TargetTupleType().fixedLength, target.TargetTupleType().fixedLength)
-				if target.TargetTupleType().combinedFlags&ElementFlagsVariable != 0 {
-					endLength = min(getEndElementCount(source.TargetTupleType(), ElementFlagsFixed), getEndElementCount(target.TargetTupleType(), ElementFlagsFixed))
+				sourceTuple := source.targetTupleType(c)
+				sourceTupleData := sourceTuple.tdata(c)
+				startLength = min(int(sourceTupleData.fixedLength), int(targetTupleData.fixedLength))
+				if targetTupleData.combinedFlags&ElementFlagsVariable != 0 {
+					endLength = min(c.getEndElementCount(sourceTuple, ElementFlagsFixed), c.getEndElementCount(targetTuple, ElementFlagsFixed))
 				}
 			}
 			// Infer between starting fixed elements.
 			for i := range startLength {
 				c.inferFromTypes(n, c.getTypeArguments(source)[i], elementTypes[i])
 			}
-			if !isTupleType(source) || sourceArity-startLength-endLength == 1 && source.TargetTupleType().elementInfos[startLength].flags&ElementFlagsRest != 0 {
+			if !isTupleType(source) || sourceArity-startLength-endLength == 1 && source.targetTupleType(c).elementInfos(c)[startLength].flags&ElementFlagsRest != 0 {
 				// Single rest element remains in source, infer from that to every element in target
 				restType := c.getTypeArguments(source)[startLength]
 				for i := startLength; i < targetArity-endLength; i++ {
@@ -779,8 +827,8 @@ func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *
 						// if T is constrained by a fixed-size tuple we might be able to use its arity to infer T
 						if info := getInferenceInfoForType(n, elementTypes[startLength]); info != nil {
 							constraint := c.getBaseConstraintOfType(info.typeParameter)
-							if constraint != nil && isTupleType(constraint) && constraint.TargetTupleType().combinedFlags&ElementFlagsVariable == 0 {
-								impliedArity := constraint.TargetTupleType().fixedLength
+							if constraint != nil && isTupleType(constraint) && constraint.targetTupleType(c).tdata(c).combinedFlags&ElementFlagsVariable == 0 {
+								impliedArity := int(constraint.targetTupleType(c).tdata(c).fixedLength)
 								c.inferFromTypes(n, c.sliceTupleType(source, startLength, sourceArity-(startLength+impliedArity)), elementTypes[startLength])
 								if restType := c.getElementTypeOfSliceOfTupleType(source, startLength+impliedArity, endLength, false, false); restType != nil {
 									c.inferFromTypes(n, restType, elementTypes[startLength+1])
@@ -792,12 +840,12 @@ func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *
 						// if T is constrained by a fixed-size tuple we might be able to use its arity to infer T
 						if info := getInferenceInfoForType(n, elementTypes[startLength+1]); info != nil {
 							constraint := c.getBaseConstraintOfType(info.typeParameter)
-							if constraint != nil && isTupleType(constraint) && constraint.TargetTupleType().combinedFlags&ElementFlagsVariable == 0 {
-								impliedArity := constraint.TargetTupleType().fixedLength
-								endIndex := sourceArity - getEndElementCount(target.TargetTupleType(), ElementFlagsFixed)
+							if constraint != nil && isTupleType(constraint) && constraint.targetTupleType(c).tdata(c).combinedFlags&ElementFlagsVariable == 0 {
+								impliedArity := int(constraint.targetTupleType(c).tdata(c).fixedLength)
+								endIndex := sourceArity - c.getEndElementCount(targetTuple, ElementFlagsFixed)
 								startIndex := endIndex - impliedArity
 								if startIndex >= startLength {
-									trailingSlice := c.createTupleTypeEx(c.getTypeArguments(source)[startIndex:endIndex], source.TargetTupleType().elementInfos[startIndex:endIndex], false /*readonly*/)
+									trailingSlice := c.createTupleTypeEx(c.getTypeArguments(source)[startIndex:endIndex], source.targetTupleType(c).elementInfos(c)[startIndex:endIndex], false /*readonly*/)
 									if restType := c.getElementTypeOfSliceOfTupleType(source, startLength, endLength+impliedArity, false, false); restType != nil {
 										c.inferFromTypes(n, restType, elementTypes[startLength])
 									}
@@ -838,8 +886,9 @@ func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *
 }
 
 func (c *Checker) inferFromProperties(n *InferenceState, source *Type, target *Type) {
-	properties := c.getPropertiesOfObjectType(target)
-	for _, targetProp := range properties {
+	propIds := c.getPropertyIdsOfObjectType(target)
+	for _, pid := range propIds {
+		targetProp := c.symOf(pid)
 		sourceProp := c.getPropertyOfTypeAtom(source, targetProp.NameAtom())
 		if sourceProp != nil && !core.Some(sourceProp.Declarations(), c.isSkipDirectInferenceNode) {
 			c.inferFromTypes(n, c.removeMissingType(c.getTypeOfSymbol(sourceProp), sourceProp.Flags()&ast.SymbolFlagsOptional != 0), c.removeMissingType(c.getTypeOfSymbol(targetProp), targetProp.Flags()&ast.SymbolFlagsOptional != 0))
@@ -848,16 +897,14 @@ func (c *Checker) inferFromProperties(n *InferenceState, source *Type, target *T
 }
 
 func (c *Checker) inferFromSignatures(n *InferenceState, source *Type, target *Type, kind SignatureKind) {
-	sourceSignatures := c.getSignaturesOfType(source, kind)
-	sourceLen := len(sourceSignatures)
+	sourceSigIds := c.getSignatureIdsOfType(source, kind)
+	sourceLen := len(sourceSigIds)
 	if sourceLen > 0 {
-		// We match source and target signatures from the bottom up, and if the source has fewer signatures
-		// than the target, we infer from the first source signature to the excess target signatures.
-		targetSignatures := c.getSignaturesOfType(target, kind)
-		targetLen := len(targetSignatures)
+		targetSigIds := c.getSignatureIdsOfType(target, kind)
+		targetLen := len(targetSigIds)
 		for i := range targetLen {
 			sourceIndex := max(sourceLen-targetLen+i, 0)
-			c.inferFromSignature(n, c.getBaseSignature(sourceSignatures[sourceIndex]), c.getErasedSignature(targetSignatures[i]))
+			c.inferFromSignature(n, c.getBaseSignature(c.sigOf(sourceSigIds[sourceIndex])), c.getErasedSignature(c.sigOf(targetSigIds[i])))
 		}
 	}
 }
@@ -866,8 +913,8 @@ func (c *Checker) inferFromSignature(n *InferenceState, source *Signature, targe
 	if source.flags&SignatureFlagsIsNonInferrable == 0 {
 		saveBivariant := n.bivariant
 		kind := ast.KindUnknown
-		if target.declaration != nil {
-			kind = target.declaration.Kind
+		if decl := target.getDeclaration(c); decl != nil {
+			kind = decl.Kind
 		}
 		// Once we descend into a bivariant signature we remain bivariant for all nested inferences
 		n.bivariant = n.bivariant || kind == ast.KindMethodDeclaration || kind == ast.KindMethodSignature || kind == ast.KindConstructor
@@ -909,8 +956,8 @@ func (c *Checker) applyToReturnTypes(source *Signature, target *Signature, callb
 	targetTypePredicate := c.getTypePredicateOfSignature(target)
 	if targetTypePredicate != nil {
 		sourceTypePredicate := c.getTypePredicateOfSignature(source)
-		if sourceTypePredicate != nil && c.typePredicateKindsMatch(sourceTypePredicate, targetTypePredicate) && sourceTypePredicate.t != nil && targetTypePredicate.t != nil {
-			callback(sourceTypePredicate.t, targetTypePredicate.t)
+		if sourceTypePredicate != nil && c.typePredicateKindsMatch(sourceTypePredicate, targetTypePredicate) && sourceTypePredicate.t != 0 && targetTypePredicate.t != 0 {
+			callback(c.typeOf(sourceTypePredicate.t), c.typeOf(targetTypePredicate.t))
 			return
 		}
 	}
@@ -929,9 +976,10 @@ func (c *Checker) inferFromIndexTypes(n *InferenceState, source *Type, target *T
 	indexInfos := c.getIndexInfosOfType(target)
 	if c.isObjectTypeWithInferableIndex(source) {
 		for _, targetInfo := range indexInfos {
+			targetKeyType := c.typeOf(targetInfo.keyType)
 			var propTypes []*Type
 			for _, prop := range c.getPropertiesOfType(source) {
-				if c.isApplicableIndexType(c.getLiteralTypeFromProperty(prop, TypeFlagsStringOrNumberLiteralOrUnique, false), targetInfo.keyType) {
+				if c.isApplicableIndexType(c.getLiteralTypeFromProperty(prop, TypeFlagsStringOrNumberLiteralOrUnique, false), targetKeyType) {
 					propType := c.getTypeOfSymbol(prop)
 					if prop.Flags()&ast.SymbolFlagsOptional != 0 {
 						propType = c.removeMissingOrUndefinedType(propType)
@@ -940,19 +988,19 @@ func (c *Checker) inferFromIndexTypes(n *InferenceState, source *Type, target *T
 				}
 			}
 			for _, info := range c.getIndexInfosOfType(source) {
-				if c.isApplicableIndexType(info.keyType, targetInfo.keyType) {
-					propTypes = append(propTypes, info.valueType)
+				if c.isApplicableIndexType(c.typeOf(info.keyType), targetKeyType) {
+					propTypes = append(propTypes, c.typeOf(info.valueType))
 				}
 			}
 			if len(propTypes) != 0 {
-				c.inferWithPriority(n, c.getUnionType(propTypes), targetInfo.valueType, priority)
+				c.inferWithPriority(n, c.getUnionType(propTypes), c.typeOf(targetInfo.valueType), priority)
 			}
 		}
 	}
 	for _, targetInfo := range indexInfos {
-		sourceInfo := c.getApplicableIndexInfo(source, targetInfo.keyType)
+		sourceInfo := c.getApplicableIndexInfo(source, c.typeOf(targetInfo.keyType))
 		if sourceInfo != nil {
-			c.inferWithPriority(n, sourceInfo.valueType, targetInfo.valueType, priority)
+			c.inferWithPriority(n, c.typeOf(sourceInfo.valueType), c.typeOf(targetInfo.valueType), priority)
 		}
 	}
 }
@@ -960,8 +1008,8 @@ func (c *Checker) inferFromIndexTypes(n *InferenceState, source *Type, target *T
 func (c *Checker) inferToMappedType(n *InferenceState, source *Type, target *Type, constraintType *Type) bool {
 	if constraintType.flags&TypeFlagsUnion != 0 || constraintType.flags&TypeFlagsIntersection != 0 {
 		result := false
-		for _, t := range constraintType.Types() {
-			result = core.OrElse(c.inferToMappedType(n, source, target, t), result)
+		for _, id := range constraintType.TypeIds(c) {
+			result = core.OrElse(c.inferToMappedType(n, source, target, c.typeOf(id)), result)
 		}
 		return result
 	}
@@ -970,7 +1018,7 @@ func (c *Checker) inferToMappedType(n *InferenceState, source *Type, target *Typ
 		// where T is a type variable. Use inferTypeForHomomorphicMappedType to infer a suitable source
 		// type and then make a secondary inference from that type to T. We make a secondary inference
 		// such that direct inferences to T get priority over inferences to Partial<T>, for example.
-		inference := getInferenceInfoForType(n, constraintType.AsIndexType().target)
+		inference := getInferenceInfoForType(n, c.typeOf(constraintType.AsIndexType().target))
 		if inference != nil && !inference.isFixed && !c.isFromInferenceBlockedSource(source) {
 			inferredType := c.inferTypeForHomomorphicMappedType(source, target, constraintType)
 			if inferredType != nil {
@@ -999,7 +1047,7 @@ func (c *Checker) inferToMappedType(n *InferenceState, source *Type, target *Typ
 		propTypes := core.Map(c.getPropertiesOfType(source), c.getTypeOfSymbol)
 		indexTypes := core.Map(c.getIndexInfosOfType(source), func(info *IndexInfo) *Type {
 			if info != c.enumNumberIndexInfo {
-				return info.valueType
+				return c.typeOf(info.valueType)
 			}
 			return c.neverType
 		})
@@ -1045,23 +1093,24 @@ func (c *Checker) createReverseMappedType(source *Type, target *Type, constraint
 		if !core.Every(elementTypes, func(t *Type) bool { return t != nil }) {
 			return nil
 		}
-		elementInfos := source.TargetTupleType().elementInfos
+		sourceTuple := source.targetTupleType(c)
+		elementInfos := sourceTuple.elementInfos(c)
 		if getMappedTypeModifiers(target)&MappedTypeModifiersIncludeOptional != 0 {
 			elementInfos = core.SameMap(elementInfos, func(info TupleElementInfo) TupleElementInfo {
 				if info.flags&ElementFlagsOptional != 0 {
-					return TupleElementInfo{flags: ElementFlagsRequired, labeledDeclaration: info.labeledDeclaration}
+					return TupleElementInfo{flags: ElementFlagsRequired, labeledDeclaration: info.labeledDeclaration, checkerSlot: info.checkerSlot}
 				}
 				return info
 			})
 		}
-		return c.createTupleTypeEx(elementTypes, elementInfos, source.TargetTupleType().readonly)
+		return c.createTupleTypeEx(elementTypes, elementInfos, sourceTuple.tdata(c).readonly)
 	}
 	// For all other object types we infer a new object type where the reverse mapping has been
 	// applied to the type of each property.
 	reversed := c.newObjectType(ObjectFlagsReverseMapped|ObjectFlagsAnonymous, nil /*symbol*/)
-	reversed.AsReverseMappedType().source = source
-	reversed.AsReverseMappedType().mappedType = target
-	reversed.AsReverseMappedType().constraintType = constraint
+	reversed.AsReverseMappedType().source = source.id
+	reversed.AsReverseMappedType().mappedType = target.id
+	reversed.AsReverseMappedType().constraintType = constraint.id
 	return reversed
 }
 
@@ -1101,7 +1150,7 @@ func (c *Checker) inferReverseMappedType(source *Type, target *Type, constraint 
 }
 
 func (c *Checker) inferReverseMappedTypeWorker(source *Type, target *Type, constraint *Type) *Type {
-	typeParameter := c.getIndexedAccessType(constraint.AsIndexType().target, c.getTypeParameterFromMappedType(target))
+	typeParameter := c.getIndexedAccessType(c.typeOf(constraint.AsIndexType().target), c.getTypeParameterFromMappedType(target))
 	templateType := c.getTemplateTypeFromMappedType(target)
 	inference := newInferenceInfo(typeParameter)
 	c.inferTypes([]*InferenceInfo{inference}, source, templateType, InferencePriorityNone, false)
@@ -1110,17 +1159,20 @@ func (c *Checker) inferReverseMappedTypeWorker(source *Type, target *Type, const
 
 func (c *Checker) resolveReverseMappedTypeMembers(t *Type) {
 	r := t.AsReverseMappedType()
-	indexInfo := c.getIndexInfoOfType(r.source, c.stringType)
-	modifiers := getMappedTypeModifiers(r.mappedType)
+	rSource := c.typeOf(r.source)
+	rMappedType := c.typeOf(r.mappedType)
+	rConstraintType := c.typeOf(r.constraintType)
+	indexInfo := c.getIndexInfoOfType(rSource, c.stringType)
+	modifiers := getMappedTypeModifiers(rMappedType)
 	readonlyMask := modifiers&MappedTypeModifiersIncludeReadonly == 0
 	optionalMask := core.IfElse(modifiers&MappedTypeModifiersIncludeOptional != 0, 0, ast.SymbolFlagsOptional)
 	var indexInfos []*IndexInfo
 	if indexInfo != nil {
-		indexInfos = []*IndexInfo{c.newIndexInfo(c.stringType, core.OrElse(c.inferReverseMappedType(indexInfo.valueType, r.mappedType, r.constraintType), c.unknownType), readonlyMask && indexInfo.isReadonly, nil, nil)}
+		indexInfos = []*IndexInfo{c.newIndexInfo(c.stringType, core.OrElse(c.inferReverseMappedType(c.typeOf(indexInfo.valueType), rMappedType, rConstraintType), c.unknownType), readonlyMask && indexInfo.isReadonly, nil, nil)}
 	}
 	members := ast.NewSymbolTable()
 	limitedConstraint := c.getLimitedConstraint(t)
-	for _, prop := range c.getPropertiesOfType(r.source) {
+	for _, prop := range c.getPropertiesOfType(rSource) {
 		// Private and protected properties are never produced by keyof, so they have no counterpart in a
 		// reverse mapped type. Copying them would surface them as public properties of the inferred type.
 		if getDeclarationModifierFlagsFromSymbol(prop)&ast.ModifierFlagsNonPublicAccessibilityModifier != 0 {
@@ -1141,18 +1193,18 @@ func (c *Checker) resolveReverseMappedTypeMembers(t *Type) {
 		c.valueSymbolLinks.Get(inferredProp).setNameType(c, c.valueSymbolLinks.Get(prop).getNameType(c))
 		links := c.ReverseMappedSymbolLinks.Get(inferredProp)
 		links.propertyType = c.getTypeOfSymbol(prop)
-		constraintTarget := r.constraintType.AsIndexType().target
-		if constraintTarget.flags&TypeFlagsIndexedAccess != 0 && constraintTarget.AsIndexedAccessType().objectType.flags&TypeFlagsTypeParameter != 0 && constraintTarget.AsIndexedAccessType().indexType.flags&TypeFlagsTypeParameter != 0 {
+		constraintTarget := c.typeOf(rConstraintType.AsIndexType().target)
+		if constraintTarget.flags&TypeFlagsIndexedAccess != 0 && c.typeOf(constraintTarget.AsIndexedAccessType().objectType).flags&TypeFlagsTypeParameter != 0 && c.typeOf(constraintTarget.AsIndexedAccessType().indexType).flags&TypeFlagsTypeParameter != 0 {
 			// A reverse mapping of `{[K in keyof T[K_1]]: T[K_1]}` is the same as that of `{[K in keyof T]: T}`, since all we care about is
 			// inferring to the "type parameter" (or indexed access) shared by the constraint and template. So, to reduce the number of
 			// type identities produced, we simplify such indexed access occurrences
-			newTypeParam := constraintTarget.AsIndexedAccessType().objectType
-			newMappedType := c.replaceIndexedAccess(r.mappedType, constraintTarget, newTypeParam)
+			newTypeParam := c.typeOf(constraintTarget.AsIndexedAccessType().objectType)
+			newMappedType := c.replaceIndexedAccess(rMappedType, constraintTarget, newTypeParam)
 			links.mappedType = newMappedType
 			links.constraintType = c.getIndexType(newTypeParam)
 		} else {
-			links.mappedType = r.mappedType
-			links.constraintType = r.constraintType
+			links.mappedType = rMappedType
+			links.constraintType = rConstraintType
 		}
 		members.SetAtom(prop.NameAtom(), inferredProp)
 	}
@@ -1173,19 +1225,26 @@ func (c *Checker) getTypeOfReverseMappedSymbol(symbol *ast.Symbol) *Type {
 // This entire process allows us to possibly retrieve the filtering type literals.
 // e.g. { [K in keyof U & ("a" | "b") ] } -> "a" | "b"
 func (c *Checker) getLimitedConstraint(t *Type) *Type {
-	constraint := c.getConstraintTypeFromMappedType(t.AsReverseMappedType().mappedType)
+	constraint := c.getConstraintTypeFromMappedType(c.typeOf(t.AsReverseMappedType().mappedType))
 	if !(constraint.flags&TypeFlagsUnion != 0 || constraint.flags&TypeFlagsIntersection != 0) {
 		return nil
 	}
 	origin := constraint
 	if constraint.flags&TypeFlagsUnion != 0 {
-		origin = constraint.AsUnionType().origin
+		origin = constraint.AsUnionType().getOrigin(c)
 	}
 	if origin == nil || origin.flags&TypeFlagsIntersection == 0 {
 		return nil
 	}
-	constraintType := t.AsReverseMappedType().constraintType
-	limitedConstraint := c.getIntersectionType(core.Filter(origin.Types(), func(t *Type) bool { return t != constraintType }))
+	constraintTypeId := t.AsReverseMappedType().constraintType
+	originIds := origin.TypeIds(c)
+	filtered := make([]*Type, 0, len(originIds))
+	for _, id := range originIds {
+		if id != constraintTypeId {
+			filtered = append(filtered, c.typeOf(id))
+		}
+	}
+	limitedConstraint := c.getIntersectionType(filtered)
 	if limitedConstraint != c.neverType {
 		return limitedConstraint
 	}
@@ -1196,22 +1255,23 @@ func (c *Checker) replaceIndexedAccess(instantiable *Type, t *Type, replacement 
 	// map type.indexType to 0
 	// map type.objectType to `[TReplacement]`
 	// thus making the indexed access `[TReplacement][0]` or `TReplacement`
-	return c.instantiateType(instantiable, c.newTypeMapper([]*Type{t.AsIndexedAccessType().indexType, t.AsIndexedAccessType().objectType}, []*Type{c.getNumberLiteralType(0), c.createTupleType([]*Type{replacement})}))
+	ia := t.AsIndexedAccessType()
+	return c.instantiateType(instantiable, c.newTypeMapper([]*Type{c.typeOf(ia.indexType), c.typeOf(ia.objectType)}, []*Type{c.getNumberLiteralType(0), c.createTupleType([]*Type{replacement})}))
 }
 
 func (c *Checker) typesDefinitelyUnrelated(source *Type, target *Type) bool {
 	// Two tuple types with incompatible arities are definitely unrelated.
 	// Two object types that each have a property that is unmatched in the other are definitely unrelated.
 	if isTupleType(source) && isTupleType(target) {
-		return tupleTypesDefinitelyUnrelated(source, target)
+		return c.tupleTypesDefinitelyUnrelated(source, target)
 	}
 	return c.getUnmatchedProperty(source, target, false /*requireOptionalProperties*/, true /*matchDiscriminantProperties*/) != nil &&
 		c.getUnmatchedProperty(target, source, false /*requireOptionalProperties*/, false /*matchDiscriminantProperties*/) != nil
 }
 
-func tupleTypesDefinitelyUnrelated(source *Type, target *Type) bool {
-	s := source.TargetTupleType()
-	t := target.TargetTupleType()
+func (c *Checker) tupleTypesDefinitelyUnrelated(source *Type, target *Type) bool {
+	s := source.targetTupleType(c).tdata(c)
+	t := target.targetTupleType(c).tdata(c)
 	return t.combinedFlags&ElementFlagsVariadic == 0 && t.minLength > s.minLength ||
 		t.combinedFlags&ElementFlagsVariable == 0 && (s.combinedFlags&ElementFlagsVariable != 0 || t.fixedLength < s.fixedLength)
 }
@@ -1220,8 +1280,9 @@ func (c *Checker) isTupleTypeStructureMatching(t1 *Type, t2 *Type) bool {
 	if c.getTypeReferenceArity(t1) != c.getTypeReferenceArity(t2) {
 		return false
 	}
-	for i, e := range t1.TargetTupleType().elementInfos {
-		if e.flags&ElementFlagsVariable != t2.TargetTupleType().elementInfos[i].flags&ElementFlagsVariable {
+	infos2 := t2.targetTupleType(c).elementInfos(c)
+	for i, e := range t1.targetTupleType(c).elementInfos(c) {
+		if e.flags&ElementFlagsVariable != infos2[i].flags&ElementFlagsVariable {
 			return false
 		}
 	}
@@ -1238,8 +1299,15 @@ func (c *Checker) isTypeOrBaseIdenticalTo(s *Type, t *Type) bool {
 }
 
 func (c *Checker) isTypeCloselyMatchedBy(s *Type, t *Type) bool {
-	return s.flags&TypeFlagsObject != 0 && t.flags&TypeFlagsObject != 0 && s.symbol != nil && s.symbol == t.symbol ||
-		s.alias != nil && t.alias != nil && len(s.alias.typeArguments) != 0 && s.alias.symbol == t.alias.symbol
+	if s.flags&TypeFlagsObject != 0 && t.flags&TypeFlagsObject != 0 && s.symbol != NoSym && s.symbol == t.symbol {
+		return true
+	}
+	if s.alias != 0 && t.alias != 0 {
+		sa := s.getAlias(c)
+		ta := t.getAlias(c)
+		return sa.typeArguments.len != 0 && sa.symbol == ta.symbol
+	}
+	return false
 }
 
 // Create an object with properties named in the string literal type. Every property has type `any`.
@@ -1249,12 +1317,12 @@ func (c *Checker) createEmptyObjectTypeFromStringLiteral(t *Type) *Type {
 		if t.flags&TypeFlagsStringLiteral == 0 {
 			continue
 		}
-		name := getStringLiteralValue(t)
+		name := t.AsLiteralType().stringValue(c)
 		literalProp := c.newSymbol(ast.SymbolFlagsProperty, name)
 		c.valueSymbolLinks.Get(literalProp).resolvedType = c.anyType.id
-		if t.symbol != nil {
-			literalProp.SetDeclarations(t.symbol.Declarations())
-			literalProp.SetValueDeclaration(t.symbol.ValueDeclaration())
+		if sym := t.getSymbol(c); sym != nil {
+			literalProp.SetDeclarations(sym.Declarations())
+			literalProp.SetValueDeclaration(sym.ValueDeclaration())
 		}
 		members.Set(name, literalProp)
 	}
@@ -1512,7 +1580,7 @@ func (c *Checker) hasPrimitiveConstraint(t *Type) bool {
 
 func (c *Checker) isTypeParameterAtTopLevel(t *Type, tp *Type, depth int) bool {
 	return t == tp ||
-		t.flags&TypeFlagsUnionOrIntersection != 0 && core.Some(t.Types(), func(t *Type) bool { return c.isTypeParameterAtTopLevel(t, tp, depth) }) ||
+		t.flags&TypeFlagsUnionOrIntersection != 0 && c.someTypeId(t.TypeIds(c), func(t *Type) bool { return c.isTypeParameterAtTopLevel(t, tp, depth) }) ||
 		depth < 3 && t.flags&TypeFlagsConditional != 0 &&
 			(c.isTypeParameterAtTopLevel(c.getTrueTypeFromConditionalType(t), tp, depth+1) ||
 				c.isTypeParameterAtTopLevel(c.getFalseTypeFromConditionalType(t), tp, depth+1))
@@ -1521,7 +1589,7 @@ func (c *Checker) isTypeParameterAtTopLevel(t *Type, tp *Type, depth int) bool {
 func (c *Checker) isTypeParameterAtTopLevelInReturnType(signature *Signature, typeParameter *Type) bool {
 	typePredicate := c.getTypePredicateOfSignature(signature)
 	if typePredicate != nil {
-		return typePredicate.t != nil && c.isTypeParameterAtTopLevel(typePredicate.t, typeParameter, 0)
+		return typePredicate.t != 0 && c.isTypeParameterAtTopLevel(c.typeOf(typePredicate.t), typeParameter, 0)
 	}
 	return c.isTypeParameterAtTopLevel(c.getReturnTypeOfSignature(signature), typeParameter, 0)
 }
@@ -1611,7 +1679,20 @@ func (c *Checker) getCombinedTypeFlags(types []*Type) TypeFlags {
 	flags := TypeFlagsNone
 	for _, t := range types {
 		if t.flags&TypeFlagsUnion != 0 {
-			flags |= c.getCombinedTypeFlags(t.Types())
+			flags |= c.getCombinedTypeFlagsIds(t.TypeIds(c))
+		} else {
+			flags |= t.flags
+		}
+	}
+	return flags
+}
+
+func (c *Checker) getCombinedTypeFlagsIds(ids []TypeId) TypeFlags {
+	flags := TypeFlagsNone
+	for _, id := range ids {
+		t := c.typeOf(id)
+		if t.flags&TypeFlagsUnion != 0 {
+			flags |= c.getCombinedTypeFlagsIds(t.TypeIds(c))
 		} else {
 			flags |= t.flags
 		}
@@ -1636,7 +1717,7 @@ func (c *Checker) literalTypesWithSameBaseType(types []*Type) bool {
 }
 
 func (c *Checker) isFromInferenceBlockedSource(t *Type) bool {
-	return t.symbol != nil && core.Some(t.symbol.Declarations(), c.isSkipDirectInferenceNode)
+	return t.symbol != NoSym && core.Some(t.getSymbol(c).Declarations(), c.isSkipDirectInferenceNode)
 }
 
 func (c *Checker) isSkipDirectInferenceNode(node *ast.Node) bool {
@@ -1677,8 +1758,8 @@ func hasInferenceCandidatesOrDefault(info *InferenceInfo) bool {
 }
 
 func hasTypeParameterDefault(tp *Type) bool {
-	if tp.symbol != nil {
-		for _, d := range tp.symbol.Declarations() {
+	if sym := tp.Symbol(); sym != nil {
+		for _, d := range sym.Declarations() {
 			if ast.IsTypeParameterDeclaration(d) && d.AsTypeParameterDeclaration().DefaultType != nil {
 				return true
 			}

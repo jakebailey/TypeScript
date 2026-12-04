@@ -429,7 +429,7 @@ func (c *Checker) getTypeAtFlowCall(f *FlowState, flow ast.FlowId) FlowType {
 			t := c.finalizeEvolvingArrayType(flowType.t)
 			var narrowedType *Type
 			switch {
-			case predicate.t != nil:
+			case predicate.t != 0:
 				narrowedType = c.narrowTypeByTypePredicate(f, t, predicate, node, true /*assumeTrue*/)
 			case predicate.kind == TypePredicateKindAssertsIdentifier && predicate.parameterIndex >= 0 && int(predicate.parameterIndex) < len(node.Arguments()):
 				narrowedType = c.narrowTypeByAssertion(f, t, node.Arguments()[predicate.parameterIndex])
@@ -450,19 +450,20 @@ func (c *Checker) getTypeAtFlowCall(f *FlowState, flow ast.FlowId) FlowType {
 
 func (c *Checker) narrowTypeByTypePredicate(f *FlowState, t *Type, predicate *TypePredicate, callExpression *ast.Node, assumeTrue bool) *Type {
 	// Don't narrow from 'any' if the predicate type is exactly 'Object' or 'Function'
-	if predicate.t != nil && !(IsTypeAny(t) && (predicate.t == c.globalObjectType || predicate.t == c.globalFunctionType)) {
+	predicateType := c.typeOf(predicate.t)
+	if predicateType != nil && !(IsTypeAny(t) && (predicateType == c.globalObjectType || predicateType == c.globalFunctionType)) {
 		predicateArgument := c.getTypePredicateArgument(predicate, callExpression)
 		if predicateArgument != nil {
 			if c.isMatchingReference(f.reference, predicateArgument) {
-				return c.getNarrowedType(t, predicate.t, assumeTrue, false /*checkDerived*/)
+				return c.getNarrowedType(t, predicateType, assumeTrue, false /*checkDerived*/)
 			}
-			if c.strictNullChecks && c.optionalChainContainsReference(predicateArgument, f.reference) && (assumeTrue && !c.hasTypeFacts(predicate.t, TypeFactsEQUndefined) || !assumeTrue && everyType(predicate.t, c.IsNullableType)) {
+			if c.strictNullChecks && c.optionalChainContainsReference(predicateArgument, f.reference) && (assumeTrue && !c.hasTypeFacts(predicateType, TypeFactsEQUndefined) || !assumeTrue && everyType(predicateType, c.IsNullableType)) {
 				t = c.getAdjustedTypeWithFacts(t, TypeFactsNEUndefinedOrNull)
 			}
 			access := c.getDiscriminantPropertyAccess(f, predicateArgument, t)
 			if access != nil {
 				return c.narrowTypeByDiscriminant(t, access, func(t *Type) *Type {
-					return c.getNarrowedType(t, predicate.t, assumeTrue, false /*checkDerived*/)
+					return c.getNarrowedType(t, predicateType, assumeTrue, false /*checkDerived*/)
 				})
 			}
 		}
@@ -965,7 +966,7 @@ func (c *Checker) narrowTypeByInstanceof(f *FlowState, t *Type, expr *ast.Binary
 		predicate = c.getTypePredicateOfSignature(signature)
 	}
 	if predicate != nil && predicate.kind == TypePredicateKindIdentifier && predicate.parameterIndex == 0 {
-		return c.getNarrowedType(t, predicate.t, assumeTrue, true /*checkDerived*/)
+		return c.getNarrowedType(t, c.typeOf(predicate.t), assumeTrue, true /*checkDerived*/)
 	}
 	if !c.isTypeDerivedFrom(rightType, c.globalFunctionType) {
 		return t
@@ -1451,7 +1452,7 @@ func (c *Checker) getUnionOrEvolvingArrayType(f *FlowState, types []*Type, subty
 		return c.getEvolvingArrayType(c.getUnionType(core.Map(types, c.getElementTypeOfEvolvingArrayType)))
 	}
 	result := c.recombineUnknownType(c.getUnionTypeEx(core.SameMap(types, c.finalizeEvolvingArrayType), subtypeReduction, nil, nil))
-	if result != f.declaredType && result.flags&f.declaredType.flags&TypeFlagsUnion != 0 && slices.Equal(result.AsUnionType().types, f.declaredType.AsUnionType().types) {
+	if result != f.declaredType && result.flags&f.declaredType.flags&TypeFlagsUnion != 0 && slices.Equal(result.AsUnionType().TypeIds(c), f.declaredType.AsUnionType().TypeIds(c)) {
 		return f.declaredType
 	}
 	return result
@@ -1646,7 +1647,7 @@ func (c *Checker) getEvolvingArrayType(elementType *Type) *Type {
 	result := c.typeOf(c.cachedTypes.get(key))
 	if result == nil {
 		result = c.newObjectType(ObjectFlagsEvolvingArray, nil)
-		result.AsEvolvingArrayType().elementType = elementType
+		result.AsEvolvingArrayType().elementType = elementType.id
 		c.cachedTypes.set(key, typeIdOf(result))
 	}
 	return result
@@ -1654,7 +1655,7 @@ func (c *Checker) getEvolvingArrayType(elementType *Type) *Type {
 
 func (c *Checker) getElementTypeOfEvolvingArrayType(t *Type) *Type {
 	if t.objectFlags&ObjectFlagsEvolvingArray != 0 {
-		return t.AsEvolvingArrayType().elementType
+		return c.typeOf(t.AsEvolvingArrayType().elementType)
 	}
 	return c.neverType
 }
@@ -1691,7 +1692,7 @@ func (c *Checker) isEvolvingArrayOperationTarget(node *ast.Node) bool {
 // array type.
 func (c *Checker) addEvolvingArrayElementType(evolvingArrayType *Type, node *ast.Node) *Type {
 	newElementType := c.getRegularTypeOfObjectLiteral(c.getBaseTypeOfLiteralType(c.getContextFreeTypeOfExpression(node)))
-	elementType := evolvingArrayType.AsEvolvingArrayType().elementType
+	elementType := c.typeOf(evolvingArrayType.AsEvolvingArrayType().elementType)
 	if c.isTypeSubsetOf(newElementType, elementType) {
 		return evolvingArrayType
 	}
@@ -1706,10 +1707,10 @@ func (c *Checker) finalizeEvolvingArrayType(t *Type) *Type {
 }
 
 func (c *Checker) getFinalArrayType(t *EvolvingArrayType) *Type {
-	if t.finalArrayType == nil {
-		t.finalArrayType = c.createFinalArrayType(t.elementType)
+	if t.finalArrayType == 0 {
+		t.finalArrayType = typeIdOf(c.createFinalArrayType(c.typeOf(t.elementType)))
 	}
-	return t.finalArrayType
+	return c.typeOf(t.finalArrayType)
 }
 
 func (c *Checker) createFinalArrayType(elementType *Type) *Type {
@@ -1929,9 +1930,9 @@ func (c *Checker) tryGetNameFromEntityNameExpression(node *ast.Node) (string, bo
 func tryGetNameFromType(t *Type) (string, bool) {
 	switch {
 	case t.flags&TypeFlagsUniqueESSymbol != 0:
-		return t.AsUniqueESSymbolType().name, true
+		return t.AsUniqueESSymbolType().Name(), true
 	case t.flags&TypeFlagsStringOrNumberLiteral != 0:
-		return evaluator.AnyToString(t.AsLiteralType().value), true
+		return evaluator.AnyToString(t.AsLiteralType().Value()), true
 	}
 	return "", false
 }
@@ -1953,7 +1954,7 @@ func (c *Checker) getDestructuringPropertyName(node *ast.Node) (string, bool) {
 func (c *Checker) getLiteralPropertyNameText(name *ast.Node) (string, bool) {
 	t := c.getLiteralTypeFromPropertyName(name)
 	if t.flags&(TypeFlagsStringLiteral|TypeFlagsNumberLiteral) != 0 {
-		return evaluator.AnyToString(t.AsLiteralType().value), true
+		return evaluator.AnyToString(t.AsLiteralType().valueWith(c)), true
 	}
 	return "", false
 }
@@ -2124,7 +2125,7 @@ func (c *Checker) computeExhaustiveSwitchStatement(node *ast.Node) bool {
 
 func (c *Checker) eachTypeContainedIn(source *Type, types []*Type) bool {
 	if source.flags&TypeFlagsUnion != 0 {
-		return !core.Some(source.AsUnionType().types, func(t *Type) bool {
+		return !c.someTypeId(source.AsUnionType().TypeIds(c), func(t *Type) bool {
 			return !slices.Contains(types, t)
 		})
 	}
@@ -2282,8 +2283,8 @@ func (c *Checker) getTypeOfDottedName(node *ast.Node, diagnostic *ast.Diagnostic
 				name := node.Name()
 				var prop *ast.Symbol
 				if ast.IsPrivateIdentifier(name) {
-					if t.symbol != nil {
-						prop = c.getPropertyOfType(t, binder.GetSymbolNameForPrivateIdentifier(t.symbol, name.Text()))
+					if t.symbol != NoSym {
+						prop = c.getPropertyOfType(t, binder.GetSymbolNameForPrivateIdentifier(t.getSymbol(c), name.Text()))
 					}
 				} else {
 					prop = c.getPropertyOfTypeAtom(t, name.TextAtom())
@@ -2356,15 +2357,15 @@ func (c *Checker) isExpandoPropertyFunctionWithReturnTypeAnnotation(node *ast.No
 }
 
 func (c *Checker) hasTypePredicateOrNeverReturnType(sig *Signature) bool {
-	return c.getTypePredicateOfSignature(sig) != nil || sig.declaration != nil && core.OrElse(c.getReturnTypeFromAnnotation(sig.declaration), c.unknownType).flags&TypeFlagsNever != 0
+	return c.getTypePredicateOfSignature(sig) != nil || sig.declaration != 0 && core.OrElse(c.getReturnTypeFromAnnotation(sig.getDeclaration(c)), c.unknownType).flags&TypeFlagsNever != 0
 }
 
 func (c *Checker) getExplicitThisType(node *ast.Node) *Type {
 	container := ast.GetThisContainer(node, false /*includeArrowFunctions*/, false /*includeClassComputedPropertyName*/)
 	if ast.IsFunctionLike(container) {
 		signature := c.getSignatureFromDeclaration(container)
-		if signature.ThisParameter() != nil {
-			return c.getExplicitTypeOfSymbol(signature.ThisParameter(), nil)
+		if thisParam := signature.getThisParameter(c); thisParam != nil {
+			return c.getExplicitTypeOfSymbol(thisParam, nil)
 		}
 	}
 	if container.Parent != nil && ast.IsClassLike(container.Parent) {
@@ -2372,7 +2373,7 @@ func (c *Checker) getExplicitThisType(node *ast.Node) *Type {
 		if ast.IsStatic(container) {
 			return c.getTypeOfSymbol(symbol)
 		} else {
-			return c.getDeclaredTypeOfSymbol(symbol).AsInterfaceType().thisType
+			return c.getDeclaredTypeOfSymbol(symbol).AsInterfaceType().thisTypeOf(c)
 		}
 	}
 	return nil
@@ -2519,7 +2520,7 @@ func (c *Checker) getTypeOfDestructuredProperty(t *Type, name *ast.Node) *Type {
 		return propType
 	}
 	if indexInfo := c.getApplicableIndexInfoForName(t, text); indexInfo != nil {
-		return c.includeUndefinedInIndexSignature(indexInfo.valueType)
+		return c.includeUndefinedInIndexSignature(c.typeOf(indexInfo.valueType))
 	}
 	return c.errorType
 }
@@ -2696,7 +2697,7 @@ func (c *Checker) isReachableFlowNodeWorker(f *FlowState, flow ast.FlowId, noCac
 		case flags&ast.FlowFlagsCall != 0:
 			node := f.flowNodeAST[flow]
 			if signature := c.getEffectsSignature(node); signature != nil {
-				if predicate := c.getTypePredicateOfSignature(signature); predicate != nil && predicate.kind == TypePredicateKindAssertsIdentifier && predicate.t == nil {
+				if predicate := c.getTypePredicateOfSignature(signature); predicate != nil && predicate.kind == TypePredicateKindAssertsIdentifier && predicate.t == 0 {
 					if arguments := node.Arguments(); predicate.parameterIndex >= 0 && int(predicate.parameterIndex) < len(arguments) && c.isFalseExpression(arguments[predicate.parameterIndex]) {
 						return false
 					}

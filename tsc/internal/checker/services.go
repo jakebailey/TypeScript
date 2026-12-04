@@ -151,7 +151,7 @@ func (c *Checker) ForEachExportAndPropertyOfModule(moduleSymbol *ast.Symbol, cb 
 	if reducedType.flags&TypeFlagsStructuredType == 0 {
 		return
 	}
-	for name, symbol := range c.resolveStructuredTypeMembers(reducedType).getMembers().All() {
+	for name, symbol := range c.resolveStructuredTypeMembers(reducedType).getMembers(c).All() {
 		if c.isNamedMember(symbol, name) {
 			cb(symbol, name)
 		}
@@ -166,8 +166,8 @@ func (c *Checker) GetTypeArgumentsForResolvedSignature(signature *Signature) []*
 	if signature.mapper == NoMapper {
 		return nil
 	}
-	target := core.OrElse(signature.target, signature)
-	return c.instantiateTypes(target.TypeParameters(), signature.mapper)
+	target := core.OrElse(signature.getTarget(c), signature)
+	return c.instantiateTypes(target.getTypeParameters(c), signature.mapper)
 }
 
 func (c *Checker) IsValidPropertyAccess(node *ast.Node, propertyName string) bool {
@@ -422,7 +422,7 @@ func (c *Checker) GetRootSymbols(symbol *ast.Symbol) []*ast.Symbol {
 
 func (c *Checker) GetMappedTypeSymbolOfProperty(symbol *ast.Symbol) *ast.Symbol {
 	if valueLinks := c.valueSymbolLinks.TryGet(symbol); valueLinks != nil {
-		return valueLinks.getContainingType(c).symbol
+		return valueLinks.getContainingType(c).getSymbol(c)
 	}
 	return nil
 }
@@ -892,8 +892,8 @@ func (c *Checker) GetTypeAtPosition(s *Signature, pos int) *Type {
 
 func (c *Checker) GetTypeParameterAtPosition(s *Signature, pos int) *Type {
 	t := c.getTypeAtPosition(s, pos)
-	if t.IsIndex() && isThisTypeParameter(t.AsIndexType().target) {
-		constraint := c.getBaseConstraintOfType(t.AsIndexType().target)
+	if t.IsIndex() && isThisTypeParameter(c.typeOf(t.AsIndexType().target)) {
+		constraint := c.getBaseConstraintOfType(c.typeOf(t.AsIndexType().target))
 		if constraint != nil {
 			return c.getIndexType(constraint)
 		}
@@ -960,16 +960,25 @@ func isKnownGenericTypeName(name string) bool {
 }
 
 func (c *Checker) GetFirstTypeArgumentFromKnownType(t *Type) *Type {
-	if t.objectFlags&ObjectFlagsReference != 0 && t.symbol != nil && isKnownGenericTypeName(t.symbol.Name()) {
-		symbol := c.getGlobalSymbol(t.symbol.Name(), ast.SymbolFlagsType, nil)
-		if symbol != nil && symbol == t.Target().symbol {
-			return core.FirstOrNil(c.getTypeArguments(t))
+	if t.objectFlags&ObjectFlagsReference != 0 && t.symbol != NoSym {
+		tsym := t.getSymbol(c)
+		if isKnownGenericTypeName(tsym.Name()) {
+			symbol := c.getGlobalSymbol(tsym.Name(), ast.SymbolFlagsType, nil)
+			if symbol != nil && symbol == t.targetType(c).getSymbol(c) {
+				return core.FirstOrNil(c.getTypeArguments(t))
+			}
 		}
 	}
-	if t.alias != nil && isKnownGenericTypeName(t.alias.symbol.Name()) {
-		symbol := c.getGlobalSymbol(t.alias.symbol.Name(), ast.SymbolFlagsType, nil)
-		if symbol != nil && symbol == t.alias.symbol {
-			return core.FirstOrNil(t.alias.typeArguments)
+	if alias := t.getAlias(c); alias != nil {
+		asym := alias.getSymbol(c)
+		if isKnownGenericTypeName(asym.Name()) {
+			symbol := c.getGlobalSymbol(asym.Name(), ast.SymbolFlagsType, nil)
+			if symbol != nil && symbol == asym {
+				if ids := alias.typeArgIds(c); len(ids) != 0 {
+					return c.typeOf(ids[0])
+				}
+				return nil
+			}
 		}
 	}
 	return nil

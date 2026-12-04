@@ -178,7 +178,7 @@ func (b *NodeBuilderImpl) pseudoTypeToNode(t *pseudochecker.PseudoType) *ast.Nod
 		d := t.AsPseudoTypeSingleCallSignature()
 		signature := b.ch.getSignatureFromDeclaration(d.Signature)
 		expandedParams := b.ch.getExpandedParameters(signature, true /*skipUnionExpanding*/)[0]
-		cleanup := b.enterNewScope(d.Signature, expandedParams, signature.TypeParameters(), signature.parameters, signature.mapper)
+		cleanup := b.enterNewScope(d.Signature, expandedParams, signature.getTypeParameters(b.ch), signature.getParameters(b.ch), signature.mapper)
 		defer cleanup()
 		var typeParams *ast.NodeList
 		if len(d.TypeParameters) > 0 {
@@ -233,7 +233,7 @@ func (b *NodeBuilderImpl) pseudoTypeToNode(t *pseudochecker.PseudoType) *ast.Nod
 			if e.Kind != pseudochecker.PseudoObjectElementKindPropertyAssignment {
 				signature := b.ch.getSignatureFromDeclaration(e.Signature())
 				expandedParams := b.ch.getExpandedParameters(signature, true /*skipUnionExpanding*/)[0]
-				cleanup = b.enterNewScope(e.Signature(), expandedParams, signature.TypeParameters(), signature.parameters, signature.mapper)
+				cleanup = b.enterNewScope(e.Signature(), expandedParams, signature.getTypeParameters(b.ch), signature.getParameters(b.ch), signature.mapper)
 			}
 			var newProp *ast.Node
 			switch e.Kind {
@@ -527,10 +527,10 @@ func (b *NodeBuilderImpl) pseudoTypeEquivalentToType(t *pseudochecker.PseudoType
 		if undefinedStripped == nil || !isTupleType(undefinedStripped) {
 			return false
 		}
-		tupleTarget := undefinedStripped.TargetTupleType()
+		tupleTarget := undefinedStripped.targetTupleType(b.ch)
 		// Pseudo-tuples come from `as const` array literals, so they only ever have required elements.
 		// If the target tuple has optional, rest, or variadic elements, the structures can't match.
-		if tupleTarget.combinedFlags&ElementFlagsNonRequired != 0 {
+		if tupleTarget.tdata(b.ch).combinedFlags&ElementFlagsNonRequired != 0 {
 			return false
 		}
 		elementTypes := b.ch.getTypeArguments(undefinedStripped)
@@ -604,14 +604,15 @@ func (b *NodeBuilderImpl) pseudoParametersEquivalentToParameters(params []*pseud
 		}
 		return false
 	}
-	if len(targetSig.parameters) != len(params) {
+	targetParamIds := targetSig.ParamIds(b.ch)
+	if len(targetParamIds) != len(params) {
 		if reportErrors {
 			b.ctx.tracker.ReportInferenceFallback(nonParamErrorLocation)
 		}
 		return false // TODO: spread tuple params may mess with this check
 	}
 	for i, p := range params {
-		targetParam := targetSig.parameters[i]
+		targetParam := b.ch.symOf(targetParamIds[i])
 		if p.Optional != b.ch.isOptionalParameter(targetParam.ValueDeclaration()) {
 			if reportErrors {
 				b.ctx.tracker.ReportInferenceFallback(p.Name.Parent)
@@ -665,18 +666,19 @@ func (b *NodeBuilderImpl) pseudoReturnTypeMatchesPredicate(rt *pseudochecker.Pse
 	}
 	// For identifier predicates, check parameter name matches
 	if !isThis {
-		if tp.ParameterName.Text() != predicate.parameterName {
+		if tp.ParameterName.Text() != predicate.parameterName.String() {
 			return false
 		}
 	}
 	// Check the narrowed type, if any
-	if predicate.t != nil {
+	if predicate.t != 0 {
 		if tp.Type == nil {
 			return false
 		}
 		predicateTypeFromNode := b.ch.getTypeFromTypeNode(tp.Type)
-		if predicateTypeFromNode != predicate.t {
-			if b.ch.compareTypesIdentical(predicateTypeFromNode, predicate.t) != TernaryTrue {
+		predicateType := b.ch.typeOf(predicate.t)
+		if predicateTypeFromNode != predicateType {
+			if b.ch.compareTypesIdentical(predicateTypeFromNode, predicateType) != TernaryTrue {
 				return false
 			}
 		}

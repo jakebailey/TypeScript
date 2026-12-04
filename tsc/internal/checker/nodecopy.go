@@ -841,8 +841,8 @@ func getExistingNodeTreeVisitor(b *NodeBuilderImpl, bound *recoveryBoundary) *as
 			var typeParams []*Type
 			if ast.IsFunctionLike(node) {
 				sig := b.ch.getSignatureFromDeclaration(node)
-				params = sig.parameters
-				typeParams = sig.TypeParameters()
+				params = sig.getParameters(b.ch)
+				typeParams = sig.getTypeParameters(b.ch)
 			} else if ast.IsConditionalTypeNode(node) { // !!! TODO: impossible in combination with the scope start check???
 				typeParams = b.ch.getInferTypeParameters(node)
 			} else if ast.IsMappedTypeNode(node) {

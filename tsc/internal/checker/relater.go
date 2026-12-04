@@ -265,10 +265,10 @@ func (c *Checker) areTypesComparable(type1 *Type, type2 *Type) bool {
 
 func (c *Checker) isTypeRelatedTo(source *Type, target *Type, relation *Relation) bool {
 	if isFreshLiteralType(source) {
-		source = source.AsLiteralType().regularType
+		source = c.typeOf(source.AsLiteralType().regularType)
 	}
 	if isFreshLiteralType(target) {
-		target = target.AsLiteralType().regularType
+		target = c.typeOf(target.AsLiteralType().regularType)
 	}
 	if source == target {
 		return true
@@ -317,7 +317,7 @@ func (c *Checker) isSimpleTypeRelatedToWorker(source *Type, target *Type, relati
 	// The following two shortcuts produce the same results as the full set of checks below.
 	// Two enum members of the same kind: only the matching value and enum check can apply.
 	if s == t && (s == TypeFlagsNumberLiteral|TypeFlagsEnumLiteral || s == TypeFlagsStringLiteral|TypeFlagsEnumLiteral) {
-		return source.AsLiteralType().value == target.AsLiteralType().value && c.isEnumTypeRelatedTo(source.symbol, target.symbol, errorReporter)
+		return source.AsLiteralType().equalValue(c, target.AsLiteralType()) && c.isEnumTypeRelatedTo(source.getSymbol(c), target.getSymbol(c), errorReporter)
 	}
 	// Two structured or instantiable types: only the unknown-like union check can apply.
 	if (s|t)&^TypeFlagsStructuredOrInstantiable == 0 {
@@ -335,13 +335,13 @@ func (c *Checker) isSimpleTypeRelatedToWorker(source *Type, target *Type, relati
 	if s&TypeFlagsStringLike != 0 && t&TypeFlagsString != 0 {
 		return true
 	}
-	if s&TypeFlagsStringLiteral != 0 && s&TypeFlagsEnumLiteral != 0 && t&TypeFlagsStringLiteral != 0 && t&TypeFlagsEnumLiteral == 0 && source.AsLiteralType().value == target.AsLiteralType().value {
+	if s&TypeFlagsStringLiteral != 0 && s&TypeFlagsEnumLiteral != 0 && t&TypeFlagsStringLiteral != 0 && t&TypeFlagsEnumLiteral == 0 && source.AsLiteralType().equalValue(c, target.AsLiteralType()) {
 		return true
 	}
 	if s&TypeFlagsNumberLike != 0 && t&TypeFlagsNumber != 0 {
 		return true
 	}
-	if s&TypeFlagsNumberLiteral != 0 && s&TypeFlagsEnumLiteral != 0 && t&TypeFlagsNumberLiteral != 0 && t&TypeFlagsEnumLiteral == 0 && source.AsLiteralType().value == target.AsLiteralType().value {
+	if s&TypeFlagsNumberLiteral != 0 && s&TypeFlagsEnumLiteral != 0 && t&TypeFlagsNumberLiteral != 0 && t&TypeFlagsEnumLiteral == 0 && source.AsLiteralType().equalValue(c, target.AsLiteralType()) {
 		return true
 	}
 	if s&TypeFlagsBigIntLike != 0 && t&TypeFlagsBigInt != 0 {
@@ -353,14 +353,14 @@ func (c *Checker) isSimpleTypeRelatedToWorker(source *Type, target *Type, relati
 	if s&TypeFlagsESSymbolLike != 0 && t&TypeFlagsESSymbol != 0 {
 		return true
 	}
-	if s&TypeFlagsEnum != 0 && t&TypeFlagsEnum != 0 && source.symbol.Name() == target.symbol.Name() && c.isEnumTypeRelatedTo(source.symbol, target.symbol, errorReporter) {
+	if s&TypeFlagsEnum != 0 && t&TypeFlagsEnum != 0 && source.getSymbol(c).Name() == target.getSymbol(c).Name() && c.isEnumTypeRelatedTo(source.getSymbol(c), target.getSymbol(c), errorReporter) {
 		return true
 	}
 	if s&TypeFlagsEnumLiteral != 0 && t&TypeFlagsEnumLiteral != 0 {
-		if s&TypeFlagsUnion != 0 && t&TypeFlagsUnion != 0 && c.isEnumTypeRelatedTo(source.symbol, target.symbol, errorReporter) {
+		if s&TypeFlagsUnion != 0 && t&TypeFlagsUnion != 0 && c.isEnumTypeRelatedTo(source.getSymbol(c), target.getSymbol(c), errorReporter) {
 			return true
 		}
-		if s&TypeFlagsLiteral != 0 && t&TypeFlagsLiteral != 0 && source.AsLiteralType().value == target.AsLiteralType().value && c.isEnumTypeRelatedTo(source.symbol, target.symbol, errorReporter) {
+		if s&TypeFlagsLiteral != 0 && t&TypeFlagsLiteral != 0 && source.AsLiteralType().equalValue(c, target.AsLiteralType()) && c.isEnumTypeRelatedTo(source.getSymbol(c), target.getSymbol(c), errorReporter) {
 			return true
 		}
 	}
@@ -385,7 +385,7 @@ func (c *Checker) isSimpleTypeRelatedToWorker(source *Type, target *Type, relati
 		if s&TypeFlagsNumber != 0 && (t&TypeFlagsEnum != 0 || t&TypeFlagsNumberLiteral != 0 && t&TypeFlagsEnumLiteral != 0) {
 			return true
 		}
-		if s&TypeFlagsNumberLiteral != 0 && s&TypeFlagsEnumLiteral == 0 && (t&TypeFlagsEnum != 0 || t&TypeFlagsNumberLiteral != 0 && t&TypeFlagsEnumLiteral != 0 && source.AsLiteralType().value == target.AsLiteralType().value) {
+		if s&TypeFlagsNumberLiteral != 0 && s&TypeFlagsEnumLiteral == 0 && (t&TypeFlagsEnum != 0 || t&TypeFlagsNumberLiteral != 0 && t&TypeFlagsEnumLiteral != 0 && source.AsLiteralType().equalValue(c, target.AsLiteralType())) {
 			return true
 		}
 		// Anything is assignable to a union containing undefined, null, and {}
@@ -499,13 +499,16 @@ func (c *Checker) checkTypeRelatedToEx(
 		c.reportDiagnostic(NewDiagnosticForNode(errorNode, diagnostics.Excessive_complexity_comparing_types_0_and_1, c.TypeToString(source), c.TypeToString(target)), diagnosticOutput)
 	} else if r.errorChain != nil {
 		// Check if we should issue an extra diagnostic to produce a quickfix for a slightly incorrect import statement
-		if headMessage != nil && errorNode != nil && result == TernaryFalse && source.symbol != nil && c.exportTypeLinks.Has(source.symbol) {
-			links := c.exportTypeLinks.Get(source.symbol)
-			if links.originatingImport != nil && !ast.IsImportCall(links.originatingImport) {
-				helpfulRetry := c.checkTypeRelatedTo(c.getTypeOfSymbol(links.target), target, relation /*errorNode*/, nil)
-				if helpfulRetry {
-					// Likely an incorrect import. Issue a helpful diagnostic to produce a quickfix to change the import
-					r.relatedInfo = append(r.relatedInfo, createDiagnosticForNode(links.originatingImport, diagnostics.Type_originates_at_this_import_A_namespace_style_import_cannot_be_called_or_constructed_and_will_cause_a_failure_at_runtime_Consider_using_a_default_import_or_import_require_here_instead))
+		if headMessage != nil && errorNode != nil && result == TernaryFalse && source.symbol != NoSym {
+			sourceSym := source.getSymbol(c)
+			if c.exportTypeLinks.Has(sourceSym) {
+				links := c.exportTypeLinks.Get(sourceSym)
+				if links.originatingImport != nil && !ast.IsImportCall(links.originatingImport) {
+					helpfulRetry := c.checkTypeRelatedTo(c.getTypeOfSymbol(links.target), target, relation /*errorNode*/, nil)
+					if helpfulRetry {
+						// Likely an incorrect import. Issue a helpful diagnostic to produce a quickfix to change the import
+						r.relatedInfo = append(r.relatedInfo, createDiagnosticForNode(links.originatingImport, diagnostics.Type_originates_at_this_import_A_namespace_style_import_cannot_be_called_or_constructed_and_will_cause_a_failure_at_runtime_Consider_using_a_default_import_or_import_require_here_instead))
+					}
 				}
 			}
 		}
@@ -710,17 +713,21 @@ func (c *Checker) elaborateElement(source *Type, target *Type, relation *Relatio
 	issuedElaboration := false
 	if targetProp == nil {
 		indexInfo := c.getApplicableIndexInfo(target, nameType)
-		if indexInfo != nil && indexInfo.declaration != nil && !c.program.IsSourceFileDefaultLibrary(ast.GetSourceFileOfNode(indexInfo.declaration).PathKey()) {
-			issuedElaboration = true
-			diagnostic.AddRelatedInfo(createDiagnosticForNode(indexInfo.declaration, diagnostics.The_expected_type_comes_from_this_index_signature))
+		if indexInfo != nil && indexInfo.declaration != 0 {
+			decl := indexInfo.getDeclaration(c)
+			if !c.program.IsSourceFileDefaultLibrary(ast.GetSourceFileOfNode(decl).PathKey()) {
+				issuedElaboration = true
+				diagnostic.AddRelatedInfo(createDiagnosticForNode(decl, diagnostics.The_expected_type_comes_from_this_index_signature))
+			}
 		}
 	}
-	if !issuedElaboration && (targetProp != nil && len(targetProp.Declarations()) != 0 || target.symbol != nil && len(target.symbol.Declarations()) != 0) {
+	targetSym := target.getSymbol(c)
+	if !issuedElaboration && (targetProp != nil && len(targetProp.Declarations()) != 0 || targetSym != nil && len(targetSym.Declarations()) != 0) {
 		var targetNode *ast.Node
 		if targetProp != nil && len(targetProp.Declarations()) != 0 {
 			targetNode = targetProp.Declarations()[0]
 		} else {
-			targetNode = target.symbol.Declarations()[0]
+			targetNode = targetSym.Declarations()[0]
 		}
 		if propertyName == "" || nameType.flags&TypeFlagsUniqueESSymbol != 0 {
 			propertyName = c.TypeToString(nameType)
@@ -780,8 +787,8 @@ func (c *Checker) elaborateArrowFunction(node *ast.Node, source *Type, target *T
 	c.checkTypeRelatedToEx(sourceReturn, targetReturn, relation, returnExpression, nil /*headMessage*/, &diags)
 	if len(diags) != 0 {
 		diagnostic := diags[0]
-		if target.symbol != nil && len(target.symbol.Declarations()) != 0 {
-			diagnostic.AddRelatedInfo(createDiagnosticForNode(target.symbol.Declarations()[0], diagnostics.The_expected_type_comes_from_the_return_type_of_this_signature))
+		if targetSym := target.getSymbol(c); targetSym != nil && len(targetSym.Declarations()) != 0 {
+			diagnostic.AddRelatedInfo(createDiagnosticForNode(targetSym.Declarations()[0], diagnostics.The_expected_type_comes_from_the_return_type_of_this_signature))
 		}
 		if ast.GetFunctionFlags(node)&ast.FunctionFlagsAsync == 0 && c.getTypeOfPropertyOfType(sourceReturn, "then") == nil && c.checkTypeRelatedTo(c.createPromiseType(sourceReturn), targetReturn, relation, nil /*errorNode*/) {
 			diagnostic.AddRelatedInfo(createDiagnosticForNode(node, diagnostics.Did_you_mean_to_mark_this_function_as_async))
@@ -797,22 +804,28 @@ func (c *Checker) elaborateArrowFunction(node *ast.Node, source *Type, target *T
 func (c *Checker) isWeakType(t *Type) bool {
 	if t.flags&TypeFlagsObject != 0 {
 		resolved := c.resolveStructuredTypeMembers(t)
-		return len(resolved.getSignatures()) == 0 && len(resolved.getIndexInfos()) == 0 && c.getPropertyCountOfType(t) != 0 && core.Every(c.getLayoutPropertiesOfType(t), func(p *ast.Symbol) bool {
-			return p.Flags()&ast.SymbolFlagsOptional != 0
-		})
+		if len(resolved.AllSigIds(c)) != 0 || len(resolved.IndexInfoIds(c)) != 0 || c.getPropertyCountOfType(t) == 0 {
+			return false
+		}
+		for _, pid := range c.getLayoutPropertyIdsOfType(t) {
+			if c.symOf(pid).Flags()&ast.SymbolFlagsOptional == 0 {
+				return false
+			}
+		}
+		return true
 	}
 	if t.flags&TypeFlagsSubstitution != 0 {
-		return c.isWeakType(t.AsSubstitutionType().baseType)
+		return c.isWeakType(c.typeOf(t.AsSubstitutionType().baseType))
 	}
 	if t.flags&TypeFlagsIntersection != 0 {
-		return core.Every(t.Types(), c.isWeakType)
+		return c.everyTypeId(t.TypeIds(c), c.isWeakType)
 	}
 	return false
 }
 
 func (c *Checker) hasCommonProperties(source *Type, target *Type, isComparingJsxAttributes bool) bool {
-	for _, prop := range c.getPropertiesOfType(source) {
-		if c.isKnownProperty(target, prop.Name(), isComparingJsxAttributes) {
+	for _, pid := range c.getPropertyIdsOfType(source) {
+		if c.isKnownProperty(target, c.symOf(pid).Name(), isComparingJsxAttributes) {
 			return true
 		}
 	}
@@ -846,11 +859,11 @@ func (c *Checker) isKnownProperty(targetType *Type, name string, isComparingJsxA
 		}
 	}
 	if targetType.flags&TypeFlagsSubstitution != 0 {
-		return c.isKnownProperty(targetType.AsSubstitutionType().baseType, name, isComparingJsxAttributes)
+		return c.isKnownProperty(c.typeOf(targetType.AsSubstitutionType().baseType), name, isComparingJsxAttributes)
 	}
-	if targetType.flags&TypeFlagsUnionOrIntersection != 0 && isExcessPropertyCheckTarget(targetType) {
-		for _, t := range targetType.Types() {
-			if c.isKnownProperty(t, name, isComparingJsxAttributes) {
+	if targetType.flags&TypeFlagsUnionOrIntersection != 0 && c.isExcessPropertyCheckTarget(targetType) {
+		for _, id := range targetType.TypeIds(c) {
+			if c.isKnownProperty(c.typeOf(id), name, isComparingJsxAttributes) {
 				return true
 			}
 		}
@@ -862,12 +875,16 @@ func isHyphenatedJsxName(name string) bool {
 	return strings.Contains(name, "-")
 }
 
-func isExcessPropertyCheckTarget(t *Type) bool {
+func (c *Checker) isExcessPropertyCheckTarget(t *Type) bool {
 	return t.flags&TypeFlagsObject != 0 && t.objectFlags&ObjectFlagsObjectLiteralPatternWithComputedProperties == 0 ||
 		t.flags&TypeFlagsNonPrimitive != 0 ||
-		t.flags&TypeFlagsSubstitution != 0 && isExcessPropertyCheckTarget(t.AsSubstitutionType().baseType) ||
-		t.flags&TypeFlagsUnion != 0 && core.Some(t.Types(), isExcessPropertyCheckTarget) ||
-		t.flags&TypeFlagsIntersection != 0 && core.Every(t.Types(), isExcessPropertyCheckTarget)
+		t.flags&TypeFlagsSubstitution != 0 && c.isExcessPropertyCheckTarget(c.typeOf(t.AsSubstitutionType().baseType)) ||
+		t.flags&TypeFlagsUnion != 0 && c.someTypeId(t.TypeIds(c), c.isExcessPropertyCheckTarget) ||
+		t.flags&TypeFlagsIntersection != 0 && c.everyTypeId(t.TypeIds(c), c.isExcessPropertyCheckTarget)
+}
+
+func isExcessPropertyCheckTarget(t *Type) bool {
+	return lookupCheckerSlot(t.checkerSlot).isExcessPropertyCheckTarget(t)
 }
 
 // Return true if the given type is deeply nested. We consider this to be the case when the given stack contains
@@ -883,19 +900,19 @@ func isExcessPropertyCheckTarget(t *Type) bool {
 // structurally equal to at least maxDepth levels, but unequal at some level beyond that.
 func (c *Checker) isDeeplyNestedType(t *Type, stack []*Type, maxDepth int) bool {
 	if len(stack) >= maxDepth {
-		target := getRecursionIdentityTarget(t)
+		target := c.getRecursionIdentityTarget(t)
 		if target.flags&TypeFlagsIntersection != 0 {
-			for _, t := range target.Types() {
-				if c.isDeeplyNestedType(t, stack, maxDepth) {
+			for _, id := range target.TypeIds(c) {
+				if c.isDeeplyNestedType(c.typeOf(id), stack, maxDepth) {
 					return true
 				}
 			}
 		} else {
-			identity := getRecursionIdentityFromTarget(target)
+			identity := c.getRecursionIdentityFromTarget(target)
 			count := 0
 			lastTypeId := TypeId(0)
 			for _, t := range stack {
-				if hasMatchingRecursionIdentity(t, identity) {
+				if c.hasMatchingRecursionIdentity(t, identity) {
 					// We only count occurrences with a higher type id than the previous occurrence, since higher
 					// type ids are an indicator of newer instantiations caused by recursion.
 					if t.id >= lastTypeId {
@@ -912,77 +929,65 @@ func (c *Checker) isDeeplyNestedType(t *Type, stack []*Type, maxDepth int) bool 
 	return false
 }
 
-func hasMatchingRecursionIdentity(t *Type, identity RecursionId) bool {
-	target := getRecursionIdentityTarget(t)
+func (c *Checker) hasMatchingRecursionIdentity(t *Type, identity RecursionId) bool {
+	target := c.getRecursionIdentityTarget(t)
 	if target.flags&TypeFlagsIntersection != 0 {
-		for _, t := range target.Types() {
-			if hasMatchingRecursionIdentity(t, identity) {
+		for _, id := range target.TypeIds(c) {
+			if c.hasMatchingRecursionIdentity(c.typeOf(id), identity) {
 				return true
 			}
 		}
 		return false
 	}
-	return getRecursionIdentityFromTarget(target) == identity
+	return c.getRecursionIdentityFromTarget(target) == identity
 }
 
 func getRecursionIdentity(t *Type) RecursionId {
-	return getRecursionIdentityFromTarget(getRecursionIdentityTarget(t))
+	c := lookupCheckerSlot(t.checkerSlot)
+	return c.getRecursionIdentityFromTarget(c.getRecursionIdentityTarget(t))
 }
 
-// Get the recursion identity target type from a type. Recursively (a) obtain the target object type of an
-// indexed access (i.e. the T in T[K]), and (b) unwrap nested homomorphic mapped types and return the deepest
-// target type that has a symbol. The unwrapping better preserves unique type identities for mapped types applied
-// to explicitly written object literals. For example in `Mapped<{ x: Mapped<{ x: Mapped<{ x: string }>}>}>`,
-// each of the mapped type applications will have a unique recursion identity (that of their target object type
-// literal) and thus avoid appearing deeply nested.
-func getRecursionIdentityTarget(t *Type) *Type {
+func (c *Checker) getRecursionIdentityTarget(t *Type) *Type {
 	if t.flags&TypeFlagsIndexedAccess != 0 {
-		return getRecursionIdentityTarget(t.AsIndexedAccessType().objectType)
+		return c.getRecursionIdentityTarget(c.typeOf(t.AsIndexedAccessType().objectType))
 	}
 	if t.objectFlags&ObjectFlagsInstantiatedMapped == ObjectFlagsInstantiatedMapped {
-		target := t.checker.getModifiersTypeFromMappedType(t)
-		if target != nil && (target.symbol != nil || target.flags&TypeFlagsIntersection != 0 &&
-			core.Some(target.Types(), func(t *Type) bool { return t.symbol != nil })) {
-			return getRecursionIdentityTarget(target)
+		target := c.getModifiersTypeFromMappedType(t)
+		if target != nil && (target.symbol != NoSym || target.flags&TypeFlagsIntersection != 0 &&
+			c.someTypeId(target.TypeIds(c), func(t *Type) bool { return t.symbol != NoSym })) {
+			return c.getRecursionIdentityTarget(target)
 		}
 	}
 	return t
 }
 
-// The recursion identity of a type is an object identity that is shared among multiple instantiations of the type.
-// We track recursion identities in order to identify deeply nested and possibly infinite type instantiations with
-// the same origin. For example, when type parameters are in scope in an object type such as { x: T }, all
-// instantiations of that type have the same recursion identity. The default recursion identity is the object
-// identity of the type, meaning that every type is unique. Generally, types with constituents that could circularly
-// reference the type have a recursion identity that differs from the object identity.
-func getRecursionIdentityFromTarget(t *Type) RecursionId {
+func (c *Checker) getRecursionIdentityFromTarget(t *Type) RecursionId {
 	// Object and array literals are known not to contain recursive references and don't need a recursion identity.
 	if t.flags&TypeFlagsObject != 0 && !isObjectOrArrayLiteralType(t) {
-		if t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().node != nil {
+		if t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().node != 0 {
 			// Deferred type references are tracked through their associated AST node. This gives us finer
 			// granularity than using their associated target because each manifest type reference has a
 			// unique AST node.
-			return asRecursionId(t.AsTypeReference().node)
+			return asRecursionId(c.nodeOf(t.AsTypeReference().node))
 		}
-		if t.symbol != nil && !(t.objectFlags&ObjectFlagsAnonymous != 0 && t.symbol.Flags()&ast.SymbolFlagsClass != 0) && t.objectFlags&ObjectFlagsFromTypeNode == 0 {
-			// We track object types that have a symbol by that symbol (representing the origin of the type), but
-			// exclude the static sides of classes (since they share their symbols with the instance sides) and type
-			// references that originate in resolution of AST type nodes (since such type nodes cannot be the source
-			// of generative recursion without first being instantiated).
-			return asRecursionId(t.symbol)
+		if t.symbol != NoSym {
+			sym := t.getSymbol(c)
+			if !(t.objectFlags&ObjectFlagsAnonymous != 0 && sym.Flags()&ast.SymbolFlagsClass != 0) && t.objectFlags&ObjectFlagsFromTypeNode == 0 {
+				return asRecursionId(sym)
+			}
 		}
 		if isTupleType(t) && t.objectFlags&ObjectFlagsFromTypeNode == 0 {
-			return asRecursionId(t.Target())
+			return asRecursionId(t.targetType(c))
 		}
 	}
-	if t.flags&TypeFlagsTypeParameter != 0 && t.symbol != nil {
+	if t.flags&TypeFlagsTypeParameter != 0 && t.symbol != NoSym {
 		// We use the symbol of the type parameter such that all "fresh" instantiations of that type parameter
 		// have the same recursion identity.
-		return asRecursionId(t.symbol)
+		return asRecursionId(t.getSymbol(c))
 	}
 	if t.flags&TypeFlagsConditional != 0 {
 		// The root object represents the origin of the conditional type
-		return asRecursionId(t.AsConditionalType().root.node.AsNode())
+		return asRecursionId(t.AsConditionalType().getRoot(c).getNode(c))
 	}
 	return asRecursionId(t)
 }
@@ -1009,13 +1014,14 @@ func (c *Checker) getBestMatchingType(source *Type, target *Type, isRelatedTo fu
 func (c *Checker) findMatchingTypeReferenceOrTypeAliasReference(source *Type, unionTarget *Type) *Type {
 	sourceObjectFlags := source.objectFlags
 	if sourceObjectFlags&(ObjectFlagsReference|ObjectFlagsAnonymous) != 0 && unionTarget.flags&TypeFlagsUnion != 0 {
-		for _, target := range unionTarget.Types() {
+		for _, id := range unionTarget.TypeIds(c) {
+			target := c.typeOf(id)
 			if target.flags&TypeFlagsObject != 0 {
 				overlapObjFlags := sourceObjectFlags & target.objectFlags
-				if overlapObjFlags&ObjectFlagsReference != 0 && source.Target() == target.Target() {
+				if overlapObjFlags&ObjectFlagsReference != 0 && source.targetId() == target.targetId() {
 					return target
 				}
-				if overlapObjFlags&ObjectFlagsAnonymous != 0 && source.alias != nil && target.alias != nil && source.alias.symbol == target.alias.symbol {
+				if overlapObjFlags&ObjectFlagsAnonymous != 0 && source.alias != 0 && target.alias != 0 && source.getAlias(c).symbol == target.getAlias(c).symbol {
 					return target
 				}
 			}
@@ -1026,7 +1032,12 @@ func (c *Checker) findMatchingTypeReferenceOrTypeAliasReference(source *Type, un
 
 func (c *Checker) findBestTypeForInvokable(source *Type, unionTarget *Type, kind SignatureKind) *Type {
 	if len(c.getSignaturesOfType(source, kind)) != 0 {
-		return core.Find(unionTarget.Types(), func(t *Type) bool { return len(c.getSignaturesOfType(t, kind)) != 0 })
+		for _, id := range unionTarget.TypeIds(c) {
+			t := c.typeOf(id)
+			if len(c.getSignaturesOfType(t, kind)) != 0 {
+				return t
+			}
+		}
 	}
 	return nil
 }
@@ -1093,7 +1104,8 @@ func (c *Checker) getUnmatchedProperties(source *Type, target *Type, requireOpti
 }
 
 func (c *Checker) getUnmatchedPropertiesWorker(source *Type, target *Type, requireOptionalProperties bool, matchDiscriminantProperties bool, propsOut *[]*ast.Symbol) *ast.Symbol {
-	for _, targetProp := range c.getLayoutPropertiesOfType(target) {
+	for _, pid := range c.getLayoutPropertyIdsOfType(target) {
+		targetProp := c.symOf(pid)
 		// TODO: remove this when we support static private identifier fields and find other solutions to get privateNamesAndStaticFields test to pass
 		if isStaticPrivateIdentifierProperty(targetProp) {
 			continue
@@ -1226,40 +1238,56 @@ func (c *Checker) getMatchingUnionConstituentForType(unionType *Type, t *Type) *
 	return c.getConstituentTypeForKeyType(unionType, propType)
 }
 
+var missingKeyPropertyAtom = core.InternAtom(ast.InternalSymbolNameMissing)
+
 // Return the name of a discriminant property for which it was possible and feasible to construct a map of
 // constituent types keyed by the literal types of the property by that name in each constituent type. Return
 // an empty string if no such discriminant property exists.
 func (c *Checker) getKeyPropertyName(t *Type) string {
 	u := t.AsUnionType()
-	if u.keyPropertyName == "" {
-		u.keyPropertyName, u.constituentMap = c.computeKeyPropertyNameAndMap(t)
+	keyName := u.getKeyPropertyName(c)
+	if keyName == 0 {
+		name, m := c.computeKeyPropertyNameAndMap(t)
+		extra := u.ensureUnionExtra(c)
+		extra.keyPropertyName = core.InternAtom(name)
+		extra.constituentMap = c.newConstituentMap(m)
+		keyName = extra.keyPropertyName
 	}
-	if u.keyPropertyName == ast.InternalSymbolNameMissing {
+	if keyName == missingKeyPropertyAtom {
 		return ""
 	}
-	return u.keyPropertyName
+	return keyName.String()
 }
 
 // Given a union type for which getKeyPropertyName returned a non-empty string, return the constituent
 // that corresponds to the given key type for that property name.
 func (c *Checker) getConstituentTypeForKeyType(t *Type, keyType *Type) *Type {
-	result := t.AsUnionType().constituentMap[c.getRegularTypeOfLiteralType(keyType)]
-	if result != c.unknownType {
-		return result
+	resId := c.constituentMapGet(t.AsUnionType().getConstituentMapId(c), c.getRegularTypeOfLiteralType(keyType).id)
+	if resId != 0 && resId != c.unknownType.id {
+		return c.typeOf(resId)
 	}
 	return nil
 }
 
-func (c *Checker) computeKeyPropertyNameAndMap(t *Type) (string, map[*Type]*Type) {
-	types := t.Types()
-	if len(types) < 10 || t.objectFlags&ObjectFlagsPrimitiveUnion != 0 || core.CountWhere(types, isObjectOrInstantiableNonPrimitive) < 10 {
+func (c *Checker) computeKeyPropertyNameAndMap(t *Type) (string, map[TypeId]TypeId) {
+	typeIds := t.AsUnionType().TypeIds(c)
+	if len(typeIds) < 10 || t.objectFlags&ObjectFlagsPrimitiveUnion != 0 {
 		return ast.InternalSymbolNameMissing, nil
 	}
-	keyPropertyName := c.getKeyPropertyCandidateName(types)
+	objCount := 0
+	for _, id := range typeIds {
+		if isObjectOrInstantiableNonPrimitive(c.typeOf(id)) {
+			objCount++
+		}
+	}
+	if objCount < 10 {
+		return ast.InternalSymbolNameMissing, nil
+	}
+	keyPropertyName := c.getKeyPropertyCandidateName(typeIds)
 	if keyPropertyName == "" {
 		return ast.InternalSymbolNameMissing, nil
 	}
-	mapByKeyProperty := c.mapTypesByKeyProperty(types, keyPropertyName)
+	mapByKeyProperty := c.mapTypesByKeyProperty(typeIds, keyPropertyName)
 	if mapByKeyProperty == nil {
 		return ast.InternalSymbolNameMissing, nil
 	}
@@ -1270,8 +1298,9 @@ func isObjectOrInstantiableNonPrimitive(t *Type) bool {
 	return t.flags&(TypeFlagsObject|TypeFlagsInstantiableNonPrimitive) != 0
 }
 
-func (c *Checker) getKeyPropertyCandidateName(types []*Type) string {
-	for _, t := range types {
+func (c *Checker) getKeyPropertyCandidateName(typeIds []TypeId) string {
+	for _, id := range typeIds {
+		t := c.typeOf(id)
 		if t.flags&(TypeFlagsObject|TypeFlagsInstantiableNonPrimitive) != 0 {
 			for _, p := range c.getPropertiesOfType(t) {
 				if isUnitType(c.getTypeOfSymbol(p)) {
@@ -1287,22 +1316,33 @@ func (c *Checker) getKeyPropertyCandidateName(types []*Type) string {
 // types of the property by that name in each constituent type. No map is returned if some key property
 // has a non-literal type or if less than 10 or less than 50% of the constituents have a unique key.
 // Entries with duplicate keys have unknownType as the value.
-func (c *Checker) mapTypesByKeyProperty(types []*Type, keyPropertyName string) map[*Type]*Type {
-	typesByKey := make(map[*Type]*Type)
+func (c *Checker) mapTypesByKeyProperty(typeIds []TypeId, keyPropertyName string) map[TypeId]TypeId {
+	typesByKey := make(map[TypeId]TypeId)
 	count := 0
-	for _, t := range types {
+	for _, id := range typeIds {
+		t := c.typeOf(id)
 		if t.flags&(TypeFlagsObject|TypeFlagsIntersection|TypeFlagsInstantiableNonPrimitive) != 0 {
 			discriminant := c.getTypeOfPropertyOfType(t, keyPropertyName)
 			if discriminant == nil || !isLiteralType(discriminant) {
 				return nil
 			}
 			duplicate := false
-			for _, d := range discriminant.Distributed() {
-				key := c.getRegularTypeOfLiteralType(d)
-				if existing := typesByKey[key]; existing == nil {
-					typesByKey[key] = t
-				} else if existing != c.unknownType {
-					typesByKey[key] = c.unknownType
+			if discriminant.flags&TypeFlagsUnion != 0 {
+				for _, did := range discriminant.AsUnionType().TypeIds(c) {
+					key := c.getRegularTypeOfLiteralType(c.typeOf(did)).id
+					if existing := typesByKey[key]; existing == 0 {
+						typesByKey[key] = id
+					} else if existing != c.unknownType.id {
+						typesByKey[key] = c.unknownType.id
+						duplicate = true
+					}
+				}
+			} else if discriminant.flags&TypeFlagsNever == 0 {
+				key := c.getRegularTypeOfLiteralType(discriminant).id
+				if existing := typesByKey[key]; existing == 0 {
+					typesByKey[key] = id
+				} else if existing != c.unknownType.id {
+					typesByKey[key] = c.unknownType.id
 					duplicate = true
 				}
 			}
@@ -1311,7 +1351,7 @@ func (c *Checker) mapTypesByKeyProperty(types []*Type, keyPropertyName string) m
 			}
 		}
 	}
-	if count >= 10 && count*2 >= len(types) {
+	if count >= 10 && count*2 >= len(typeIds) {
 		return typesByKey
 	}
 	return nil
@@ -1390,14 +1430,16 @@ func isNonPrimitiveType(t *Type) bool {
 
 func (c *Checker) getTypeNamesForErrorDisplay(left *Type, right *Type) (string, string) {
 	var leftStr string
-	if c.symbolValueDeclarationIsContextSensitive(left.symbol) {
-		leftStr = c.typeToString(left, left.symbol.ValueDeclaration())
+	leftSym := left.getSymbol(c)
+	if c.symbolValueDeclarationIsContextSensitive(leftSym) {
+		leftStr = c.typeToString(left, leftSym.ValueDeclaration())
 	} else {
 		leftStr = c.TypeToString(left)
 	}
 	var rightStr string
-	if c.symbolValueDeclarationIsContextSensitive(right.symbol) {
-		rightStr = c.typeToString(right, right.symbol.ValueDeclaration())
+	rightSym := right.getSymbol(c)
+	if c.symbolValueDeclarationIsContextSensitive(rightSym) {
+		rightStr = c.typeToString(right, rightSym.ValueDeclaration())
 	} else {
 		rightStr = c.TypeToString(right)
 	}
@@ -1424,7 +1466,7 @@ func (c *Checker) typeCouldHaveTopLevelSingletonTypes(t *Type) bool {
 		return false
 	}
 	if t.flags&TypeFlagsUnionOrIntersection != 0 {
-		return core.Some(t.Types(), c.typeCouldHaveTopLevelSingletonTypes)
+		return c.someTypeId(t.TypeIds(c), c.typeCouldHaveTopLevelSingletonTypes)
 	}
 	if t.flags&TypeFlagsInstantiable != 0 {
 		constraint := c.getConstraintOfType(t)
@@ -1440,7 +1482,11 @@ func (c *Checker) getVariances(t *Type) []VarianceFlags {
 	if t == c.globalArrayType || t == c.globalReadonlyArrayType || t.objectFlags&ObjectFlagsTuple != 0 {
 		return c.arrayVariances
 	}
-	return c.getVariancesWorker(t.symbol, t.AsInterfaceType().TypeParameters())
+	sym := t.getSymbol(c)
+	if links := c.varianceLinks.Get(sym); links.variances != nil {
+		return links.variances
+	}
+	return c.getVariancesWorker(sym, t.AsInterfaceType().typeParameters(c))
 }
 
 func (c *Checker) getAliasVariances(symbol *ast.Symbol) []VarianceFlags {
@@ -1586,8 +1632,8 @@ func (c *Checker) isMarkerType(t *Type) bool {
 
 func (c *Checker) getTypeParameterModifiers(tp *Type) ast.ModifierFlags {
 	var flags ast.ModifierFlags
-	if tp.symbol != nil {
-		for _, d := range tp.symbol.Declarations() {
+	if sym := tp.getSymbol(c); sym != nil {
+		for _, d := range sym.Declarations() {
 			flags |= d.ModifierFlags()
 		}
 	}
@@ -1636,7 +1682,7 @@ func (c *Checker) compareSignaturesRelated(source *Signature, target *Signature,
 		}
 		return TernaryFalse
 	}
-	if len(source.TypeParameters()) != 0 && !core.Same(source.TypeParameters(), target.TypeParameters()) {
+	if source.hasTypeParameters(c) && !slices.Equal(source.TypeParamIds(c), target.TypeParamIds(c)) {
 		target = c.getCanonicalSignature(target)
 		source = c.instantiateSignatureInContextOf(source, target /*inferenceContext*/, nil, compareTypes)
 	}
@@ -1647,8 +1693,8 @@ func (c *Checker) compareSignaturesRelated(source *Signature, target *Signature,
 		c.instantiateType(core.IfElse(sourceRestType != nil, sourceRestType, targetRestType), reportUnreliableMarkers)
 	}
 	kind := ast.KindUnknown
-	if target.declaration != nil {
-		kind = target.declaration.Kind
+	if decl := target.getDeclaration(c); decl != nil {
+		kind = decl.Kind
 	}
 	strictVariance := checkMode&SignatureCheckModeCallback == 0 && c.strictFunctionTypes && kind != ast.KindMethodDeclaration && kind != ast.KindMethodSignature && kind != ast.KindConstructor
 	result := TernaryTrue
@@ -1777,7 +1823,7 @@ func (c *Checker) compareSignaturesRelated(source *Signature, target *Signature,
 				// The errors reported here serve as markers that trigger error chain reduction in the (*Relater).reportError
 				// method. The markers are elided in the final diagnostic chain and never actually reported.
 				var message *diagnostics.Message
-				if len(source.parameters) == 0 && len(target.parameters) == 0 {
+				if source.paramCount() == 0 && target.paramCount() == 0 {
 					message = core.IfElse(source.flags&SignatureFlagsConstruct != 0,
 						diagnostics.Construct_signatures_with_no_arguments_have_incompatible_return_types_0_and_1,
 						diagnostics.Call_signatures_with_no_arguments_have_incompatible_return_types_0_and_1)
@@ -1804,7 +1850,7 @@ func (c *Checker) compareTypePredicateRelatedTo(source *TypePredicate, target *T
 	if source.kind == TypePredicateKindIdentifier || source.kind == TypePredicateKindAssertsIdentifier {
 		if source.parameterIndex != target.parameterIndex {
 			if reportErrors {
-				errorReporter(diagnostics.Parameter_0_is_not_in_the_same_position_as_parameter_1, source.parameterName, target.parameterName)
+				errorReporter(diagnostics.Parameter_0_is_not_in_the_same_position_as_parameter_1, source.parameterName.String(), target.parameterName.String())
 				errorReporter(diagnostics.Type_predicate_0_is_not_assignable_to_1, c.typePredicateToString(source), c.typePredicateToString(target))
 			}
 			return TernaryFalse
@@ -1814,8 +1860,8 @@ func (c *Checker) compareTypePredicateRelatedTo(source *TypePredicate, target *T
 	switch {
 	case source.t == target.t:
 		related = TernaryTrue
-	case source.t != nil && target.t != nil:
-		related = compareTypes(source.t, target.t, reportErrors)
+	case source.t != 0 && target.t != 0:
+		related = compareTypes(c.typeOf(source.t), c.typeOf(target.t), reportErrors)
 	default:
 		related = TernaryFalse
 	}
@@ -1827,8 +1873,8 @@ func (c *Checker) compareTypePredicateRelatedTo(source *TypePredicate, target *T
 
 // Returns true if `s` is `(...args: A) => R` where `A` is `any`, `any[]`, `never`, or `never[]`, and `R` is `any` or `unknown`.
 func (c *Checker) isTopSignature(s *Signature) bool {
-	if len(s.TypeParameters()) == 0 && (s.ThisParameter() == nil || IsTypeAny(c.getTypeOfParameter(s.ThisParameter()))) && len(s.parameters) == 1 && signatureHasRestParameter(s) {
-		paramType := c.getTypeOfParameter(s.parameters[0])
+	if !s.hasTypeParameters(c) && (s.getThisParameter(c) == nil || IsTypeAny(c.getTypeOfParameter(s.getThisParameter(c)))) && s.paramCount() == 1 && signatureHasRestParameter(s) {
+		paramType := c.getTypeOfParameter(s.paramAt(c, 0))
 		var restType *Type
 		if c.isArrayType(paramType) {
 			restType = c.getTypeArguments(paramType)[0]
@@ -1845,11 +1891,12 @@ func (c *Checker) isTopSignature(s *Signature) bool {
 // the parameter count of (x: number, ...args: [number, ...string[], boolean])) is also 3. In the
 // latter example, the effective rest type is [...string[], boolean].
 func (c *Checker) getParameterCount(signature *Signature) int {
-	length := len(signature.parameters)
+	length := signature.paramCount()
 	if signatureHasRestParameter(signature) {
-		restType := c.getTypeOfSymbol(signature.parameters[length-1])
+		restType := c.getTypeOfSymbol(signature.paramAt(c, length-1))
 		if isTupleType(restType) {
-			return length + restType.TargetTupleType().fixedLength - core.IfElse(restType.TargetTupleType().combinedFlags&ElementFlagsVariable != 0, 0, 1)
+			td := restType.targetTupleType(c).tdata(c)
+			return length + int(td.fixedLength) - core.IfElse(td.combinedFlags&ElementFlagsVariable != 0, 0, 1)
 		}
 	}
 	return length
@@ -1865,17 +1912,18 @@ func (c *Checker) getMinArgumentCountEx(signature *Signature, flags MinArgumentC
 	if voidIsNonOptional != 0 || signature.resolvedMinArgumentCount == -1 {
 		minArgumentCount := -1
 		if signatureHasRestParameter(signature) {
-			restType := c.getTypeOfSymbol(signature.parameters[len(signature.parameters)-1])
+			restType := c.getTypeOfSymbol(signature.paramAt(c, signature.paramCount()-1))
 			if isTupleType(restType) {
-				firstOptionalIndex := core.FindIndex(restType.TargetTupleType().elementInfos, func(info TupleElementInfo) bool {
+				tt := restType.targetTupleType(c)
+				firstOptionalIndex := core.FindIndex(tt.elementInfos(c), func(info TupleElementInfo) bool {
 					return info.flags&ElementFlagsRequired == 0
 				})
 				requiredCount := firstOptionalIndex
 				if firstOptionalIndex < 0 {
-					requiredCount = restType.TargetTupleType().fixedLength
+					requiredCount = int(tt.tdata(c).fixedLength)
 				}
 				if requiredCount > 0 {
-					minArgumentCount = len(signature.parameters) - 1 + requiredCount
+					minArgumentCount = signature.paramCount() - 1 + requiredCount
 				}
 			}
 		}
@@ -1902,8 +1950,8 @@ func (c *Checker) getMinArgumentCountEx(signature *Signature, flags MinArgumentC
 
 func (c *Checker) hasEffectiveRestParameter(signature *Signature) bool {
 	if signatureHasRestParameter(signature) {
-		restType := c.getTypeOfSymbol(signature.parameters[len(signature.parameters)-1])
-		return !isTupleType(restType) || restType.TargetTupleType().combinedFlags&ElementFlagsVariable != 0
+		restType := c.getTypeOfSymbol(signature.paramAt(c, signature.paramCount()-1))
+		return !isTupleType(restType) || restType.targetTupleType(c).tdata(c).combinedFlags&ElementFlagsVariable != 0
 	}
 	return false
 }
@@ -1917,17 +1965,21 @@ func (c *Checker) getTypeAtPosition(signature *Signature, pos int) *Type {
 }
 
 func (c *Checker) tryGetTypeAtPosition(signature *Signature, pos int) *Type {
-	paramCount := len(signature.parameters) - core.IfElse(signatureHasRestParameter(signature), 1, 0)
+	paramCount := signature.paramCount() - core.IfElse(signatureHasRestParameter(signature), 1, 0)
 	if pos < paramCount {
-		return c.getTypeOfParameter(signature.parameters[pos])
+		return c.getTypeOfParameter(signature.paramAt(c, pos))
 	}
 	if signatureHasRestParameter(signature) {
 		// We want to return the value undefined for an out of bounds parameter position,
 		// so we need to check bounds here before calling getIndexedAccessType (which
 		// otherwise would return the type 'undefined').
-		restType := c.getTypeOfSymbol(signature.parameters[paramCount])
+		restType := c.getTypeOfSymbol(signature.paramAt(c, paramCount))
 		index := pos - paramCount
-		if !isTupleType(restType) || restType.TargetTupleType().combinedFlags&ElementFlagsVariable != 0 || index < restType.TargetTupleType().fixedLength {
+		if !isTupleType(restType) {
+			return c.getIndexedAccessType(restType, c.getNumberLiteralType(jsnum.Number(index)))
+		}
+		td := restType.targetTupleType(c).tdata(c)
+		if td.combinedFlags&ElementFlagsVariable != 0 || index < int(td.fixedLength) {
 			return c.getIndexedAccessType(restType, c.getNumberLiteralType(jsnum.Number(index)))
 		}
 	}
@@ -1973,28 +2025,28 @@ func (c *Checker) getRestTypeAtPosition(source *Signature, pos int, readonly boo
 			types[i] = restType
 			flags = ElementFlagsVariadic
 		}
-		infos[i] = TupleElementInfo{flags: flags, labeledDeclaration: c.getNameableDeclarationAtPosition(source, i+pos)}
+		infos[i] = c.makeTupleElementInfo(flags, c.getNameableDeclarationAtPosition(source, i+pos))
 	}
 	return c.createTupleTypeEx(types, infos, readonly)
 }
 
 func (c *Checker) getNameableDeclarationAtPosition(signature *Signature, pos int) *ast.Node {
-	paramCount := len(signature.parameters) - core.IfElse(signatureHasRestParameter(signature), 1, 0)
+	paramCount := signature.paramCount() - core.IfElse(signatureHasRestParameter(signature), 1, 0)
 	if pos < paramCount {
-		decl := signature.parameters[pos].ValueDeclaration()
+		decl := signature.paramAt(c, pos).ValueDeclaration()
 		if decl != nil && c.isValidDeclarationForTupleLabel(decl) {
 			return decl
 		}
 		return nil
 	}
 	if signatureHasRestParameter(signature) {
-		restParameter := signature.parameters[paramCount]
+		restParameter := signature.paramAt(c, paramCount)
 		restType := c.getTypeOfSymbol(restParameter)
 		if isTupleType(restType) {
-			elementInfos := restType.TargetTupleType().elementInfos
+			elementInfos := restType.targetTupleType(c).elementInfos(c)
 			index := pos - paramCount
 			if index < len(elementInfos) {
-				return elementInfos[index].labeledDeclaration
+				return elementInfos[index].labeledDeclarationNode(c)
 			}
 			return nil
 		}
@@ -2019,24 +2071,25 @@ func (c *Checker) getNonArrayRestType(signature *Signature) *Type {
 
 func (c *Checker) getEffectiveRestType(signature *Signature) *Type {
 	if signatureHasRestParameter(signature) {
-		restType := c.getTypeOfSymbol(signature.parameters[len(signature.parameters)-1])
+		restType := c.getTypeOfSymbol(signature.paramAt(c, signature.paramCount()-1))
 		if !isTupleType(restType) {
 			if IsTypeAny(restType) {
 				return c.anyArrayType
 			}
 			return restType
 		}
-		if restType.TargetTupleType().combinedFlags&ElementFlagsVariable != 0 {
-			return c.sliceTupleType(restType, restType.TargetTupleType().fixedLength, 0)
+		td := restType.targetTupleType(c).tdata(c)
+		if td.combinedFlags&ElementFlagsVariable != 0 {
+			return c.sliceTupleType(restType, int(td.fixedLength), 0)
 		}
 	}
 	return nil
 }
 
 func (c *Checker) sliceTupleType(t *Type, index int, endSkipCount int) *Type {
-	target := t.TargetTupleType()
+	target := t.targetTupleType(c)
 	endIndex := c.getTypeReferenceArity(t) - max(endSkipCount, 0)
-	if index > target.fixedLength {
+	if index > int(target.tdata(c).fixedLength) {
 		if restArrayType := c.getRestArrayTypeOfTupleType(t); restArrayType != nil {
 			return restArrayType
 		}
@@ -2045,16 +2098,17 @@ func (c *Checker) sliceTupleType(t *Type, index int, endSkipCount int) *Type {
 	if index >= endIndex {
 		return c.createTupleType(nil)
 	}
-	return c.createTupleTypeEx(c.getTypeArguments(t)[index:endIndex], target.elementInfos[index:endIndex], false /*readonly*/)
+	return c.createTupleTypeEx(c.getTypeArguments(t)[index:endIndex], target.elementInfos(c)[index:endIndex], false /*readonly*/)
 }
 
 func (c *Checker) getKnownKeysOfTupleType(t *Type) *Type {
-	fixedLength := t.TargetTupleType().fixedLength
+	td := t.targetTupleType(c).tdata(c)
+	fixedLength := int(td.fixedLength)
 	keys := make([]*Type, fixedLength+1)
 	for i := range fixedLength {
 		keys[i] = c.getStringLiteralType(strconv.Itoa(i))
 	}
-	keys[fixedLength] = c.getIndexType(core.IfElse(t.TargetTupleType().readonly, c.globalReadonlyArrayType, c.globalArrayType))
+	keys[fixedLength] = c.getIndexType(core.IfElse(td.readonly, c.globalReadonlyArrayType, c.globalArrayType))
 	return c.getUnionType(keys)
 }
 
@@ -2066,37 +2120,37 @@ func (c *Checker) getRestArrayTypeOfTupleType(t *Type) *Type {
 }
 
 func (c *Checker) getThisTypeOfSignature(signature *Signature) *Type {
-	if signature.ThisParameter() != nil {
-		return c.getTypeOfSymbol(signature.ThisParameter())
+	if thisParam := signature.getThisParameter(c); thisParam != nil {
+		return c.getTypeOfSymbol(thisParam)
 	}
 	return nil
 }
 
 func (c *Checker) isInstantiatedGenericParameter(signature *Signature, pos int) bool {
-	if signature.target == nil {
+	if signature.target == 0 {
 		return false
 	}
-	t := c.tryGetTypeAtPosition(signature.target, pos)
+	t := c.tryGetTypeAtPosition(signature.getTarget(c), pos)
 	return t != nil && c.isGenericType(t)
 }
 
 func (c *Checker) getParameterNameAtPosition(signature *Signature, pos int) string {
-	paramCount := len(signature.parameters) - core.IfElse(signatureHasRestParameter(signature), 1, 0)
+	paramCount := signature.paramCount() - core.IfElse(signatureHasRestParameter(signature), 1, 0)
 	if pos < paramCount {
-		return signature.parameters[pos].Name()
+		return signature.paramAt(c, pos).Name()
 	}
-	restParameter := signature.parameters[paramCount]
+	restParameter := signature.paramAt(c, paramCount)
 	restType := c.getTypeOfSymbol(restParameter)
 	if isTupleType(restType) {
 		index := pos - paramCount
-		return c.getTupleElementLabel(restType.TargetTupleType().elementInfos[index], restParameter, index)
+		return c.getTupleElementLabel(restType.targetTupleType(c).elementInfos(c)[index], restParameter, index)
 	}
 	return restParameter.Name()
 }
 
 func (c *Checker) getTupleElementLabel(elementInfo TupleElementInfo, restSymbol *ast.Symbol, index int) string {
-	if elementInfo.labeledDeclaration != nil {
-		return elementInfo.labeledDeclaration.Name().Text()
+	if decl := elementInfo.labeledDeclarationNode(c); decl != nil {
+		return decl.Name().Text()
 	}
 	if restSymbol != nil && restSymbol.ValueDeclaration() != nil && ast.IsParameterDeclaration(restSymbol.ValueDeclaration()) {
 		return c.getTupleElementLabelFromBindingElement(restSymbol.ValueDeclaration(), index, elementInfo.flags)
@@ -2170,24 +2224,25 @@ func (c *Checker) getTupleElementLabelFromBindingElement(node *ast.Node, index i
 func (c *Checker) getTypePredicateOfSignature(sig *Signature) *TypePredicate {
 	if sig.getResolvedTypePredicate(c) == nil {
 		switch {
-		case sig.target != nil:
-			targetTypePredicate := c.getTypePredicateOfSignature(sig.target)
+		case sig.target != 0:
+			targetTypePredicate := c.getTypePredicateOfSignature(sig.getTarget(c))
 			if targetTypePredicate != nil {
 				sig.setResolvedTypePredicate(c, c.instantiateTypePredicate(targetTypePredicate, sig.mapper))
 			}
-		case sig.getComposite() != nil:
-			sig.setResolvedTypePredicate(c, c.getUnionOrIntersectionTypePredicate(sig.getComposite().signatures, sig.getComposite().isUnion))
+		case sig.getComposite(c) != nil:
+			comp := sig.getComposite(c)
+			sig.setResolvedTypePredicate(c, c.getUnionOrIntersectionTypePredicate(comp.sigIds(c), comp.isUnion))
 		default:
-			if sig.declaration != nil {
-				typeNode := sig.declaration.Type()
+			if decl := sig.getDeclaration(c); decl != nil {
+				typeNode := decl.Type()
 				switch {
 				case typeNode != nil:
 					if ast.IsTypePredicateNode(typeNode) {
 						sig.setResolvedTypePredicate(c, c.createTypePredicateFromTypePredicateNode(typeNode, sig))
 					}
-				case ast.IsFunctionLikeDeclaration(sig.declaration) && (sig.resolvedReturnType == nil || sig.resolvedReturnType.flags&TypeFlagsBoolean != 0) && c.getParameterCount(sig) > 0:
+				case ast.IsFunctionLikeDeclaration(decl) && (sig.resolvedReturnType == 0 || c.typeOf(sig.resolvedReturnType).flags&TypeFlagsBoolean != 0) && c.getParameterCount(sig) > 0:
 					sig.setResolvedTypePredicate(c, c.noTypePredicate) // avoid infinite loop
-					sig.setResolvedTypePredicate(c, c.getTypePredicateFromBody(sig.declaration))
+					sig.setResolvedTypePredicate(c, c.getTypePredicateFromBody(decl))
 				}
 			}
 		}
@@ -2202,10 +2257,11 @@ func (c *Checker) getTypePredicateOfSignature(sig *Signature) *TypePredicate {
 	return predicate
 }
 
-func (c *Checker) getUnionOrIntersectionTypePredicate(signatures []*Signature, isUnion bool) *TypePredicate {
+func (c *Checker) getUnionOrIntersectionTypePredicate(sigIds []SignatureId, isUnion bool) *TypePredicate {
 	var last *TypePredicate
 	var types []*Type
-	for _, sig := range signatures {
+	for _, sigId := range sigIds {
+		sig := c.sigOf(sigId)
 		pred := c.getTypePredicateOfSignature(sig)
 		if pred != nil {
 			// Constituent type predicates must all have matching kinds. We don't create composite type predicates for assertions.
@@ -2213,7 +2269,7 @@ func (c *Checker) getUnionOrIntersectionTypePredicate(signatures []*Signature, i
 				return nil
 			}
 			last = pred
-			types = append(types, pred.t)
+			types = append(types, c.typeOf(pred.t))
 		} else {
 			// In composite union signatures we permit and ignore signatures with a return type `false`.
 			var returnType *Type
@@ -2229,7 +2285,7 @@ func (c *Checker) getUnionOrIntersectionTypePredicate(signatures []*Signature, i
 		return nil
 	}
 	compositeType := c.getUnionOrIntersectionType(types, isUnion, UnionReductionLiteral)
-	return c.newTypePredicate(last.kind, last.parameterName, last.parameterIndex, compositeType)
+	return c.newTypePredicate(last.kind, last.parameterName.String(), last.parameterIndex, compositeType)
 }
 
 func (c *Checker) typePredicateKindsMatch(a *TypePredicate, b *TypePredicate) bool {
@@ -2248,27 +2304,48 @@ func (c *Checker) createTypePredicateFromTypePredicateNode(node *ast.Node, signa
 	}
 	kind := core.IfElse(predicateNode.AssertsModifier != nil, TypePredicateKindAssertsIdentifier, TypePredicateKindIdentifier)
 	name := predicateNode.ParameterName.Text()
-	index := core.FindIndex(signature.parameters, func(p *ast.Symbol) bool { return p.Name() == name })
+	index := -1
+	for i, pid := range signature.ParamIds(c) {
+		if c.symOf(pid).Name() == name {
+			index = i
+			break
+		}
+	}
 	return c.newTypePredicate(kind, name, int32(index), t)
 }
 
 func (c *Checker) instantiateTypePredicate(predicate *TypePredicate, mapper MapperId) *TypePredicate {
-	t := c.instantiateType(predicate.t, mapper)
-	if t == predicate.t {
+	orig := c.typeOf(predicate.t)
+	t := c.instantiateType(orig, mapper)
+	if t == orig {
 		return predicate
 	}
-	return c.newTypePredicate(predicate.kind, predicate.parameterName, predicate.parameterIndex, t)
+	return c.newTypePredicate(predicate.kind, predicate.parameterName.String(), predicate.parameterIndex, t)
 }
 
 func (c *Checker) newTypePredicate(kind TypePredicateKind, parameterName string, parameterIndex int32, t *Type) *TypePredicate {
-	return &TypePredicate{kind: kind, parameterIndex: parameterIndex, parameterName: parameterName, t: t}
+	if c.checkerSlot == 0 {
+		c.checkerSlot = registerCheckerSlot(c)
+	}
+	id, p := c.typePredicateArena.alloc()
+	p.id = id
+	p.kind = kind
+	p.parameterIndex = parameterIndex
+	p.parameterName = core.InternAtom(parameterName)
+	p.t = typeIdOf(t)
+	p.checkerSlot = c.checkerSlot
+	return p
 }
 
 func (c *Checker) isResolvingReturnTypeOfSignature(signature *Signature) bool {
-	if signature.getComposite() != nil && core.Some(signature.getComposite().signatures, c.isResolvingReturnTypeOfSignature) {
-		return true
+	if comp := signature.getComposite(c); comp != nil {
+		for _, sid := range comp.sigIds(c) {
+			if c.isResolvingReturnTypeOfSignature(c.sigOf(sid)) {
+				return true
+			}
+		}
 	}
-	return signature.resolvedReturnType == nil && c.findResolutionCycleStartIndex(signature, TypeSystemPropertyNameResolvedReturnType) >= 0
+	return signature.resolvedReturnType == 0 && c.findResolutionCycleStartIndex(signature, TypeSystemPropertyNameResolvedReturnType) >= 0
 }
 
 func (c *Checker) findMatchingSignatures(signatureLists [][]*Signature, signature *Signature, listIndex int) []*Signature {
@@ -2428,8 +2505,8 @@ func (c *Checker) compareTypePredicatesIdentical(source *TypePredicate, target *
 		return TernaryFalse
 	case source.t == target.t:
 		return TernaryTrue
-	case source.t != nil && target.t != nil:
-		return compareTypes(source.t, target.t)
+	case source.t != 0 && target.t != 0:
+		return compareTypes(c.typeOf(source.t), c.typeOf(target.t))
 	}
 	return TernaryFalse
 }
@@ -2475,10 +2552,10 @@ func (c *Checker) getEffectiveConstraintOfIntersection(types []*Type, targetIsUn
 
 func (c *Checker) templateLiteralTypesDefinitelyUnrelated(source *TemplateLiteralType, target *TemplateLiteralType) bool {
 	// Two template literal types with differences in their starting or ending text spans are definitely unrelated.
-	sourceStart := source.texts[0]
-	targetStart := target.texts[0]
-	sourceEnd := source.texts[len(source.texts)-1]
-	targetEnd := target.texts[len(target.texts)-1]
+	sourceStart := source.textAt(c, 0)
+	targetStart := target.textAt(c, 0)
+	sourceEnd := source.textAt(c, source.textCount()-1)
+	targetEnd := target.textAt(c, target.textCount()-1)
 	startLen := min(len(sourceStart), len(targetStart))
 	endLen := min(len(sourceEnd), len(targetEnd))
 	return sourceStart[:startLen] != targetStart[:startLen] || sourceEnd[len(sourceEnd)-endLen:] != targetEnd[len(targetEnd)-endLen:]
@@ -2489,13 +2566,12 @@ func (c *Checker) templateLiteralTypesDefinitelyUnrelated(source *TemplateLitera
 // return true only when isTypeMatchedByTemplateLiteralType(source, target) would return false
 // and no other branch of the relation could succeed.
 func (c *Checker) isDefinitelyNotRelatedToTemplateLiteral(source *Type, target *TemplateLiteralType, relation *Relation) bool {
-	targetTexts := target.texts
-	last := len(targetTexts) - 1
-	targetStart := targetTexts[0]
-	targetEnd := targetTexts[last]
+	last := target.textCount() - 1
+	targetStart := target.textAt(c, 0)
+	targetEnd := target.textAt(c, last)
 	switch {
 	case source.flags&TypeFlagsStringLiteral != 0:
-		value := getStringLiteralValue(source)
+		value := source.AsLiteralType().stringValue(c)
 		if len(value) < len(targetStart)+len(targetEnd) || !strings.HasPrefix(value, targetStart) || !strings.HasSuffix(value, targetEnd) {
 			return true
 		}
@@ -2503,7 +2579,8 @@ func (c *Checker) isDefinitelyNotRelatedToTemplateLiteral(source *Type, target *
 		// remaining source text.
 		middle := value[len(targetStart) : len(value)-len(targetEnd)]
 		pos := 0
-		for _, delim := range targetTexts[1:last] {
+		for i := 1; i < last; i++ {
+			delim := target.textAt(c, i)
 			if len(delim) > 0 {
 				d := strings.Index(middle[pos:], delim)
 				if d < 0 {
@@ -2518,14 +2595,14 @@ func (c *Checker) isDefinitelyNotRelatedToTemplateLiteral(source *Type, target *
 		if relation == c.comparableRelation {
 			return c.templateLiteralTypesDefinitelyUnrelated(s, target)
 		}
-		sourceStart := s.texts[0]
-		sourceEnd := s.texts[len(s.texts)-1]
+		sourceStart := s.textAt(c, 0)
+		sourceEnd := s.textAt(c, s.textCount()-1)
 		if strings.HasPrefix(sourceStart, targetStart) && strings.HasSuffix(sourceEnd, targetEnd) {
 			return false
 		}
 		// Only reject concrete sources; placeholders that are type variables or other
 		// instantiable types can relate through other paths.
-		return core.Every(s.types, func(t *Type) bool {
+		return c.everyTypeId(s.TypeIds(c), func(t *Type) bool {
 			return t.flags&TypeFlagsPrimitive != 0 && t.flags&TypeFlagsInstantiable == 0
 		})
 	}
@@ -2535,8 +2612,9 @@ func (c *Checker) isDefinitelyNotRelatedToTemplateLiteral(source *Type, target *
 func (c *Checker) isTypeMatchedByTemplateLiteralType(source *Type, target *TemplateLiteralType, compareTypes TypeComparer) bool {
 	inferences := c.inferTypesFromTemplateLiteralType(source, target, compareTypes)
 	if inferences != nil {
+		targetTypeIds := target.TypeIds(c)
 		for i, inference := range inferences {
-			if !c.isValidTypeForTemplateLiteralPlaceholder(inference, target.types[i], compareTypes) {
+			if !c.isValidTypeForTemplateLiteralPlaceholder(inference, c.typeOf(targetTypeIds[i]), compareTypes) {
 				return false
 			}
 		}
@@ -2545,20 +2623,39 @@ func (c *Checker) isTypeMatchedByTemplateLiteralType(source *Type, target *Templ
 	return false
 }
 
+func (c *Checker) templateLiteralTextsEqual(a, b *TemplateLiteralType) bool {
+	if a.texts.len != b.texts.len {
+		return false
+	}
+	for i := range int(a.texts.len) {
+		if a.textAt(c, i) != b.textAt(c, i) {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Checker) inferTypesFromTemplateLiteralType(source *Type, target *TemplateLiteralType, compareTypes TypeComparer) []*Type {
 	switch {
 	case source.flags&TypeFlagsStringLiteral != 0:
-		return c.inferFromLiteralPartsToTemplateLiteral([]string{getStringLiteralValue(source)}, nil, target)
+		return c.inferFromLiteralPartsToTemplateLiteral([]string{source.AsLiteralType().stringValue(c)}, nil, target)
 	case source.flags&TypeFlagsTemplateLiteral != 0:
-		if slices.Equal(source.AsTemplateLiteralType().texts, target.texts) {
-			return core.MapIndex(source.AsTemplateLiteralType().types, func(s *Type, i int) *Type {
-				if compareTypes(c.getBaseConstraintOrType(s), c.getBaseConstraintOrType(target.types[i]), false /*partialMatch*/) != TernaryFalse {
-					return s
+		s := source.AsTemplateLiteralType()
+		if c.templateLiteralTextsEqual(s, target) {
+			sTypeIds := s.TypeIds(c)
+			tTypeIds := target.TypeIds(c)
+			res := make([]*Type, len(sTypeIds))
+			for i, sid := range sTypeIds {
+				st := c.typeOf(sid)
+				if compareTypes(c.getBaseConstraintOrType(st), c.getBaseConstraintOrType(c.typeOf(tTypeIds[i])), false /*partialMatch*/) != TernaryFalse {
+					res[i] = st
+				} else {
+					res[i] = c.getStringLikeTypeForType(st)
 				}
-				return c.getStringLikeTypeForType(s)
-			})
+			}
+			return res
 		}
-		return c.inferFromLiteralPartsToTemplateLiteral(source.AsTemplateLiteralType().texts, source.AsTemplateLiteralType().types, target)
+		return c.inferFromLiteralPartsToTemplateLiteral(s.textsSlice(c), s.Types(), target)
 	default:
 		return nil
 	}
@@ -2589,10 +2686,9 @@ func (c *Checker) inferFromLiteralPartsToTemplateLiteral(sourceTexts []string, s
 	lastSourceIndex := len(sourceTexts) - 1
 	sourceStartText := sourceTexts[0]
 	sourceEndText := sourceTexts[lastSourceIndex]
-	targetTexts := target.texts
-	lastTargetIndex := len(targetTexts) - 1
-	targetStartText := targetTexts[0]
-	targetEndText := targetTexts[lastTargetIndex]
+	lastTargetIndex := target.textCount() - 1
+	targetStartText := target.textAt(c, 0)
+	targetEndText := target.textAt(c, lastTargetIndex)
 	if lastSourceIndex == 0 && len(sourceStartText) < len(targetStartText)+len(targetEndText) || !strings.HasPrefix(sourceStartText, targetStartText) || !strings.HasSuffix(sourceEndText, targetEndText) {
 		return nil
 	}
@@ -2622,7 +2718,7 @@ func (c *Checker) inferFromLiteralPartsToTemplateLiteral(sourceTexts []string, s
 		pos = p
 	}
 	for i := 1; i < lastTargetIndex; i++ {
-		delim := targetTexts[i]
+		delim := target.textAt(c, i)
 		if len(delim) > 0 {
 			s := seg
 			p := pos
@@ -2679,21 +2775,21 @@ func (c *Checker) getStringLikeTypeForType(t *Type) *Type {
 func (c *Checker) isValidTypeForTemplateLiteralPlaceholder(source *Type, target *Type, compareTypes TypeComparer) bool {
 	switch {
 	case target.flags&TypeFlagsIntersection != 0:
-		return core.Every(target.Types(), func(t *Type) bool {
+		return c.everyTypeId(target.TypeIds(c), func(t *Type) bool {
 			return t == c.emptyTypeLiteralType || c.isValidTypeForTemplateLiteralPlaceholder(source, t, compareTypes)
 		})
 	case target.flags&TypeFlagsString != 0 || compareTypes(source, target, false) != TernaryFalse:
 		return true
 	case source.flags&TypeFlagsStringLiteral != 0:
-		value := getStringLiteralValue(source)
+		value := source.AsLiteralType().stringValue(c)
 		return target.flags&TypeFlagsNumber != 0 && isValidNumberString(value, false /*roundTripOnly*/) ||
 			target.flags&TypeFlagsBigInt != 0 && isValidBigIntString(value, false /*roundTripOnly*/) ||
-			target.flags&(TypeFlagsBooleanLiteral|TypeFlagsNullable) != 0 && value == target.AsIntrinsicType().intrinsicName ||
+			target.flags&(TypeFlagsBooleanLiteral|TypeFlagsNullable) != 0 && value == target.AsIntrinsicType().IntrinsicName() ||
 			target.flags&TypeFlagsStringMapping != 0 && c.isMemberOfStringMapping(source, target) ||
 			target.flags&TypeFlagsTemplateLiteral != 0 && c.isTypeMatchedByTemplateLiteralType(source, target.AsTemplateLiteralType(), compareTypes)
 	case source.flags&TypeFlagsTemplateLiteral != 0:
-		texts := source.AsTemplateLiteralType().texts
-		return len(texts) == 2 && texts[0] == "" && texts[1] == "" && compareTypes(source.AsTemplateLiteralType().types[0], target, false) != TernaryFalse
+		s := source.AsTemplateLiteralType()
+		return s.textCount() == 2 && s.textAt(c, 0) == "" && s.textAt(c, 1) == "" && compareTypes(c.typeOf(s.TypeIds(c)[0]), target, false) != TernaryFalse
 	}
 	return false
 }
@@ -2705,13 +2801,6 @@ func (c *Checker) isMemberOfStringMapping(source *Type, target *Type) bool {
 	case target.flags&(TypeFlagsString|TypeFlagsTemplateLiteral) != 0:
 		return c.isTypeAssignableTo(source, target)
 	case target.flags&TypeFlagsStringMapping != 0:
-		// We need to see whether applying the same mappings of the target
-		// onto the source would produce an identical type *and* that
-		// it's compatible with the inner-most non-string-mapped type.
-		//
-		// The intuition here is that if same mappings don't affect the source at all,
-		// and the source is compatible with the unmapped target, then they must
-		// still reside in the same domain.
 		mapped, inner := c.applyTargetStringMappingToSource(source, target)
 		return mapped == source && c.isMemberOfStringMapping(source, inner)
 	}
@@ -2719,11 +2808,11 @@ func (c *Checker) isMemberOfStringMapping(source *Type, target *Type) bool {
 }
 
 func (c *Checker) applyTargetStringMappingToSource(source *Type, target *Type) (*Type, *Type) {
-	inner := target.AsStringMappingType().target
+	inner := c.typeOf(target.AsStringMappingType().target)
 	if inner.flags&TypeFlagsStringMapping != 0 {
 		source, inner = c.applyTargetStringMappingToSource(source, inner)
 	}
-	return c.getStringMappingType(target.symbol, source), inner
+	return c.getStringMappingType(target.getSymbol(c), source), inner
 }
 
 func visibilityToString(flags ast.ModifierFlags) string {
@@ -2910,13 +2999,13 @@ func (r *Relater) isRelatedToEx(originalSource *Type, originalTarget *Type, recu
 	// See if we're relating a definitely non-nullable type to a union that includes null and/or undefined
 	// plus a single non-nullable type. If so, remove null and/or undefined from the target type.
 	if source.flags&TypeFlagsDefinitelyNonNullable != 0 && target.flags&TypeFlagsUnion != 0 {
-		types := target.Types()
+		typeIds := target.TypeIds(r.c)
 		var candidate *Type
 		switch {
-		case len(types) == 2 && types[0].flags&TypeFlagsNullable != 0:
-			candidate = types[1]
-		case len(types) == 3 && types[0].flags&TypeFlagsNullable != 0 && types[1].flags&TypeFlagsNullable != 0:
-			candidate = types[2]
+		case len(typeIds) == 2 && r.c.typeOf(typeIds[0]).flags&TypeFlagsNullable != 0:
+			candidate = r.c.typeOf(typeIds[1])
+		case len(typeIds) == 3 && r.c.typeOf(typeIds[0]).flags&TypeFlagsNullable != 0 && r.c.typeOf(typeIds[1]).flags&TypeFlagsNullable != 0:
+			candidate = r.c.typeOf(typeIds[2])
 		}
 		if candidate != nil && candidate.flags&TypeFlagsNullable == 0 {
 			target = r.c.getNormalizedType(candidate /*writing*/, true)
@@ -2934,7 +3023,7 @@ func (r *Relater) isRelatedToEx(originalSource *Type, originalTarget *Type, recu
 		if isPerformingExcessPropertyChecks {
 			if r.hasExcessProperties(source, target, reportErrors) {
 				if reportErrors {
-					r.reportRelationError(headMessage, source, core.IfElse(originalTarget.alias != nil, originalTarget, target))
+					r.reportRelationError(headMessage, source, core.IfElse(originalTarget.alias != 0, originalTarget, target))
 				}
 				return TernaryFalse
 			}
@@ -2946,8 +3035,8 @@ func (r *Relater) isRelatedToEx(originalSource *Type, originalTarget *Type, recu
 		isComparingJsxAttributes := source.objectFlags&ObjectFlagsJsxAttributes != 0
 		if isPerformingCommonPropertyChecks && !r.c.hasCommonProperties(source, target, isComparingJsxAttributes) {
 			if reportErrors {
-				sourceString := r.c.TypeToString(core.IfElse(originalSource.alias != nil, originalSource, source))
-				targetString := r.c.TypeToString(core.IfElse(originalTarget.alias != nil, originalTarget, target))
+				sourceString := r.c.TypeToString(core.IfElse(originalSource.alias != 0, originalSource, source))
+				targetString := r.c.TypeToString(core.IfElse(originalTarget.alias != 0, originalTarget, target))
 				calls := r.c.getSignaturesOfType(source, SignatureKindCall)
 				constructs := r.c.getSignaturesOfType(source, SignatureKindConstruct)
 				if len(calls) > 0 && r.isRelatedTo(r.c.getReturnTypeOfSignature(calls[0]), target, RecursionFlagsSource, false /*reportErrors*/) != TernaryFalse ||
@@ -2960,8 +3049,8 @@ func (r *Relater) isRelatedToEx(originalSource *Type, originalTarget *Type, recu
 			return TernaryFalse
 		}
 		r.traceUnionsOrIntersectionsTooLarge(source, target)
-		skipCaching := source.flags&TypeFlagsUnion != 0 && len(source.Types()) < 4 && target.flags&TypeFlagsUnion == 0 ||
-			target.flags&TypeFlagsUnion != 0 && len(target.Types()) < 4 && source.flags&TypeFlagsStructuredOrInstantiable == 0
+		skipCaching := source.flags&TypeFlagsUnion != 0 && source.TypeCount() < 4 && target.flags&TypeFlagsUnion == 0 ||
+			target.flags&TypeFlagsUnion != 0 && target.TypeCount() < 4 && source.flags&TypeFlagsStructuredOrInstantiable == 0
 		var result Ternary
 		if skipCaching {
 			result = r.unionOrIntersectionRelatedTo(source, target, reportErrors, intersectionState)
@@ -2996,13 +3085,15 @@ func (r *Relater) hasExcessProperties(source *Type, target *Type, reportErrors b
 		}
 		checkTypes = reducedTarget.Distributed()
 	}
-	for _, prop := range r.c.getPropertiesOfType(source) {
-		if shouldCheckAsExcessProperty(prop, source.symbol) && !isIgnoredJsxProperty(source, prop) {
+	sourceSym := source.getSymbol(r.c)
+	for _, pid := range r.c.getPropertyIdsOfType(source) {
+		prop := r.c.symOf(pid)
+		if shouldCheckAsExcessProperty(prop, sourceSym) && !isIgnoredJsxProperty(source, prop) {
 			if !r.c.isKnownProperty(reducedTarget, prop.Name(), isComparingJsxAttributes) {
 				if reportErrors {
 					// Report error in terms of object types in the target as those are the only ones
 					// we check in isKnownProperty.
-					errorTarget := r.c.filterType(reducedTarget, isExcessPropertyCheckTarget)
+					errorTarget := r.c.filterType(reducedTarget, r.c.isExcessPropertyCheckTarget)
 					// We know *exactly* where things went wrong when comparing the types.
 					// Use this property as the error node as this will be more helpful in
 					// reasoning about what went wrong.
@@ -3010,11 +3101,7 @@ func (r *Relater) hasExcessProperties(source *Type, target *Type, reportErrors b
 						panic("No errorNode in hasExcessProperties")
 					}
 					if ast.IsJsxAttributes(r.errorNode) || ast.IsJsxOpeningLikeElement(r.errorNode) || ast.IsJsxOpeningLikeElement(r.errorNode.Parent) {
-						// JsxAttributes has an object-literal flag and undergo same type-assignablity check as normal object-literal.
-						// However, using an object-literal error message will be very confusing to the users so we give different a message.
 						if prop.ValueDeclaration() != nil && ast.IsJsxAttribute(prop.ValueDeclaration()) && ast.GetSourceFileOfNode(r.errorNode) == ast.GetSourceFileOfNode(prop.ValueDeclaration().Name()) {
-							// Note that extraneous children (as in `<NoChild>extra</NoChild>`) don't pass this check,
-							// since `children` is a Kind.PropertySignature instead of a Kind.JsxAttribute.
 							r.errorNode = prop.ValueDeclaration().Name()
 						}
 						propName := r.c.symbolToString(prop)
@@ -3027,8 +3114,8 @@ func (r *Relater) hasExcessProperties(source *Type, target *Type, reportErrors b
 					} else {
 						// use the property's value declaration if the property is assigned inside the literal itself
 						var objectLiteralDeclaration *ast.Node
-						if source.symbol != nil {
-							objectLiteralDeclaration = core.FirstOrNil(source.symbol.Declarations())
+						if sourceSym != nil {
+							objectLiteralDeclaration = core.FirstOrNil(sourceSym.Declarations())
 						}
 						var suggestion string
 						if prop.ValueDeclaration() != nil && ast.IsObjectLiteralElement(prop.ValueDeclaration()) &&
@@ -3081,7 +3168,7 @@ func (c *Checker) getTypeOfPropertyInType(t *Type, name string) *Type {
 	}
 	indexInfo := c.getApplicableIndexInfoForName(t, name)
 	if indexInfo != nil {
-		return indexInfo.valueType
+		return c.typeOf(indexInfo.valueType)
 	}
 	return c.undefinedType
 }
@@ -3100,36 +3187,36 @@ func (c *Checker) isTypeSubsetOf(source *Type, target *Type) bool {
 
 func (c *Checker) isTypeSubsetOfUnion(source *Type, target *Type) bool {
 	if source.flags&TypeFlagsUnion != 0 {
-		sourceTypes, targetTypes := source.Types(), target.Types()
-		if len(sourceTypes) > len(targetTypes) {
+		sourceIds, targetIds := source.TypeIds(c), target.TypeIds(c)
+		if len(sourceIds) > len(targetIds) {
 			return false
 		}
-		// Scan by identity unless a few source types are looked for in a large target. A CompareTypes call costs
-		// roughly 8 pointer comparisons, so there a binary search is cheaper than walking the target.
-		if len(sourceTypes)*bits.Len(uint(len(targetTypes)))*8 >= len(targetTypes) {
-			for _, t := range sourceTypes {
-				i := slices.Index(targetTypes, t)
+		if len(sourceIds)*bits.Len(uint(len(targetIds)))*8 >= len(targetIds) {
+			for _, id := range sourceIds {
+				i := slices.Index(targetIds, id)
 				if i < 0 {
 					return false
 				}
-				// Union types are sorted by CompareTypes, so the next source type can only appear after this one.
-				targetTypes = targetTypes[i+1:]
+				targetIds = targetIds[i+1:]
 			}
 			return true
 		}
-		for _, t := range sourceTypes {
-			i, found := slices.BinarySearchFunc(targetTypes, t, CompareTypes)
+		for _, id := range sourceIds {
+			t := c.typeOf(id)
+			i, found := slices.BinarySearchFunc(targetIds, t, func(elemId TypeId, target *Type) int {
+				return c.compareTypes(c.typeOf(elemId), target)
+			})
 			if !found {
 				return false
 			}
-			targetTypes = targetTypes[i+1:]
+			targetIds = targetIds[i+1:]
 		}
 		return true
 	}
 	if source.flags&TypeFlagsEnumLike != 0 && c.getBaseTypeOfEnumLikeType(source) == target {
 		return true
 	}
-	return containsType(target.Types(), source)
+	return c.containsTypeId(target.TypeIds(c), source)
 }
 
 func (r *Relater) unionOrIntersectionRelatedTo(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState) Ternary {
@@ -3138,18 +3225,12 @@ func (r *Relater) unionOrIntersectionRelatedTo(source *Type, target *Type, repor
 	// and we need to handle "each" relations before "some" relations for the same kind of type.
 	if source.flags&TypeFlagsUnion != 0 {
 		if target.flags&TypeFlagsUnion != 0 {
-			// Intersections of union types are normalized into unions of intersection types, and such normalized
-			// unions can get very large and expensive to relate. The following fast path checks if the source union
-			// originated in an intersection. If so, and if that intersection contains the target type, then we know
-			// the result to be true (for any two types A and B, A & B is related to both A and B).
-			sourceOrigin := source.AsUnionType().origin
-			if sourceOrigin != nil && sourceOrigin.flags&TypeFlagsIntersection != 0 && target.alias != nil && slices.Contains(sourceOrigin.Types(), target) {
+			sourceOrigin := source.AsUnionType().getOrigin(r.c)
+			if sourceOrigin != nil && sourceOrigin.flags&TypeFlagsIntersection != 0 && target.alias != 0 && slices.Contains(sourceOrigin.TypeIds(r.c), target.id) {
 				return TernaryTrue
 			}
-			// Similarly, in unions of unions the we preserve the original list of unions. This original list is often
-			// much shorter than the normalized result, so we scan it in the following fast path.
-			targetOrigin := target.AsUnionType().origin
-			if targetOrigin != nil && targetOrigin.flags&TypeFlagsUnion != 0 && source.alias != nil && slices.Contains(targetOrigin.Types(), source) {
+			targetOrigin := target.AsUnionType().getOrigin(r.c)
+			if targetOrigin != nil && targetOrigin.flags&TypeFlagsUnion != 0 && source.alias != 0 && slices.Contains(targetOrigin.TypeIds(r.c), source.id) {
 				return TernaryTrue
 			}
 		}
@@ -3164,23 +3245,33 @@ func (r *Relater) unionOrIntersectionRelatedTo(source *Type, target *Type, repor
 	if target.flags&TypeFlagsIntersection != 0 {
 		return r.typeRelatedToEachType(source, target, reportErrors, IntersectionStateTarget)
 	}
-	// Source is an intersection. For the comparable relation, if the target is a primitive type we hoist the
-	// constraints of all non-primitive types in the source into a new intersection. We do this because the
-	// intersection may further constrain the constraints of the non-primitive types. For example, given a type
-	// parameter 'T extends 1 | 2', the intersection 'T & 1' should be reduced to '1' such that it doesn't
-	// appear to be comparable to '2'.
 	if r.relation == r.c.comparableRelation && target.flags&TypeFlagsPrimitive != 0 {
-		constraints := core.SameMap(source.Types(), func(t *Type) *Type {
+		sourceIds := source.TypeIds(r.c)
+		changed := false
+		var constraints []*Type
+		for i, id := range sourceIds {
+			t := r.c.typeOf(id)
+			var mapped *Type = t
 			if t.flags&TypeFlagsInstantiable != 0 {
 				constraint := r.c.getBaseConstraintOfType(t)
 				if constraint != nil {
-					return constraint
+					mapped = constraint
+				} else {
+					mapped = r.c.unknownType
 				}
-				return r.c.unknownType
 			}
-			return t
-		})
-		if !core.Same(constraints, source.Types()) {
+			if mapped != t && !changed {
+				changed = true
+				constraints = make([]*Type, len(sourceIds))
+				for j := range i {
+					constraints[j] = r.c.typeOf(sourceIds[j])
+				}
+			}
+			if changed {
+				constraints[i] = mapped
+			}
+		}
+		if changed {
 			source = r.c.getIntersectionType(constraints)
 			if source.flags&TypeFlagsNever != 0 {
 				return TernaryFalse
@@ -3194,20 +3285,16 @@ func (r *Relater) unionOrIntersectionRelatedTo(source *Type, target *Type, repor
 			}
 		}
 	}
-	// Check to see if any constituents of the intersection are immediately related to the target.
-	// Don't report errors though. Elaborating on whether a source constituent is related to the target is
-	// not actually useful and leads to some confusing error messages. Instead, we rely on the caller
-	// checking whether the full intersection viewed as an object is related to the target.
 	return r.someTypeRelatedToType(source, target, false /*reportErrors*/, IntersectionStateSource)
 }
 
 func (r *Relater) someTypeRelatedToType(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState) Ternary {
-	sourceTypes := source.Types()
-	if source.flags&TypeFlagsUnion != 0 && containsType(sourceTypes, target) {
+	sourceIds := source.TypeIds(r.c)
+	if source.flags&TypeFlagsUnion != 0 && r.c.containsTypeId(sourceIds, target) {
 		return TernaryTrue
 	}
-	for i, t := range sourceTypes {
-		related := r.isRelatedToEx(t, target, RecursionFlagsSource, reportErrors && i == len(sourceTypes)-1, nil /*headMessage*/, intersectionState)
+	for i, id := range sourceIds {
+		related := r.isRelatedToEx(r.c.typeOf(id), target, RecursionFlagsSource, reportErrors && i == len(sourceIds)-1, nil /*headMessage*/, intersectionState)
 		if related != TernaryFalse {
 			return related
 		}
@@ -3217,22 +3304,16 @@ func (r *Relater) someTypeRelatedToType(source *Type, target *Type, reportErrors
 
 func (r *Relater) eachTypeRelatedToType(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState) Ternary {
 	result := TernaryTrue
-	sourceTypes := source.Types()
-	// We strip `undefined` from the target if the `source` trivially doesn't contain it for our correspondence-checking fastpath
-	// since `undefined` is frequently added by optionality and would otherwise spoil a potentially useful correspondence
+	sourceIds := source.TypeIds(r.c)
 	strippedTarget := r.getUndefinedStrippedTargetIfNeeded(source, target)
-	var strippedTypes []*Type
+	var strippedIds []TypeId
 	if strippedTarget.flags&TypeFlagsUnion != 0 {
-		strippedTypes = strippedTarget.Types()
+		strippedIds = strippedTarget.TypeIds(r.c)
 	}
-	for i, sourceType := range sourceTypes {
-		if strippedTarget.flags&TypeFlagsUnion != 0 && len(sourceTypes) >= len(strippedTypes) && len(sourceTypes)%len(strippedTypes) == 0 {
-			// many unions are mappings of one another; in such cases, simply comparing members at the same index can shortcut the comparison
-			// such unions will have identical lengths, and their corresponding elements will match up. Another common scenario is where a large
-			// union has a union of objects intersected with it. In such cases, if the input was, eg `("a" | "b" | "c") & (string | boolean | {} | {whatever})`,
-			// the result will have the structure `"a" | "b" | "c" | "a" & {} | "b" & {} | "c" & {} | "a" & {whatever} | "b" & {whatever} | "c" & {whatever}`
-			// - the resulting union has a length which is a multiple of the original union, and the elements correspond modulo the length of the original union
-			related := r.isRelatedToEx(sourceType, strippedTypes[i%len(strippedTypes)], RecursionFlagsBoth, false /*reportErrors*/, nil /*headMessage*/, intersectionState)
+	for i, id := range sourceIds {
+		sourceType := r.c.typeOf(id)
+		if strippedTarget.flags&TypeFlagsUnion != 0 && len(sourceIds) >= len(strippedIds) && len(sourceIds)%len(strippedIds) == 0 {
+			related := r.isRelatedToEx(sourceType, r.c.typeOf(strippedIds[i%len(strippedIds)]), RecursionFlagsBoth, false /*reportErrors*/, nil /*headMessage*/, intersectionState)
 			if related != TernaryFalse {
 				result &= related
 				continue
@@ -3248,32 +3329,27 @@ func (r *Relater) eachTypeRelatedToType(source *Type, target *Type, reportErrors
 }
 
 func (r *Relater) getUndefinedStrippedTargetIfNeeded(source *Type, target *Type) *Type {
-	if source.flags&TypeFlagsUnion != 0 && target.flags&TypeFlagsUnion != 0 && source.Types()[0].flags&TypeFlagsUndefined == 0 && target.Types()[0].flags&TypeFlagsUndefined != 0 {
+	if source.flags&TypeFlagsUnion != 0 && target.flags&TypeFlagsUnion != 0 && r.c.typeOf(source.TypeIds(r.c)[0]).flags&TypeFlagsUndefined == 0 && r.c.typeOf(target.TypeIds(r.c)[0]).flags&TypeFlagsUndefined != 0 {
 		return r.c.extractTypesOfKind(target, ^TypeFlagsUndefined)
 	}
 	return target
 }
 
 func (r *Relater) typeRelatedToSomeType(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState) Ternary {
-	targetTypes := target.Types()
+	targetIds := target.TypeIds(r.c)
 	if target.flags&TypeFlagsUnion != 0 {
-		if containsType(targetTypes, source) {
+		if r.c.containsTypeId(targetIds, source) {
 			return TernaryTrue
 		}
 		if r.relation != r.c.comparableRelation && target.objectFlags&ObjectFlagsPrimitiveUnion != 0 && source.flags&TypeFlagsEnumLiteral == 0 &&
 			(source.flags&(TypeFlagsStringLiteral|TypeFlagsBooleanLiteral|TypeFlagsBigIntLiteral) != 0 ||
 				(r.relation == r.c.subtypeRelation || r.relation == r.c.strictSubtypeRelation) && source.flags&TypeFlagsNumberLiteral != 0) {
-			// When relating a literal type to a union of primitive types, we know the relation is false unless
-			// the union contains the base primitive type or the literal type in one of its fresh/regular forms.
-			// We exclude numeric literals for non-subtype relations because numeric literals are assignable to
-			// numeric enum literals with the same value. Similarly, we exclude enum literal types because
-			// identically named enum types are related (see isEnumTypeRelatedTo). We exclude the comparable
-			// relation in entirety because it needs to be checked in both directions.
+			lit := source.AsLiteralType()
 			var alternateForm *Type
-			if source == source.AsLiteralType().regularType {
-				alternateForm = source.AsLiteralType().freshType
+			if source.id == lit.regularType {
+				alternateForm = r.c.typeOf(lit.freshType)
 			} else {
-				alternateForm = source.AsLiteralType().regularType
+				alternateForm = r.c.typeOf(lit.regularType)
 			}
 			var primitive *Type
 			switch {
@@ -3284,7 +3360,7 @@ func (r *Relater) typeRelatedToSomeType(source *Type, target *Type, reportErrors
 			case source.flags&TypeFlagsBigIntLiteral != 0:
 				primitive = r.c.bigintType
 			}
-			if primitive != nil && containsType(targetTypes, primitive) || alternateForm != nil && containsType(targetTypes, alternateForm) {
+			if primitive != nil && r.c.containsTypeId(targetIds, primitive) || alternateForm != nil && r.c.containsTypeId(targetIds, alternateForm) {
 				return TernaryTrue
 			}
 			return TernaryFalse
@@ -3297,8 +3373,8 @@ func (r *Relater) typeRelatedToSomeType(source *Type, target *Type, reportErrors
 			}
 		}
 	}
-	for _, t := range targetTypes {
-		related := r.isRelatedToEx(source, t, RecursionFlagsTarget, false /*reportErrors*/, nil /*headMessage*/, intersectionState)
+	for _, id := range targetIds {
+		related := r.isRelatedToEx(source, r.c.typeOf(id), RecursionFlagsTarget, false /*reportErrors*/, nil /*headMessage*/, intersectionState)
 		if related != TernaryFalse {
 			return related
 		}
@@ -3315,9 +3391,8 @@ func (r *Relater) typeRelatedToSomeType(source *Type, target *Type, reportErrors
 
 func (r *Relater) typeRelatedToEachType(source *Type, target *Type, reportErrors bool, intersectionState IntersectionState) Ternary {
 	result := TernaryTrue
-	targetTypes := target.Types()
-	for _, targetType := range targetTypes {
-		related := r.isRelatedToEx(source, targetType, RecursionFlagsTarget, reportErrors /*headMessage*/, nil, intersectionState)
+	for _, id := range target.TypeIds(r.c) {
+		related := r.isRelatedToEx(source, r.c.typeOf(id), RecursionFlagsTarget, reportErrors /*headMessage*/, nil, intersectionState)
 		if related == TernaryFalse {
 			return TernaryFalse
 		}
@@ -3328,9 +3403,8 @@ func (r *Relater) typeRelatedToEachType(source *Type, target *Type, reportErrors
 
 func (r *Relater) eachTypeRelatedToSomeType(source *Type, target *Type) Ternary {
 	result := TernaryTrue
-	sourceTypes := source.Types()
-	for _, sourceType := range sourceTypes {
-		related := r.typeRelatedToSomeType(sourceType, target, false /*reportErrors*/, IntersectionStateNone)
+	for _, id := range source.TypeIds(r.c) {
+		related := r.typeRelatedToSomeType(r.c.typeOf(id), target, false /*reportErrors*/, IntersectionStateNone)
 		if related == TernaryFalse {
 			return TernaryFalse
 		}
@@ -3548,9 +3622,90 @@ func (r *Relater) structuredTypeRelatedTo(source *Type, target *Type, reportErro
 
 func (r *Relater) isSourceIntersectionNeedingExtraCheck(source *Type, target *Type) bool {
 	return source.flags&TypeFlagsIntersection != 0 && r.c.getApparentType(source).flags&TypeFlagsStructuredType != 0 &&
-		!core.Some(source.Types(), func(t *Type) bool {
+		!r.c.someTypeId(source.TypeIds(r.c), func(t *Type) bool {
 			return t == target || t.objectFlags&ObjectFlagsNonInferrableType != 0
 		})
+}
+
+func (c *Checker) hasCovariantVoidArgumentIds(typeArgIds []TypeId, variances []VarianceFlags) bool {
+	for i, v := range variances {
+		if v&VarianceFlagsVarianceMask == VarianceFlagsCovariant && c.typeOf(typeArgIds[i]).flags&TypeFlagsVoid != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Relater) relateVariancesIds(sourceArgIds []TypeId, targetArgIds []TypeId, variances []VarianceFlags, reportErrors bool, intersectionState IntersectionState, saveErrorState errorState, varianceCheckFailed *bool, originalErrorChain **ErrorChain) (Ternary, bool) {
+	if result := r.typeArgumentsRelatedToIds(sourceArgIds, targetArgIds, variances, reportErrors, intersectionState); result != TernaryFalse {
+		return result, true
+	}
+	if core.Some(variances, func(v VarianceFlags) bool { return v&VarianceFlagsAllowsStructuralFallback != 0 }) {
+		*originalErrorChain = nil
+		r.restoreErrorState(saveErrorState)
+		return TernaryFalse, false
+	}
+	allowStructuralFallback := r.c.hasCovariantVoidArgumentIds(targetArgIds, variances)
+	*varianceCheckFailed = !allowStructuralFallback
+	if len(variances) != 0 && !allowStructuralFallback {
+		if *varianceCheckFailed && !(reportErrors && core.Some(variances, func(v VarianceFlags) bool { return (v & VarianceFlagsVarianceMask) == VarianceFlagsInvariant })) {
+			return TernaryFalse, true
+		}
+		*originalErrorChain = r.errorChain
+		r.restoreErrorState(saveErrorState)
+	}
+	return TernaryFalse, false
+}
+
+func (r *Relater) typeArgumentsRelatedToIds(sources []TypeId, targets []TypeId, variances []VarianceFlags, reportErrors bool, intersectionState IntersectionState) Ternary {
+	if len(sources) != len(targets) && r.relation == r.c.identityRelation {
+		return TernaryFalse
+	}
+	length := min(len(sources), len(targets))
+	result := TernaryTrue
+	for i := range length {
+		varianceFlags := VarianceFlagsCovariant
+		if i < len(variances) {
+			varianceFlags = variances[i]
+		}
+		variance := varianceFlags & VarianceFlagsVarianceMask
+		if variance != VarianceFlagsIndependent {
+			s := r.c.typeOf(sources[i])
+			t := r.c.typeOf(targets[i])
+			var related Ternary
+			if varianceFlags&VarianceFlagsUnmeasurable != 0 {
+				if r.relation == r.c.identityRelation {
+					related = r.isRelatedTo(s, t, RecursionFlagsBoth, false /*reportErrors*/)
+				} else {
+					related = r.c.compareTypesIdentical(s, t)
+				}
+			} else {
+				if len(r.c.varianceStack) != 0 && varianceFlags&VarianceFlagsUnreliable != 0 {
+					r.c.instantiateType(s, r.c.reportUnreliableMapper)
+				}
+				if variance == VarianceFlagsCovariant {
+					related = r.isRelatedToEx(s, t, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
+				} else if variance == VarianceFlagsContravariant {
+					related = r.isRelatedToEx(t, s, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
+				} else if variance == VarianceFlagsBivariant {
+					related = r.isRelatedTo(t, s, RecursionFlagsBoth, false /*reportErrors*/)
+					if related == TernaryFalse {
+						related = r.isRelatedToEx(s, t, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
+					}
+				} else {
+					related = r.isRelatedToEx(s, t, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
+					if related != TernaryFalse {
+						related &= r.isRelatedToEx(t, s, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
+					}
+				}
+			}
+			if related == TernaryFalse {
+				return TernaryFalse
+			}
+			result &= related
+		}
+	}
+	return result
 }
 
 // relateVariances relates type arguments according to the given variances. The boolean result
@@ -3614,22 +3769,22 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			}
 			return result
 		case source.flags&TypeFlagsIndex != 0:
-			return r.isRelatedTo(source.Target(), target.Target(), RecursionFlagsBoth, false /*reportErrors*/)
+			return r.isRelatedTo(source.targetType(r.c), target.targetType(r.c), RecursionFlagsBoth, false /*reportErrors*/)
 		case source.flags&TypeFlagsIndexedAccess != 0:
-			result = r.isRelatedTo(source.AsIndexedAccessType().objectType, target.AsIndexedAccessType().objectType, RecursionFlagsBoth, false /*reportErrors*/)
+			result = r.isRelatedTo(r.c.typeOf(source.AsIndexedAccessType().objectType), r.c.typeOf(target.AsIndexedAccessType().objectType), RecursionFlagsBoth, false /*reportErrors*/)
 			if result != TernaryFalse {
-				result &= r.isRelatedTo(source.AsIndexedAccessType().indexType, target.AsIndexedAccessType().indexType, RecursionFlagsBoth, false /*reportErrors*/)
+				result &= r.isRelatedTo(r.c.typeOf(source.AsIndexedAccessType().indexType), r.c.typeOf(target.AsIndexedAccessType().indexType), RecursionFlagsBoth, false /*reportErrors*/)
 				if result != TernaryFalse {
 					return result
 				}
 			}
 		case source.flags&TypeFlagsConditional != 0:
-			if source.AsConditionalType().root.isDistributive == target.AsConditionalType().root.isDistributive {
+			if source.AsConditionalType().getRoot(r.c).isDistributive == target.AsConditionalType().getRoot(r.c).isDistributive {
 				s := r.c.getNonDistributedConditionalType(source)
 				t := r.c.getNonDistributedConditionalType(target)
-				result = r.isRelatedTo(s.AsConditionalType().checkType, t.AsConditionalType().checkType, RecursionFlagsBoth, false /*reportErrors*/)
+				result = r.isRelatedTo(r.c.typeOf(s.AsConditionalType().checkType), r.c.typeOf(t.AsConditionalType().checkType), RecursionFlagsBoth, false /*reportErrors*/)
 				if result != TernaryFalse {
-					result &= r.isRelatedTo(s.AsConditionalType().extendsType, t.AsConditionalType().extendsType, RecursionFlagsBoth, false /*reportErrors*/)
+					result &= r.isRelatedTo(r.c.typeOf(s.AsConditionalType().extendsType), r.c.typeOf(t.AsConditionalType().extendsType), RecursionFlagsBoth, false /*reportErrors*/)
 					if result != TernaryFalse {
 						result &= r.isRelatedTo(r.c.getTrueTypeFromConditionalType(s), r.c.getTrueTypeFromConditionalType(t), RecursionFlagsBoth, false /*reportErrors*/)
 						if result != TernaryFalse {
@@ -3642,19 +3797,22 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 				}
 			}
 		case source.flags&TypeFlagsSubstitution != 0:
-			result = r.isRelatedTo(source.AsSubstitutionType().baseType, target.AsSubstitutionType().baseType, RecursionFlagsBoth, false /*reportErrors*/)
+			result = r.isRelatedTo(r.c.typeOf(source.AsSubstitutionType().baseType), r.c.typeOf(target.AsSubstitutionType().baseType), RecursionFlagsBoth, false /*reportErrors*/)
 			if result != TernaryFalse {
-				result &= r.isRelatedTo(source.AsSubstitutionType().constraint, target.AsSubstitutionType().constraint, RecursionFlagsBoth, false /*reportErrors*/)
+				result &= r.isRelatedTo(r.c.typeOf(source.AsSubstitutionType().constraint), r.c.typeOf(target.AsSubstitutionType().constraint), RecursionFlagsBoth, false /*reportErrors*/)
 				if result != TernaryFalse {
 					return result
 				}
 			}
 		case source.flags&TypeFlagsTemplateLiteral != 0:
-			if slices.Equal(source.AsTemplateLiteralType().texts, target.AsTemplateLiteralType().texts) {
+			stl := source.AsTemplateLiteralType()
+			ttl := target.AsTemplateLiteralType()
+			if r.c.templateLiteralTextsEqual(stl, ttl) {
 				result = TernaryTrue
-				for i, sourceType := range source.AsTemplateLiteralType().types {
-					targetType := target.AsTemplateLiteralType().types[i]
-					result &= r.isRelatedTo(sourceType, targetType, RecursionFlagsBoth, false /*reportErrors*/)
+				sIds := stl.TypeIds(r.c)
+				tIds := ttl.TypeIds(r.c)
+				for i, sid := range sIds {
+					result &= r.isRelatedTo(r.c.typeOf(sid), r.c.typeOf(tIds[i]), RecursionFlagsBoth, false /*reportErrors*/)
 					if result == TernaryFalse {
 						return result
 					}
@@ -3662,8 +3820,8 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 				return result
 			}
 		case source.flags&TypeFlagsStringMapping != 0:
-			if source.AsStringMappingType().Symbol() == target.AsStringMappingType().Symbol() {
-				return r.isRelatedTo(source.AsStringMappingType().target, target.AsStringMappingType().target, RecursionFlagsBoth, false /*reportErrors*/)
+			if source.symbol == target.symbol {
+				return r.isRelatedTo(r.c.typeOf(source.AsStringMappingType().target), r.c.typeOf(target.AsStringMappingType().target), RecursionFlagsBoth, false /*reportErrors*/)
 			}
 		}
 		if source.flags&TypeFlagsObject == 0 {
@@ -3674,55 +3832,47 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 		if result != TernaryFalse {
 			return result
 		}
-		// The ordered decomposition above doesn't handle all cases. Specifically, we also need to handle:
-		// Source is instantiable (e.g. source has union or intersection constraint).
-		// Source is an object, target is a union (e.g. { a, b: boolean } <=> { a, b: true } | { a, b: false }).
-		// Source is an intersection, target is an object (e.g. { a } & { b } <=> { a, b }).
-		// Source is an intersection, target is a union (e.g. { a } & { b: boolean } <=> { a, b: true } | { a, b: false }).
-		// Source is an intersection, target instantiable (e.g. string & { tag } <=> T["a"] constrained to string & { tag }).
 		if !(source.flags&TypeFlagsInstantiable != 0 ||
 			source.flags&TypeFlagsObject != 0 && target.flags&TypeFlagsUnion != 0 ||
 			source.flags&TypeFlagsIntersection != 0 && target.flags&(TypeFlagsObject|TypeFlagsUnion|TypeFlagsInstantiable) != 0) {
 			return TernaryFalse
 		}
 	}
-	// We limit alias variance probing to only object and conditional types since their alias behavior
-	// is more predictable than other, interned types, which may or may not have an alias depending on
-	// the order in which things were checked.
-	if source.flags&(TypeFlagsObject|TypeFlagsConditional) != 0 && source.alias != nil && len(source.alias.typeArguments) != 0 &&
-		target.alias != nil && source.alias.symbol == target.alias.symbol && !(r.c.isMarkerType(source) || r.c.isMarkerType(target)) {
-		variances := r.c.getAliasVariances(source.alias.symbol)
-		if len(variances) == 0 {
-			return TernaryUnknown
-		}
-		params := r.c.typeAliasLinks.Get(source.alias.symbol).typeParameters
-		minParams := r.c.getMinTypeArgumentCount(params)
-		nodeIsInJsFile := ast.IsInJSFile(source.alias.symbol.ValueDeclaration())
-		sourceTypes := r.c.fillMissingTypeArguments(source.alias.typeArguments, params, minParams, nodeIsInJsFile)
-		targetTypes := r.c.fillMissingTypeArguments(target.alias.typeArguments, params, minParams, nodeIsInJsFile)
-		varianceResult, ok := r.relateVariances(sourceTypes, targetTypes, variances, reportErrors, intersectionState, saveErrorState, &varianceCheckFailed, &originalErrorChain)
-		if ok {
-			return varianceResult
+	if source.flags&(TypeFlagsObject|TypeFlagsConditional) != 0 && source.alias != 0 && target.alias != 0 {
+		sa := source.getAlias(r.c)
+		ta := target.getAlias(r.c)
+		if sa.typeArguments.len != 0 && sa.symbol == ta.symbol && !(r.c.isMarkerType(source) || r.c.isMarkerType(target)) {
+			aliasSym := sa.getSymbol(r.c)
+			variances := r.c.getAliasVariances(aliasSym)
+			if len(variances) == 0 {
+				return TernaryUnknown
+			}
+			params := r.c.typeAliasLinks.Get(aliasSym).typeParameters
+			minParams := r.c.getMinTypeArgumentCount(params)
+			nodeIsInJsFile := ast.IsInJSFile(aliasSym.ValueDeclaration())
+			sourceTypes := r.c.fillMissingTypeArguments(sa.getTypeArguments(r.c), params, minParams, nodeIsInJsFile)
+			targetTypes := r.c.fillMissingTypeArguments(ta.getTypeArguments(r.c), params, minParams, nodeIsInJsFile)
+			varianceResult, ok := r.relateVariances(sourceTypes, targetTypes, variances, reportErrors, intersectionState, saveErrorState, &varianceCheckFailed, &originalErrorChain)
+			if ok {
+				return varianceResult
+			}
 		}
 	}
-	// For a generic type T and a type U that is assignable to T, [...U] is assignable to T, U is assignable to readonly [...T],
-	// and U is assignable to [...T] when U is constrained to a mutable array or tuple type.
-	if isSingleElementGenericTupleType(source) && !source.TargetTupleType().readonly {
-		result = r.isRelatedTo(r.c.getTypeArguments(source)[0], target, RecursionFlagsSource, false /*reportErrors*/)
+	if isSingleElementGenericTupleType(source) && !source.targetTupleType(r.c).tdata(r.c).readonly {
+		result = r.isRelatedTo(r.c.typeOf(r.c.getTypeArgumentIds(source)[0]), target, RecursionFlagsSource, false /*reportErrors*/)
 		if result != TernaryFalse {
 			return result
 		}
 	}
-	if isSingleElementGenericTupleType(target) && (target.TargetTupleType().readonly || r.c.isMutableArrayOrTuple(r.c.getBaseConstraintOrType(source))) {
-		result = r.isRelatedTo(source, r.c.getTypeArguments(target)[0], RecursionFlagsTarget, false /*reportErrors*/)
+	if isSingleElementGenericTupleType(target) && (target.targetTupleType(r.c).tdata(r.c).readonly || r.c.isMutableArrayOrTuple(r.c.getBaseConstraintOrType(source))) {
+		result = r.isRelatedTo(source, r.c.typeOf(r.c.getTypeArgumentIds(target)[0]), RecursionFlagsTarget, false /*reportErrors*/)
 		if result != TernaryFalse {
 			return result
 		}
 	}
 	switch {
 	case target.flags&TypeFlagsTypeParameter != 0:
-		// A source type { [P in Q]: X } is related to a target type T if keyof T is related to Q and X is related to T[Q].
-		if source.objectFlags&ObjectFlagsMapped != 0 && source.AsMappedType().declaration.NameType == nil && r.isRelatedTo(r.c.getIndexType(target), r.c.getConstraintTypeFromMappedType(source), RecursionFlagsBoth, false) != TernaryFalse {
+		if source.objectFlags&ObjectFlagsMapped != 0 && r.c.nodeOf(source.AsMappedType().mdata(r.c).declaration).AsMappedTypeNode().NameType == nil && r.isRelatedTo(r.c.getIndexType(target), r.c.getConstraintTypeFromMappedType(source), RecursionFlagsBoth, false) != TernaryFalse {
 			if getMappedTypeModifiers(source)&MappedTypeModifiersIncludeOptional == 0 {
 				templateType := r.c.getTemplateTypeFromMappedType(source)
 				indexedAccessType := r.c.getIndexedAccessType(target, r.c.getTypeParameterFromMappedType(source))
@@ -3733,8 +3883,6 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			}
 		}
 		if r.relation == r.c.comparableRelation && source.flags&TypeFlagsTypeParameter != 0 {
-			// This is a carve-out in comparability to essentially forbid comparing a type parameter with another type parameter
-			// unless one extends the other. (Remember: comparability is mostly bidirectional!)
 			if constraint := r.c.getConstraintOfTypeParameter(source); constraint != nil && someType(constraint, func(c *Type) bool { return c.flags&TypeFlagsTypeParameter != 0 }) {
 				return r.isRelatedTo(constraint, target, RecursionFlagsSource, false /*reportErrors*/)
 			}
@@ -3742,11 +3890,9 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 		}
 	case target.flags&TypeFlagsIndexedAccess != 0:
 		if source.flags&TypeFlagsIndexedAccess != 0 {
-			// Relate components directly before falling back to constraint relationships
-			// A type S[K] is related to a type T[J] if S is related to T and K is related to J.
-			result = r.isRelatedTo(source.AsIndexedAccessType().objectType, target.AsIndexedAccessType().objectType, RecursionFlagsBoth, reportErrors)
+			result = r.isRelatedTo(r.c.typeOf(source.AsIndexedAccessType().objectType), r.c.typeOf(target.AsIndexedAccessType().objectType), RecursionFlagsBoth, reportErrors)
 			if result != TernaryFalse {
-				result &= r.isRelatedTo(source.AsIndexedAccessType().indexType, target.AsIndexedAccessType().indexType, RecursionFlagsBoth, reportErrors)
+				result &= r.isRelatedTo(r.c.typeOf(source.AsIndexedAccessType().indexType), r.c.typeOf(target.AsIndexedAccessType().indexType), RecursionFlagsBoth, reportErrors)
 			}
 			if result != TernaryFalse {
 				return result
@@ -3755,11 +3901,9 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 				originalErrorChain = r.errorChain
 			}
 		}
-		// A type S is related to a type T[K] if S is related to C, where C is the base
-		// constraint of T[K] for writing.
 		if r.relation == r.c.assignableRelation || r.relation == r.c.comparableRelation {
-			objectType := target.AsIndexedAccessType().objectType
-			indexType := target.AsIndexedAccessType().indexType
+			objectType := r.c.typeOf(target.AsIndexedAccessType().objectType)
+			indexType := r.c.typeOf(target.AsIndexedAccessType().indexType)
 			baseObjectType := r.c.getBaseConstraintOrType(objectType)
 			baseIndexType := r.c.getBaseConstraintOrType(indexType)
 			if !r.c.isGenericObjectType(baseObjectType) && !r.c.isGenericIndexType(baseIndexType) {
@@ -3767,14 +3911,12 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 				constraint := r.c.getIndexedAccessTypeOrUndefined(baseObjectType, baseIndexType, accessFlags, nil, nil)
 				if constraint != nil {
 					if reportErrors && originalErrorChain != nil {
-						// create a new chain for the constraint error
 						r.restoreErrorState(saveErrorState)
 					}
 					result = r.isRelatedToEx(source, constraint, RecursionFlagsTarget, reportErrors, nil /*headMessage*/, intersectionState)
 					if result != TernaryFalse {
 						return result
 					}
-					// prefer the shorter chain of the constraint comparison chain, and the direct comparison chain
 					if reportErrors && originalErrorChain != nil && r.errorChain != nil {
 						if chainDepth(originalErrorChain) <= chainDepth(r.errorChain) {
 							r.errorChain = originalErrorChain
@@ -3787,45 +3929,30 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			originalErrorChain = nil
 		}
 	case target.flags&TypeFlagsIndex != 0:
-		targetType := target.AsIndexType().target
-		// A keyof S is related to a keyof T if T is related to S.
+		targetType := r.c.typeOf(target.AsIndexType().target)
 		if source.flags&TypeFlagsIndex != 0 {
-			result = r.isRelatedTo(targetType, source.AsIndexType().target, RecursionFlagsBoth, false /*reportErrors*/)
+			result = r.isRelatedTo(targetType, r.c.typeOf(source.AsIndexType().target), RecursionFlagsBoth, false /*reportErrors*/)
 			if result != TernaryFalse {
 				return result
 			}
 		}
 		if isTupleType(targetType) {
-			// An index type can have a tuple type target when the tuple type contains variadic elements.
-			// Check if the source is related to the known keys of the tuple type.
 			result = r.isRelatedTo(source, r.c.getKnownKeysOfTupleType(targetType), RecursionFlagsTarget, reportErrors)
 			if result != TernaryFalse {
 				return result
 			}
 		} else {
-			// A type S is assignable to keyof T if S is assignable to keyof C, where C is the
-			// simplified form of T or, if T doesn't simplify, the constraint of T.
 			constraint := r.c.getSimplifiedTypeOrConstraint(targetType)
 			if constraint != nil {
-				// We require Ternary.True here such that circular constraints don't cause
-				// false positives. For example, given 'T extends { [K in keyof T]: string }',
-				// 'keyof T' has itself as its constraint and produces a Ternary.Maybe when
-				// related to other types.
 				if r.isRelatedTo(source, r.c.getIndexTypeEx(constraint, target.AsIndexType().indexFlags|IndexFlagsNoReducibleCheck), RecursionFlagsTarget, reportErrors) == TernaryTrue {
 					return TernaryTrue
 				}
 			} else if r.c.isGenericMappedType(targetType) {
-				// generic mapped types that don't simplify or have a constraint still have a very simple set of keys we can compare against
-				// - their nameType or constraintType.
-				// In many ways, this comparison is a deferred version of what `getIndexTypeForMappedType` does to actually resolve the keys for _non_-generic types
 				nameType := r.c.getNameTypeFromMappedType(targetType)
 				constraintType := r.c.getConstraintTypeFromMappedType(targetType)
 				var targetKeys *Type
 				if nameType != nil && r.c.isMappedTypeWithKeyofConstraintDeclaration(targetType) {
-					// we need to get the apparent mappings and union them with the generic mappings, since some properties may be
-					// missing from the `constraintType` which will otherwise be mapped in the object
 					mappedKeys := r.c.getApparentMappedTypeKeys(nameType, targetType)
-					// We still need to include the non-apparent (and thus still generic) keys in the target side of the comparison (in case they're in the source side)
 					targetKeys = r.c.getUnionType([]*Type{mappedKeys, nameType})
 				} else if nameType != nil {
 					targetKeys = nameType
@@ -3838,21 +3965,16 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			}
 		}
 	case target.flags&TypeFlagsConditional != 0:
-		// If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
-		// conditional type and bail out with a Ternary.Maybe result.
 		if r.c.isDeeplyNestedType(target, r.targetStack, 10) {
 			return TernaryMaybe
 		}
 		c := target.AsConditionalType()
-		// We check for a relationship to a conditional type target only when the conditional type has no
-		// 'infer' positions, is not distributive or is distributive but doesn't reference the check type
-		// parameter in either of the result types, and the source isn't an instantiation of the same
-		// conditional type (as happens when computing variance).
-		if c.root.inferTypeParameters == nil && !r.c.isDistributionDependent(c.root) && !(source.flags&TypeFlagsConditional != 0 && source.AsConditionalType().root == c.root) {
-			// Check if the conditional is always true or always false but still deferred for distribution purposes.
-			skipTrue := !r.c.isTypeAssignableTo(r.c.getPermissiveInstantiation(c.checkType), r.c.getPermissiveInstantiation(c.extendsType))
-			skipFalse := !skipTrue && r.c.isTypeAssignableTo(r.c.getRestrictiveInstantiation(c.checkType), r.c.getRestrictiveInstantiation(c.extendsType))
-			// TODO: Find a nice way to include potential conditional type breakdowns in error output, if they seem good (they usually don't)
+		root := c.getRoot(r.c)
+		if root.inferTypeParameters.len == 0 && !r.c.isDistributionDependent(root) && !(source.flags&TypeFlagsConditional != 0 && source.AsConditionalType().root == c.root) {
+			checkType := r.c.typeOf(c.checkType)
+			extendsType := r.c.typeOf(c.extendsType)
+			skipTrue := !r.c.isTypeAssignableTo(r.c.getPermissiveInstantiation(checkType), r.c.getPermissiveInstantiation(extendsType))
+			skipFalse := !skipTrue && r.c.isTypeAssignableTo(r.c.getRestrictiveInstantiation(checkType), r.c.getRestrictiveInstantiation(extendsType))
 			if skipTrue {
 				result = TernaryTrue
 			} else {
@@ -3877,8 +3999,6 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 				}
 				return TernaryTrue
 			}
-			// Report unreliable variance for type variables referenced in template literal type placeholders.
-			// For example, `foo-${number}` is related to `foo-${string}` even though number isn't related to string.
 			r.c.instantiateType(source, r.c.reportUnreliableMapper)
 		}
 		if r.c.isTypeMatchedByTemplateLiteralType(source, target.AsTemplateLiteralType(), r.isRelatedToWorker) {
@@ -3891,14 +4011,11 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			}
 		}
 	case r.c.isGenericMappedType(target) && r.relation != r.c.identityRelation:
-		// Check if source type `S` is related to target type `{ [P in Q]: T }` or `{ [P in Q as R]: T}`.
-		keysRemapped := target.AsMappedType().declaration.NameType != nil
+		keysRemapped := r.c.nodeOf(target.AsMappedType().mdata(r.c).declaration).AsMappedTypeNode().NameType != nil
 		templateType := r.c.getTemplateTypeFromMappedType(target)
 		modifiers := getMappedTypeModifiers(target)
 		if modifiers&MappedTypeModifiersExcludeOptional == 0 {
-			// If the mapped type has shape `{ [P in Q]: T[P] }`,
-			// source `S` is related to target if `T` = `S`, i.e. `S` is related to `{ [P in Q]: S[P] }`.
-			if !keysRemapped && templateType.flags&TypeFlagsIndexedAccess != 0 && templateType.AsIndexedAccessType().objectType == source && templateType.AsIndexedAccessType().indexType == r.c.getTypeParameterFromMappedType(target) {
+			if !keysRemapped && templateType.flags&TypeFlagsIndexedAccess != 0 && templateType.AsIndexedAccessType().objectType == source.id && templateType.AsIndexedAccessType().indexType == r.c.getTypeParameterFromMappedType(target).id {
 				return TernaryTrue
 			}
 			if !r.c.isGenericMappedType(source) {
@@ -3927,8 +4044,8 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 					// Fastpath: When the template type has the form `Obj[P]` where `P` is the mapped type parameter, directly compare source `S` with `Obj`
 					// to avoid creating the (potentially very large) number of new intermediate types made by manufacturing `S[P]`.
 					nonNullComponent := r.c.extractTypesOfKind(templateType, ^TypeFlagsNullable)
-					if !keysRemapped && nonNullComponent.flags&TypeFlagsIndexedAccess != 0 && nonNullComponent.AsIndexedAccessType().indexType == typeParameter {
-						result = r.isRelatedTo(source, nonNullComponent.AsIndexedAccessType().objectType, RecursionFlagsTarget, reportErrors)
+					if !keysRemapped && nonNullComponent.flags&TypeFlagsIndexedAccess != 0 && nonNullComponent.AsIndexedAccessType().indexType == typeParameter.id {
+						result = r.isRelatedTo(source, r.c.typeOf(nonNullComponent.AsIndexedAccessType().objectType), RecursionFlagsTarget, reportErrors)
 						if result != TernaryFalse {
 							return result
 						}
@@ -3980,11 +4097,9 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 				return result
 			}
 			if r.c.isMappedTypeGenericIndexedAccess(source) {
-				// For an indexed access type { [P in K]: E}[X], above we have already explored an instantiation of E with X
-				// substituted for P. We also want to explore type { [P in K]: E }[C], where C is the constraint of X.
-				indexConstraint := r.c.getConstraintOfType(source.AsIndexedAccessType().indexType)
+				indexConstraint := r.c.getConstraintOfType(r.c.typeOf(source.AsIndexedAccessType().indexType))
 				if indexConstraint != nil {
-					result = r.isRelatedTo(r.c.getIndexedAccessType(source.AsIndexedAccessType().objectType, indexConstraint), target, RecursionFlagsSource, reportErrors)
+					result = r.isRelatedTo(r.c.getIndexedAccessType(r.c.typeOf(source.AsIndexedAccessType().objectType), indexConstraint), target, RecursionFlagsSource, reportErrors)
 					if result != TernaryFalse {
 						return result
 					}
@@ -3992,19 +4107,15 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			}
 		}
 	case source.flags&TypeFlagsIndex != 0:
-		isDeferredMappedIndex := r.c.shouldDeferIndexType(source.AsIndexType().target, source.AsIndexType().indexFlags) && source.AsIndexType().target.objectFlags&ObjectFlagsMapped != 0
+		sourceIndexTarget := r.c.typeOf(source.AsIndexType().target)
+		isDeferredMappedIndex := r.c.shouldDeferIndexType(sourceIndexTarget, source.AsIndexType().indexFlags) && sourceIndexTarget.objectFlags&ObjectFlagsMapped != 0
 		result = r.isRelatedTo(r.c.stringNumberSymbolType, target, RecursionFlagsSource, reportErrors && !isDeferredMappedIndex)
 		if result != TernaryFalse {
 			return result
 		}
 		if isDeferredMappedIndex {
-			mappedType := source.AsIndexType().target
+			mappedType := sourceIndexTarget
 			nameType := r.c.getNameTypeFromMappedType(mappedType)
-			// Unlike on the target side, on the source side we do *not* include the generic part of the `nameType`, since that comes from a
-			// (potentially anonymous) mapped type local type parameter, so that'd never assign outside the mapped type body, but we still want to
-			// allow assignments of index types of identical (or similar enough) mapped types.
-			// eg, `keyof {[X in keyof A]: Obj[X]}` should be assignable to `keyof {[Y in keyof A]: Tup[Y]}` because both map over the same set of keys (`keyof A`).
-			// Without this source-side breakdown, a `keyof {[X in keyof A]: Obj[X]}` style type won't be assignable to anything except itself, which is much too strict.
 			var sourceMappedKeys *Type
 			if nameType != nil && r.c.isMappedTypeWithKeyofConstraintDeclaration(mappedType) {
 				sourceMappedKeys = r.c.getApparentMappedTypeKeys(nameType, mappedType)
@@ -4019,31 +4130,27 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			}
 		}
 	case source.flags&TypeFlagsConditional != 0:
-		// If we reach 10 levels of nesting for the same conditional type, assume it is an infinitely expanding recursive
-		// conditional type and bail out with a Ternary.Maybe result.
 		if r.c.isDeeplyNestedType(source, r.sourceStack, 10) {
 			return TernaryMaybe
 		}
 		if target.flags&TypeFlagsConditional != 0 {
-			// The constituent types of an uninstantiated distributive conditional type reference the distributed
-			// form of the check type parameter. Normalize both sides to their non-distributed form such that the
-			// comparison doesn't depend on whether either side has been instantiated.
 			s := r.c.getNonDistributedConditionalType(source)
 			t := r.c.getNonDistributedConditionalType(target)
-			// Two conditional types 'T1 extends U1 ? X1 : Y1' and 'T2 extends U2 ? X2 : Y2' are related if
-			// one of T1 and T2 is related to the other, U1 and U2 are identical types, X1 is related to X2,
-			// and Y1 is related to Y2.
-			sourceParams := s.AsConditionalType().root.inferTypeParameters
-			sourceExtends := s.AsConditionalType().extendsType
+			sc := s.AsConditionalType()
+			tc := t.AsConditionalType()
+			sourceParams := r.c.typeIdSliceToTypes(sc.getRoot(r.c).inferTypeParameters)
+			sourceExtends := r.c.typeOf(sc.extendsType)
+			targetExtends := r.c.typeOf(tc.extendsType)
 			var mapper MapperId
 			if len(sourceParams) != 0 {
-				// If the source has infer type parameters, we instantiate them in the context of the target
 				ctx := r.c.newInferenceContext(sourceParams, nil /*signature*/, InferenceFlagsNone, r.isRelatedToWorker)
-				r.c.inferTypes(ctx.inferences, t.AsConditionalType().extendsType, sourceExtends, InferencePriorityNoConstraints|InferencePriorityAlwaysStrict, false)
+				r.c.inferTypes(ctx.inferences, targetExtends, sourceExtends, InferencePriorityNoConstraints|InferencePriorityAlwaysStrict, false)
 				sourceExtends = r.c.instantiateType(sourceExtends, ctx.mapper)
 				mapper = ctx.mapper
 			}
-			if r.c.isTypeIdenticalTo(sourceExtends, t.AsConditionalType().extendsType) && (r.isRelatedTo(s.AsConditionalType().checkType, t.AsConditionalType().checkType, RecursionFlagsBoth, false) != 0 || r.isRelatedTo(t.AsConditionalType().checkType, s.AsConditionalType().checkType, RecursionFlagsBoth, false) != 0) {
+			sCheck := r.c.typeOf(sc.checkType)
+			tCheck := r.c.typeOf(tc.checkType)
+			if r.c.isTypeIdenticalTo(sourceExtends, targetExtends) && (r.isRelatedTo(sCheck, tCheck, RecursionFlagsBoth, false) != 0 || r.isRelatedTo(tCheck, sCheck, RecursionFlagsBoth, false) != 0) {
 				result = r.isRelatedTo(r.c.instantiateType(r.c.getTrueTypeFromConditionalType(s), mapper), r.c.getTrueTypeFromConditionalType(t), RecursionFlagsBoth, reportErrors)
 				if result != TernaryFalse {
 					result &= r.isRelatedTo(r.c.getFalseTypeFromConditionalType(s), r.c.getFalseTypeFromConditionalType(t), RecursionFlagsBoth, reportErrors)
@@ -4053,8 +4160,6 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 				}
 			}
 		}
-		// conditionals can be related to one another via normal constraint, as, eg, `A extends B ? O : never` should be assignable to `O`
-		// when `O` is a conditional (`never` is trivially assignable to `O`, as is `O`!).
 		defaultConstraint := r.c.getDefaultConstraintOfConditionalType(source)
 		if defaultConstraint != nil {
 			result = r.isRelatedTo(defaultConstraint, target, RecursionFlagsSource, reportErrors)
@@ -4062,8 +4167,6 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 				return result
 			}
 		}
-		// conditionals aren't related to one another via distributive constraint as it is much too inaccurate and allows way
-		// more assignments than are desirable (since it maps the source check type to its constraint, it loses information).
 		if target.flags&TypeFlagsConditional == 0 && r.c.hasNonCircularBaseConstraint(source) {
 			distributiveConstraint := r.c.getConstraintOfDistributiveConditionalType(source)
 			if distributiveConstraint != nil {
@@ -4086,10 +4189,10 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 		}
 	case source.flags&TypeFlagsStringMapping != 0:
 		if target.flags&TypeFlagsStringMapping != 0 {
-			if source.AsStringMappingType().symbol != target.AsStringMappingType().symbol {
+			if source.symbol != target.symbol {
 				return TernaryFalse
 			}
-			result = r.isRelatedTo(source.AsStringMappingType().target, target.AsStringMappingType().target, RecursionFlagsBoth, reportErrors)
+			result = r.isRelatedTo(r.c.typeOf(source.AsStringMappingType().target), r.c.typeOf(target.AsStringMappingType().target), RecursionFlagsBoth, reportErrors)
 			if result != TernaryFalse {
 				return result
 			}
@@ -4123,23 +4226,15 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			return TernaryFalse
 		}
 		switch {
-		case source.objectFlags&ObjectFlagsReference != 0 && target.objectFlags&ObjectFlagsReference != 0 && source.Target() == target.Target() && !isTupleType(source) && !r.c.isMarkerType(source) && !r.c.isMarkerType(target):
-			// When strictNullChecks is disabled, the element type of the empty array literal is undefinedWideningType,
-			// and an empty array literal wouldn't be assignable to a `never[]` without this check.
+		case source.objectFlags&ObjectFlagsReference != 0 && target.objectFlags&ObjectFlagsReference != 0 && source.targetId() == target.targetId() && !isTupleType(source) && !r.c.isMarkerType(source) && !r.c.isMarkerType(target):
 			if r.c.isEmptyArrayLiteralType(source) {
 				return TernaryTrue
 			}
-			// We have type references to the same generic type, and the type references are not marker
-			// type references (which are intended by be compared structurally). Obtain the variance
-			// information for the type parameters and relate the type arguments accordingly.
-			variances := r.c.getVariances(source.Target())
-			// We return Ternary.Maybe for a recursive invocation of getVariances (signaled by emptyArray). This
-			// effectively means we measure variance only from type parameter occurrences that aren't nested in
-			// recursive instantiations of the generic type.
+			variances := r.c.getVariances(source.targetType(r.c))
 			if len(variances) == 0 {
 				return TernaryUnknown
 			}
-			varianceResult, ok := r.relateVariances(r.c.getTypeArguments(source), r.c.getTypeArguments(target), variances, reportErrors, intersectionState, saveErrorState, &varianceCheckFailed, &originalErrorChain)
+			varianceResult, ok := r.relateVariancesIds(r.c.getTypeArgumentIds(source), r.c.getTypeArgumentIds(target), variances, reportErrors, intersectionState, saveErrorState, &varianceCheckFailed, &originalErrorChain)
 			if ok {
 				return varianceResult
 			}
@@ -4408,27 +4503,30 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 	}
 	result := TernaryTrue
 	if isTupleType(target) {
+		targetTuple := target.targetTupleType(r.c)
+		targetTD := targetTuple.tdata(r.c)
 		if r.c.isArrayOrTupleType(source) {
-			if !target.TargetTupleType().readonly && (r.c.isReadonlyArrayType(source) || isTupleType(source) && source.TargetTupleType().readonly) {
+			if !targetTD.readonly && (r.c.isReadonlyArrayType(source) || isTupleType(source) && source.targetTupleType(r.c).tdata(r.c).readonly) {
 				return TernaryFalse
 			}
 			sourceArity := r.c.getTypeReferenceArity(source)
 			targetArity := r.c.getTypeReferenceArity(target)
 			var sourceRest bool
+			var sourceMinLength int
+			var sourceElemInfos []TupleElementInfo
 			if isTupleType(source) {
-				sourceRest = source.TargetTupleType().combinedFlags&ElementFlagsRest != 0
+				st := source.targetTupleType(r.c)
+				std := st.tdata(r.c)
+				sourceRest = std.combinedFlags&ElementFlagsRest != 0
+				sourceMinLength = int(std.minLength)
+				sourceElemInfos = st.elementInfos(r.c)
 			} else {
 				sourceRest = true
-			}
-			targetHasRestElement := target.TargetTupleType().combinedFlags&ElementFlagsRest != 0
-			targetHasVariableElement := target.TargetTupleType().combinedFlags&ElementFlagsVariable != 0
-			var sourceMinLength int
-			if isTupleType(source) {
-				sourceMinLength = source.TargetTupleType().minLength
-			} else {
 				sourceMinLength = 0
 			}
-			targetMinLength := target.TargetTupleType().minLength
+			targetHasRestElement := targetTD.combinedFlags&ElementFlagsRest != 0
+			targetHasVariableElement := targetTD.combinedFlags&ElementFlagsVariable != 0
+			targetMinLength := int(targetTD.minLength)
 			if !sourceRest && sourceArity < targetMinLength {
 				if reportErrors {
 					r.reportError(diagnostics.Source_has_0_element_s_but_target_requires_1, sourceArity, targetMinLength)
@@ -4453,13 +4551,14 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 			}
 			sourceTypeArguments := r.c.getTypeArguments(source)
 			targetTypeArguments := r.c.getTypeArguments(target)
-			targetStartCount := getStartElementCount(target.TargetTupleType(), ElementFlagsNonRest)
-			targetEndCount := getEndElementCount(target.TargetTupleType(), ElementFlagsNonRest)
+			targetStartCount := r.c.getStartElementCount(targetTuple, ElementFlagsNonRest)
+			targetEndCount := r.c.getEndElementCount(targetTuple, ElementFlagsNonRest)
+			targetElemInfos := targetTuple.elementInfos(r.c)
 			canExcludeDiscriminants := excludedProperties.Len() != 0
 			for sourcePosition := range sourceArity {
 				var sourceFlags ElementFlags
-				if isTupleType(source) {
-					sourceFlags = source.TargetTupleType().elementInfos[sourcePosition].flags
+				if sourceElemInfos != nil {
+					sourceFlags = sourceElemInfos[sourcePosition].flags
 				} else {
 					sourceFlags = ElementFlagsRest
 				}
@@ -4478,7 +4577,7 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 				}
 				targetFlags := ElementFlagsNone
 				if targetPosition >= 0 {
-					targetFlags = target.TargetTupleType().elementInfos[targetPosition].flags
+					targetFlags = targetElemInfos[targetPosition].flags
 				}
 				if targetFlags&ElementFlagsVariadic != 0 && sourceFlags&ElementFlagsVariadic == 0 {
 					if reportErrors {
@@ -4530,7 +4629,7 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 			}
 			return result
 		}
-		if target.TargetTupleType().combinedFlags&ElementFlagsVariable != 0 {
+		if targetTD.combinedFlags&ElementFlagsVariable != 0 {
 			return TernaryFalse
 		}
 	}
@@ -4554,9 +4653,14 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 	}
 	// We only call this for union target types when we're attempting to do excess property checking - in those cases, we want to get _all possible props_
 	// from the target union, across all members
-	properties := r.c.getPropertiesOfType(target)
+	propIds := r.c.getPropertyIdsOfType(target)
 	numericNamesOnly := isTupleType(source) && isTupleType(target)
-	for _, targetProp := range excludeProperties(properties, excludedProperties) {
+	hasExcluded := excludedProperties.Len() != 0
+	for _, pid := range propIds {
+		targetProp := r.c.symOf(pid)
+		if hasExcluded && excludedProperties.Has(targetProp.Name()) {
+			continue
+		}
 		if targetProp.Flags()&ast.SymbolFlagsPrototype == 0 && (!optionalsOnly || targetProp.Flags()&ast.SymbolFlagsOptional != 0) {
 			if numericNamesOnly {
 				name := targetProp.Name()
@@ -4657,13 +4761,15 @@ func (r *Relater) reportUnmatchedProperty(source *Type, target *Type, unmatchedP
 	if unmatchedProperty.ValueDeclaration() != nil &&
 		unmatchedProperty.ValueDeclaration().Name() != nil &&
 		ast.IsPrivateIdentifier(unmatchedProperty.ValueDeclaration().Name()) &&
-		source.symbol != nil &&
-		source.symbol.Flags()&ast.SymbolFlagsClass != 0 {
-		privateIdentifierDescription := unmatchedProperty.ValueDeclaration().Name().Text()
-		symbolTableKey := binder.GetSymbolNameForPrivateIdentifier(source.symbol, privateIdentifierDescription)
-		if r.c.getPropertyOfType(source, symbolTableKey) != nil {
-			r.reportError(diagnostics.Property_0_in_type_1_refers_to_a_different_member_that_cannot_be_accessed_from_within_type_2, privateIdentifierDescription, r.c.SymbolToString(source.symbol), r.c.SymbolToString(target.symbol))
-			return
+		source.symbol != NoSym {
+		sourceSym := source.getSymbol(r.c)
+		if sourceSym.Flags()&ast.SymbolFlagsClass != 0 {
+			privateIdentifierDescription := unmatchedProperty.ValueDeclaration().Name().Text()
+			symbolTableKey := binder.GetSymbolNameForPrivateIdentifier(sourceSym, privateIdentifierDescription)
+			if r.c.getPropertyOfType(source, symbolTableKey) != nil {
+				r.reportError(diagnostics.Property_0_in_type_1_refers_to_a_different_member_that_cannot_be_accessed_from_within_type_2, privateIdentifierDescription, r.c.SymbolToString(sourceSym), r.c.SymbolToString(target.getSymbol(r.c)))
+				return
+			}
 		}
 	}
 	props := r.c.getUnmatchedProperties(source, target, requireOptionalProperties, false /*matchDiscriminantProperties*/)
@@ -4695,7 +4801,7 @@ func (r *Relater) tryElaborateArrayLikeErrors(source *Type, target *Type, report
 	 * - If the source an array then skip property elaborations if the target is a tuple.
 	 */
 	if isTupleType(source) {
-		if source.TargetTupleType().readonly && r.c.isMutableArrayOrTuple(target) {
+		if source.targetTupleType(r.c).tdata(r.c).readonly && r.c.isMutableArrayOrTuple(target) {
 			if reportErrors {
 				r.reportError(diagnostics.The_type_0_is_readonly_and_cannot_be_assigned_to_the_mutable_type_1, r.c.TypeToString(source), r.c.TypeToString(target))
 			}
@@ -4728,6 +4834,27 @@ func (r *Relater) propertiesIdenticalTo(source *Type, target *Type, excludedProp
 	if source.flags&TypeFlagsObject == 0 || target.flags&TypeFlagsObject == 0 {
 		return TernaryFalse
 	}
+	sourceIds := r.c.getPropertyIdsOfObjectType(source)
+	targetIds := r.c.getPropertyIdsOfObjectType(target)
+	if excludedProperties.Len() == 0 {
+		if len(sourceIds) != len(targetIds) {
+			return TernaryFalse
+		}
+		result := TernaryTrue
+		for _, pid := range sourceIds {
+			sourceProp := r.c.symOf(pid)
+			targetProp := r.c.getPropertyOfObjectTypeAtom(target, sourceProp.NameAtom())
+			if targetProp == nil {
+				return TernaryFalse
+			}
+			related := r.c.compareProperties(sourceProp, targetProp, r.isRelatedToSimple)
+			if related == TernaryFalse {
+				return TernaryFalse
+			}
+			result &= related
+		}
+		return result
+	}
 	sourceProperties := excludeProperties(r.c.getPropertiesOfObjectType(source), excludedProperties)
 	targetProperties := excludeProperties(r.c.getPropertiesOfObjectType(target), excludedProperties)
 	if len(sourceProperties) != len(targetProperties) {
@@ -4752,63 +4879,54 @@ func (r *Relater) signaturesRelatedTo(source *Type, target *Type, kind Signature
 	if r.relation == r.c.identityRelation {
 		return r.signaturesIdenticalTo(source, target, kind)
 	}
-	// With respect to signatures, the anyFunctionType wildcard is a subtype of every other function type.
 	if source == r.c.anyFunctionType {
 		return TernaryTrue
 	}
 	if target == r.c.anyFunctionType {
 		return TernaryFalse
 	}
-	sourceSignatures := r.c.getSignaturesOfType(source, kind)
-	targetSignatures := r.c.getSignaturesOfType(target, kind)
-	if kind == SignatureKindConstruct && len(sourceSignatures) != 0 && len(targetSignatures) != 0 {
-		sourceIsAbstract := sourceSignatures[0].flags&SignatureFlagsAbstract != 0
-		targetIsAbstract := targetSignatures[0].flags&SignatureFlagsAbstract != 0
+	sourceSigIds := r.c.getSignatureIdsOfType(source, kind)
+	targetSigIds := r.c.getSignatureIdsOfType(target, kind)
+	if len(targetSigIds) == 0 {
+		return TernaryTrue
+	}
+	if kind == SignatureKindConstruct && len(sourceSigIds) != 0 {
+		s0 := r.c.sigOf(sourceSigIds[0])
+		t0 := r.c.sigOf(targetSigIds[0])
+		sourceIsAbstract := s0.flags&SignatureFlagsAbstract != 0
+		targetIsAbstract := t0.flags&SignatureFlagsAbstract != 0
 		if sourceIsAbstract && !targetIsAbstract {
-			// An abstract constructor type is not assignable to a non-abstract constructor type
-			// as it would otherwise be possible to new an abstract class. Note that the assignability
-			// check we perform for an extends clause excludes construct signatures from the target,
-			// so this check never proceeds.
 			if reportErrors {
 				r.reportError(diagnostics.Cannot_assign_an_abstract_constructor_type_to_a_non_abstract_constructor_type)
 			}
 			return TernaryFalse
 		}
-		if !r.constructorVisibilitiesAreCompatible(sourceSignatures[0], targetSignatures[0], reportErrors) {
+		if !r.constructorVisibilitiesAreCompatible(s0, t0, reportErrors) {
 			return TernaryFalse
 		}
 	}
 	result := TernaryTrue
 	switch {
 	case source.objectFlags&ObjectFlagsInstantiated != 0 && target.objectFlags&ObjectFlagsInstantiated != 0 && source.symbol == target.symbol ||
-		source.objectFlags&ObjectFlagsReference != 0 && target.objectFlags&ObjectFlagsReference != 0 && source.Target() == target.Target():
-		// We have instantiations of the same anonymous type (which typically will be the type of a
-		// method). Simply do a pairwise comparison of the signatures in the two signature lists instead
-		// of the much more expensive N * M comparison matrix we explore below. We erase type parameters
-		// as they are known to always be the same.
-		for i := range targetSignatures {
-			related := r.signatureRelatedTo(sourceSignatures[i], targetSignatures[i], true /*erase*/, reportErrors, intersectionState)
+		source.objectFlags&ObjectFlagsReference != 0 && target.objectFlags&ObjectFlagsReference != 0 && source.targetId() == target.targetId():
+		for i := range targetSigIds {
+			related := r.signatureRelatedTo(r.c.sigOf(sourceSigIds[i]), r.c.sigOf(targetSigIds[i]), true /*erase*/, reportErrors, intersectionState)
 			if related == TernaryFalse {
 				return TernaryFalse
 			}
 			result &= related
 		}
-	case len(sourceSignatures) == 1 && len(targetSignatures) == 1:
-		// For simple functions (functions with a single signature) we only erase type parameters for
-		// the comparable relation. Otherwise, if the source signature is generic, we instantiate it
-		// in the context of the target signature before checking the relationship. Ideally we'd do
-		// this regardless of the number of signatures, but the potential costs are prohibitive due
-		// to the quadratic nature of the logic below.
+	case len(sourceSigIds) == 1 && len(targetSigIds) == 1:
 		eraseGenerics := r.relation == r.c.comparableRelation
-		result = r.signatureRelatedTo(sourceSignatures[0], targetSignatures[0], eraseGenerics, reportErrors, intersectionState)
+		result = r.signatureRelatedTo(r.c.sigOf(sourceSigIds[0]), r.c.sigOf(targetSigIds[0]), eraseGenerics, reportErrors, intersectionState)
 	default:
 	outer:
-		for _, t := range targetSignatures {
+		for _, tid := range targetSigIds {
+			t := r.c.sigOf(tid)
 			saveErrorState := r.getErrorState()
-			// Only elaborate errors from the first failure
 			shouldElaborateErrors := reportErrors
-			for _, s := range sourceSignatures {
-				related := r.signatureRelatedTo(s, t, true /*erase*/, shouldElaborateErrors, intersectionState)
+			for _, sid := range sourceSigIds {
+				related := r.signatureRelatedTo(r.c.sigOf(sid), t, true /*erase*/, shouldElaborateErrors, intersectionState)
 				if related != TernaryFalse {
 					result &= related
 					r.restoreErrorState(saveErrorState)
@@ -4826,11 +4944,11 @@ func (r *Relater) signaturesRelatedTo(source *Type, target *Type, kind Signature
 }
 
 func (r *Relater) constructorVisibilitiesAreCompatible(sourceSignature *Signature, targetSignature *Signature, reportErrors bool) bool {
-	if sourceSignature.declaration == nil || targetSignature.declaration == nil {
+	if sourceSignature.declaration == 0 || targetSignature.declaration == 0 {
 		return true
 	}
-	sourceAccessibility := sourceSignature.declaration.ModifierFlags() & ast.ModifierFlagsNonPublicAccessibilityModifier
-	targetAccessibility := targetSignature.declaration.ModifierFlags() & ast.ModifierFlagsNonPublicAccessibilityModifier
+	sourceAccessibility := sourceSignature.getDeclaration(r.c).ModifierFlags() & ast.ModifierFlagsNonPublicAccessibilityModifier
+	targetAccessibility := targetSignature.getDeclaration(r.c).ModifierFlags() & ast.ModifierFlagsNonPublicAccessibilityModifier
 	// A public, protected and private signature is assignable to a private signature.
 	if targetAccessibility == ast.ModifierFlagsPrivate {
 		return true
@@ -4869,14 +4987,14 @@ func (r *Relater) signatureRelatedTo(source *Signature, target *Signature, erase
 }
 
 func (r *Relater) signaturesIdenticalTo(source *Type, target *Type, kind SignatureKind) Ternary {
-	sourceSignatures := r.c.getSignaturesOfType(source, kind)
-	targetSignatures := r.c.getSignaturesOfType(target, kind)
-	if len(sourceSignatures) != len(targetSignatures) {
+	sourceSigIds := r.c.getSignatureIdsOfType(source, kind)
+	targetSigIds := r.c.getSignatureIdsOfType(target, kind)
+	if len(sourceSigIds) != len(targetSigIds) {
 		return TernaryFalse
 	}
 	result := TernaryTrue
-	for i := range sourceSignatures {
-		related := r.c.compareSignaturesIdentical(sourceSignatures[i], targetSignatures[i], false /*partialMatch*/, false /*ignoreThisTypes*/, false /*ignoreReturnTypes*/, r.isRelatedToSimple)
+	for i := range sourceSigIds {
+		related := r.c.compareSignaturesIdentical(r.c.sigOf(sourceSigIds[i]), r.c.sigOf(targetSigIds[i]), false /*partialMatch*/, false /*ignoreThisTypes*/, false /*ignoreReturnTypes*/, r.isRelatedToSimple)
 		if related == 0 {
 			return TernaryFalse
 		}
@@ -4890,15 +5008,16 @@ func (r *Relater) indexSignaturesRelatedTo(source *Type, target *Type, sourceIsP
 		return r.indexSignaturesIdenticalTo(source, target)
 	}
 	indexInfos := r.c.getIndexInfosOfType(target)
-	targetHasStringIndex := core.Some(indexInfos, func(info *IndexInfo) bool { return info.keyType == r.c.stringType })
+	targetHasStringIndex := core.Some(indexInfos, func(info *IndexInfo) bool { return info.keyType == r.c.stringType.id })
 	result := TernaryTrue
 	for _, targetInfo := range indexInfos {
 		var related Ternary
+		targetValType := r.c.typeOf(targetInfo.valueType)
 		switch {
-		case r.relation != r.c.strictSubtypeRelation && !sourceIsPrimitive && targetHasStringIndex && targetInfo.valueType.flags&TypeFlagsAny != 0:
+		case r.relation != r.c.strictSubtypeRelation && !sourceIsPrimitive && targetHasStringIndex && targetValType.flags&TypeFlagsAny != 0:
 			related = TernaryTrue
 		case r.c.isGenericMappedType(source) && targetHasStringIndex:
-			related = r.isRelatedTo(r.c.getTemplateTypeFromMappedType(source), targetInfo.valueType, RecursionFlagsBoth, reportErrors)
+			related = r.isRelatedTo(r.c.getTemplateTypeFromMappedType(source), targetValType, RecursionFlagsBoth, reportErrors)
 		default:
 			related = r.typeRelatedToIndexInfo(source, targetInfo, reportErrors, intersectionState)
 		}
@@ -4911,39 +5030,36 @@ func (r *Relater) indexSignaturesRelatedTo(source *Type, target *Type, sourceIsP
 }
 
 func (r *Relater) typeRelatedToIndexInfo(source *Type, targetInfo *IndexInfo, reportErrors bool, intersectionState IntersectionState) Ternary {
-	sourceInfo := r.c.getApplicableIndexInfo(source, targetInfo.keyType)
+	targetKeyType := r.c.typeOf(targetInfo.keyType)
+	sourceInfo := r.c.getApplicableIndexInfo(source, targetKeyType)
 	if sourceInfo != nil {
 		return r.indexInfoRelatedTo(sourceInfo, targetInfo, reportErrors, intersectionState)
 	}
-	// Intersection constituents are never considered to have an inferred index signature. Also, in the strict subtype relation,
-	// only fresh object literals are considered to have inferred index signatures. This ensures { [x: string]: xxx } <: {} but
-	// not vice-versa. Without this rule, those types would be mutual strict subtypes.
 	if intersectionState&IntersectionStateSource == 0 && (r.relation != r.c.strictSubtypeRelation || source.objectFlags&ObjectFlagsFreshLiteral != 0) && r.c.isObjectTypeWithInferableIndex(source) {
 		return r.membersRelatedToIndexInfo(source, targetInfo, reportErrors, intersectionState)
 	}
 	if reportErrors {
-		r.reportError(diagnostics.Index_signature_for_type_0_is_missing_in_type_1, r.c.TypeToString(targetInfo.keyType), r.c.TypeToString(source))
+		r.reportError(diagnostics.Index_signature_for_type_0_is_missing_in_type_1, r.c.TypeToString(targetKeyType), r.c.TypeToString(source))
 	}
 	return TernaryFalse
 }
 
-// Return true if the type was inferred from
-//   - an object literal, object type literal, enum type, or a value module and has no call or construct signatures, or
-//   - a JS expando object literal or a rest type, or
-//   - a reverse mapped type with a source for which one of the above is true.
 func (c *Checker) isObjectTypeWithInferableIndex(t *Type) bool {
 	if t.flags&TypeFlagsIntersection != 0 {
-		return core.Every(t.Types(), c.isObjectTypeWithInferableIndex)
+		return c.everyTypeId(t.TypeIds(c), c.isObjectTypeWithInferableIndex)
 	}
-	return t.symbol != nil &&
-		t.symbol.Flags()&(ast.SymbolFlagsObjectLiteral|ast.SymbolFlagsTypeLiteral|ast.SymbolFlagsEnum|ast.SymbolFlagsValueModule) != 0 && t.symbol.Flags()&ast.SymbolFlagsClass == 0 && !c.typeHasCallOrConstructSignatures(t) ||
-		t.objectFlags&(ObjectFlagsJSLiteral|ObjectFlagsObjectRestType) != 0 ||
-		t.objectFlags&ObjectFlagsReverseMapped != 0 && c.isObjectTypeWithInferableIndex(t.AsReverseMappedType().source)
+	if sym := t.getSymbol(c); sym != nil &&
+		sym.Flags()&(ast.SymbolFlagsObjectLiteral|ast.SymbolFlagsTypeLiteral|ast.SymbolFlagsEnum|ast.SymbolFlagsValueModule) != 0 && sym.Flags()&ast.SymbolFlagsClass == 0 && !c.typeHasCallOrConstructSignatures(t) {
+		return true
+	}
+	return t.objectFlags&(ObjectFlagsJSLiteral|ObjectFlagsObjectRestType) != 0 ||
+		t.objectFlags&ObjectFlagsReverseMapped != 0 && c.isObjectTypeWithInferableIndex(c.typeOf(t.AsReverseMappedType().source))
 }
 
 func (r *Relater) membersRelatedToIndexInfo(source *Type, targetInfo *IndexInfo, reportErrors bool, intersectionState IntersectionState) Ternary {
 	result := TernaryTrue
-	keyType := targetInfo.keyType
+	keyType := r.c.typeOf(targetInfo.keyType)
+	targetValType := r.c.typeOf(targetInfo.valueType)
 	var props []*ast.Symbol
 	if source.flags&TypeFlagsIntersection != 0 {
 		props = r.c.getPropertiesOfUnionOrIntersectionType(source)
@@ -4951,7 +5067,6 @@ func (r *Relater) membersRelatedToIndexInfo(source *Type, targetInfo *IndexInfo,
 		props = r.c.getPropertiesOfObjectType(source)
 	}
 	for _, prop := range props {
-		// Skip over ignored JSX and symbol-named members
 		if isIgnoredJsxProperty(source, prop) {
 			continue
 		}
@@ -4963,7 +5078,7 @@ func (r *Relater) membersRelatedToIndexInfo(source *Type, targetInfo *IndexInfo,
 			} else {
 				t = r.c.getTypeWithFacts(propType, TypeFactsNEUndefined)
 			}
-			related := r.isRelatedToEx(t, targetInfo.valueType, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
+			related := r.isRelatedToEx(t, targetValType, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
 			if related == TernaryFalse {
 				if reportErrors {
 					r.reportError(diagnostics.Property_0_is_incompatible_with_index_signature, r.c.symbolToString(prop))
@@ -4974,7 +5089,7 @@ func (r *Relater) membersRelatedToIndexInfo(source *Type, targetInfo *IndexInfo,
 		}
 	}
 	for _, info := range r.c.getIndexInfosOfType(source) {
-		if r.c.isApplicableIndexType(info.keyType, keyType) {
+		if r.c.isApplicableIndexType(r.c.typeOf(info.keyType), keyType) {
 			related := r.indexInfoRelatedTo(info, targetInfo, reportErrors, intersectionState)
 			if !(related != 0) {
 				return TernaryFalse
@@ -4986,12 +5101,12 @@ func (r *Relater) membersRelatedToIndexInfo(source *Type, targetInfo *IndexInfo,
 }
 
 func (r *Relater) indexInfoRelatedTo(sourceInfo *IndexInfo, targetInfo *IndexInfo, reportErrors bool, intersectionState IntersectionState) Ternary {
-	related := r.isRelatedToEx(sourceInfo.valueType, targetInfo.valueType, RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
+	related := r.isRelatedToEx(r.c.typeOf(sourceInfo.valueType), r.c.typeOf(targetInfo.valueType), RecursionFlagsBoth, reportErrors, nil /*headMessage*/, intersectionState)
 	if related == TernaryFalse && reportErrors {
 		if sourceInfo.keyType == targetInfo.keyType {
-			r.reportError(diagnostics.X_0_index_signatures_are_incompatible, r.c.TypeToString(sourceInfo.keyType))
+			r.reportError(diagnostics.X_0_index_signatures_are_incompatible, r.c.TypeToString(r.c.typeOf(sourceInfo.keyType)))
 		} else {
-			r.reportError(diagnostics.X_0_and_1_index_signatures_are_incompatible, r.c.TypeToString(sourceInfo.keyType), r.c.TypeToString(targetInfo.keyType))
+			r.reportError(diagnostics.X_0_and_1_index_signatures_are_incompatible, r.c.TypeToString(r.c.typeOf(sourceInfo.keyType)), r.c.TypeToString(r.c.typeOf(targetInfo.keyType)))
 		}
 	}
 	return related
@@ -5004,8 +5119,8 @@ func (r *Relater) indexSignaturesIdenticalTo(source *Type, target *Type) Ternary
 		return TernaryFalse
 	}
 	for _, targetInfo := range targetInfos {
-		sourceInfo := r.c.getIndexInfoOfType(source, targetInfo.keyType)
-		if !(sourceInfo != nil && r.isRelatedTo(sourceInfo.valueType, targetInfo.valueType, RecursionFlagsBoth, false) != TernaryFalse && sourceInfo.isReadonly == targetInfo.isReadonly) {
+		sourceInfo := r.c.getIndexInfoOfType(source, r.c.typeOf(targetInfo.keyType))
+		if !(sourceInfo != nil && r.isRelatedTo(r.c.typeOf(sourceInfo.valueType), r.c.typeOf(targetInfo.valueType), RecursionFlagsBoth, false) != TernaryFalse && sourceInfo.isReadonly == targetInfo.isReadonly) {
 			return TernaryFalse
 		}
 	}
@@ -5015,10 +5130,10 @@ func (r *Relater) indexSignaturesIdenticalTo(source *Type, target *Type) Ternary
 func (r *Relater) reportErrorResults(originalSource *Type, originalTarget *Type, source *Type, target *Type, headMessage *diagnostics.Message) {
 	sourceHasBase := r.c.getSingleBaseForNonAugmentingSubtype(originalSource) != nil
 	targetHasBase := r.c.getSingleBaseForNonAugmentingSubtype(originalTarget) != nil
-	if originalSource.alias != nil || sourceHasBase {
+	if originalSource.alias != 0 || sourceHasBase {
 		source = originalSource
 	}
-	if originalTarget.alias != nil || targetHasBase {
+	if originalTarget.alias != 0 || targetHasBase {
 		target = originalTarget
 	}
 	if source.flags&TypeFlagsObject != 0 && target.flags&TypeFlagsObject != 0 {
@@ -5027,13 +5142,13 @@ func (r *Relater) reportErrorResults(originalSource *Type, originalTarget *Type,
 	switch {
 	case source.flags&TypeFlagsObject != 0 && target.flags&TypeFlagsPrimitive != 0:
 		r.tryElaborateErrorsForPrimitivesAndObjects(source, target)
-	case source.symbol != nil && source.flags&TypeFlagsObject != 0 && r.c.globalObjectType == source:
+	case source.symbol != NoSym && source.flags&TypeFlagsObject != 0 && r.c.globalObjectType == source:
 		r.reportError(diagnostics.The_Object_type_is_assignable_to_very_few_other_types_Did_you_mean_to_use_the_any_type_instead)
 	case source.objectFlags&ObjectFlagsJsxAttributes != 0 && target.flags&TypeFlagsIntersection != 0:
-		targetTypes := target.Types()
+		targetIds := target.TypeIds(r.c)
 		intrinsicAttributes := r.c.getJsxType(JsxNames.IntrinsicAttributes, r.errorNode)
 		intrinsicClassAttributes := r.c.getJsxType(JsxNames.IntrinsicClassAttributes, r.errorNode)
-		if !r.c.isErrorType(intrinsicAttributes) && !r.c.isErrorType(intrinsicClassAttributes) && (slices.Contains(targetTypes, intrinsicAttributes) || slices.Contains(targetTypes, intrinsicClassAttributes)) {
+		if !r.c.isErrorType(intrinsicAttributes) && !r.c.isErrorType(intrinsicClassAttributes) && (slices.Contains(targetIds, intrinsicAttributes.id) || slices.Contains(targetIds, intrinsicClassAttributes.id)) {
 			return
 		}
 	case originalTarget.flags&TypeFlagsIntersection != 0 && originalTarget.objectFlags&ObjectFlagsIsNeverIntersection != 0:
@@ -5048,12 +5163,12 @@ func (r *Relater) reportErrorResults(originalSource *Type, originalTarget *Type,
 		}
 	}
 	r.reportRelationError(headMessage, source, target)
-	if source.flags&TypeFlagsTypeParameter != 0 && source.symbol != nil && len(source.symbol.Declarations()) != 0 && r.c.getConstraintOfType(source) == nil {
+	if source.flags&TypeFlagsTypeParameter != 0 && source.symbol != NoSym && len(source.getSymbol(r.c).Declarations()) != 0 && r.c.getConstraintOfType(source) == nil {
 		syntheticParam := r.c.cloneTypeParameter(source)
-		syntheticParam.AsTypeParameter().constraint = r.c.instantiateType(target, r.c.newSimpleTypeMapper(source, syntheticParam))
+		syntheticParam.AsTypeParameter().constraint = typeIdOf(r.c.instantiateType(target, r.c.newSimpleTypeMapper(source, syntheticParam)))
 		if r.c.hasNonCircularBaseConstraint(syntheticParam) {
 			targetConstraintString := r.c.TypeToString(target)
-			r.relatedInfo = append(r.relatedInfo, NewDiagnosticForNode(source.symbol.Declarations()[0], diagnostics.This_type_parameter_might_need_an_extends_0_constraint, targetConstraintString))
+			r.relatedInfo = append(r.relatedInfo, NewDiagnosticForNode(source.getSymbol(r.c).Declarations()[0], diagnostics.This_type_parameter_might_need_an_extends_0_constraint, targetConstraintString))
 		}
 	}
 }
@@ -5062,23 +5177,20 @@ func (r *Relater) reportRelationError(message *diagnostics.Message, source *Type
 	sourceType, targetType := r.c.getTypeNamesForErrorDisplay(source, target)
 	generalizedSource := source
 	generalizedSourceType := sourceType
-	// Don't generalize on 'never' - we really want the original type
-	// to be displayed for use-cases like 'assertNever'.
 	if target.flags&TypeFlagsNever == 0 && isLiteralType(source) && !r.c.typeCouldHaveTopLevelSingletonTypes(target) {
 		generalizedSource = r.c.getBaseTypeOfLiteralType(source)
 		generalizedSourceType = r.c.getTypeNameForErrorDisplay(generalizedSource)
 	}
-	// If `target` is of indexed access type (and `source` it is not), we use the object type of `target` for better error reporting
 	var targetFlags TypeFlags
 	if target.flags&TypeFlagsIndexedAccess != 0 && source.flags&TypeFlagsIndexedAccess == 0 {
-		targetFlags = target.AsIndexedAccessType().objectType.flags
+		targetFlags = r.c.typeOf(target.AsIndexedAccessType().objectType).flags
 	} else {
 		targetFlags = target.flags
 	}
 	if targetFlags&TypeFlagsTypeParameter != 0 && target != r.c.markerSuperTypeForCheck && target != r.c.markerSubTypeForCheck {
 		constraint := r.c.getBaseConstraintOfType(target)
 		switch {
-		case IsDistributedTypeParameter(target) && r.c.isTypeAssignableTo(generalizedSource, target.AsTypeParameter().constraint):
+		case IsDistributedTypeParameter(target) && r.c.isTypeAssignableTo(generalizedSource, r.c.typeOf(target.AsTypeParameter().constraint)):
 			r.reportError(diagnostics.X_0_is_only_assignable_to_the_non_distributed_1_but_1_has_been_distributed_here, generalizedSourceType, targetType)
 		case constraint != nil && r.c.isTypeAssignableTo(generalizedSource, constraint):
 			r.reportError(diagnostics.X_0_is_assignable_to_the_constraint_of_type_1_but_1_could_be_instantiated_with_a_different_subtype_of_constraint_2, generalizedSourceType, targetType, r.c.TypeToString(constraint))
@@ -5273,15 +5385,15 @@ func chainDepth(chain *ErrorChain) int {
 func (c *Checker) isTypeDerivedFrom(source *Type, target *Type) bool {
 	switch {
 	case source.flags&TypeFlagsUnion != 0:
-		return core.Every(source.AsUnionType().types, func(t *Type) bool {
+		return c.everyTypeId(source.AsUnionType().TypeIds(c), func(t *Type) bool {
 			return c.isTypeDerivedFrom(t, target)
 		})
 	case target.flags&TypeFlagsUnion != 0:
-		return core.Some(target.AsUnionType().types, func(t *Type) bool {
+		return c.someTypeId(target.AsUnionType().TypeIds(c), func(t *Type) bool {
 			return c.isTypeDerivedFrom(source, t)
 		})
 	case source.flags&TypeFlagsIntersection != 0:
-		return core.Some(source.AsIntersectionType().types, func(t *Type) bool {
+		return c.someTypeId(source.AsIntersectionType().TypeIds(c), func(t *Type) bool {
 			return c.isTypeDerivedFrom(t, target)
 		})
 	case source.flags&TypeFlagsInstantiableNonPrimitive != 0:
@@ -5302,7 +5414,12 @@ func (c *Checker) isTypeDerivedFrom(source *Type, target *Type) bool {
 }
 
 func (c *Checker) isDistributionDependent(root *ConditionalRoot) bool {
-	return root.isDistributive && (c.isTypeParameterPossiblyReferenced(root.checkType, root.node.TrueType) || c.isTypeParameterPossiblyReferenced(root.checkType, root.node.FalseType))
+	if !root.isDistributive {
+		return false
+	}
+	checkType := c.typeOf(root.checkType)
+	node := root.getNode(c).AsConditionalTypeNode()
+	return c.isTypeParameterPossiblyReferenced(checkType, node.TrueType) || c.isTypeParameterPossiblyReferenced(checkType, node.FalseType)
 }
 
 func (r *Relater) traceUnionsOrIntersectionsTooLarge(source *Type, target *Type) {
@@ -5315,8 +5432,8 @@ func (r *Relater) traceUnionsOrIntersectionsTooLarge(source *Type, target *Type)
 			// There's a fast path for comparing primitive unions
 			return
 		}
-		sourceSize := len(source.Types())
-		targetSize := len(target.Types())
+		sourceSize := source.TypeCount()
+		targetSize := target.TypeCount()
 		if sourceSize*targetSize > 1_000_000 {
 			tr.Instant(tracing.PhaseCheckTypes, "traceUnionsOrIntersectionsTooLarge_DepthLimit", map[string]any{"sourceId": source.id, "sourceSize": sourceSize, "targetId": target.id, "targetSize": targetSize})
 		}

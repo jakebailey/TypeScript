@@ -127,7 +127,8 @@ func (b *NodeBuilderImpl) expandClassDecl(symbol *ast.Symbol) *ast.Node {
 	classType := b.ch.getTypeWithThisArgument(declaredType, nil, false)
 	baseTypes := b.ch.getBaseTypes(b.ch.getTargetType(classType))
 	staticType := b.ch.getTypeOfSymbol(symbol)
-	isClass := staticType.symbol != nil && staticType.symbol.ValueDeclaration() != nil && ast.IsClassLike(staticType.symbol.ValueDeclaration())
+	staticSym := staticType.getSymbol(b.ch)
+	isClass := staticSym != nil && staticSym.ValueDeclaration() != nil && ast.IsClassLike(staticSym.ValueDeclaration())
 	var staticBaseType *Type
 	if isClass {
 		staticBaseType = b.ch.getBaseConstructorTypeOfClass(declaredType)
@@ -263,7 +264,7 @@ func (b *NodeBuilderImpl) expandInterfaceDecl(symbol *ast.Symbol) *ast.Node {
 		members = append(members, b.signatureToSignatureDeclarationHelper(sig, ast.KindCallSignature, nil))
 	}
 	// Properties, filtering inherited
-	filteredProps := b.filterInheritedProperties(interfaceType, baseTypes, resolved.getProperties())
+	filteredProps := b.filterInheritedProperties(interfaceType, baseTypes, resolved.getProperties(b.ch))
 	members = b.serializePropertiesWithTruncation(filteredProps, members)
 
 	// Heritage clauses
@@ -327,7 +328,7 @@ func (b *NodeBuilderImpl) serializeConstructors(staticType *Type, staticBaseType
 	signatures := b.ch.getSignaturesOfType(staticType, SignatureKindConstruct)
 	if staticBaseType != nil {
 		baseSigs := b.ch.getSignaturesOfType(staticBaseType, SignatureKindConstruct)
-		if len(baseSigs) == 0 && core.Every(signatures, func(sig *Signature) bool { return len(sig.parameters) == 0 }) {
+		if len(baseSigs) == 0 && core.Every(signatures, func(sig *Signature) bool { return sig.paramCount() == 0 }) {
 			return nil
 		}
 		if len(baseSigs) == len(signatures) {
@@ -344,8 +345,8 @@ func (b *NodeBuilderImpl) serializeConstructors(staticType *Type, staticBaseType
 		}
 		var privateProtected ast.ModifierFlags
 		for _, sig := range signatures {
-			if sig.declaration != nil {
-				privateProtected |= sig.declaration.ModifierFlags() & (ast.ModifierFlagsPrivate | ast.ModifierFlagsProtected)
+			if decl := sig.getDeclaration(b.ch); decl != nil {
+				privateProtected |= decl.ModifierFlags() & (ast.ModifierFlagsPrivate | ast.ModifierFlagsProtected)
 			}
 		}
 		if privateProtected != 0 {
@@ -354,7 +355,7 @@ func (b *NodeBuilderImpl) serializeConstructors(staticType *Type, staticBaseType
 				nil, b.f.NewNodeList(nil), nil, nil, nil,
 			)}
 		}
-	} else if core.Every(signatures, func(sig *Signature) bool { return len(sig.parameters) == 0 }) {
+	} else if core.Every(signatures, func(sig *Signature) bool { return sig.paramCount() == 0 }) {
 		return nil
 	}
 	var result []*ast.Node
@@ -370,8 +371,8 @@ func (b *NodeBuilderImpl) serializeIndexSignaturesOfType(input *Type, baseType *
 	var result []*ast.Node
 	for _, info := range b.ch.getIndexInfosOfType(input) {
 		if baseType != nil {
-			baseInfo := b.ch.getIndexInfoOfType(baseType, info.keyType)
-			if baseInfo != nil && b.ch.isTypeIdenticalTo(info.valueType, baseInfo.valueType) {
+			baseInfo := b.ch.getIndexInfoOfType(baseType, b.ch.typeOf(info.keyType))
+			if baseInfo != nil && b.ch.isTypeIdenticalTo(b.ch.typeOf(info.valueType), b.ch.typeOf(baseInfo.valueType)) {
 				continue
 			}
 		}
@@ -580,7 +581,7 @@ func (b *NodeBuilderImpl) filterInheritedProperties(t *Type, baseTypes []*Type, 
 	// Collect names of properties inherited unchanged from base types.
 	var inherited collections.Set[string]
 	for _, base := range baseTypes {
-		baseWithThis := b.ch.getTypeWithThisArgument(base, b.ch.getTargetType(t).AsInterfaceType().thisType, false)
+		baseWithThis := b.ch.getTypeWithThisArgument(base, b.ch.getTargetType(t).AsInterfaceType().thisTypeOf(b.ch), false)
 		for _, prop := range b.ch.getPropertiesOfType(baseWithThis) {
 			if existing, ok := propsByName[prop.Name()]; ok && prop.Parent() == existing.Parent() {
 				inherited.Add(prop.Name())

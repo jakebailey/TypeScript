@@ -91,21 +91,23 @@ func (a *tracedTypeAdapter) IsConditional() bool {
 }
 
 func (a *tracedTypeAdapter) Symbol() *ast.Symbol {
-	return a.t.symbol
+	return a.t.getSymbol(a.checker)
 }
 
 func (a *tracedTypeAdapter) AliasSymbol() *ast.Symbol {
-	if a.t.alias == nil {
+	alias := a.t.getAlias(a.checker)
+	if alias == nil {
 		return nil
 	}
-	return a.t.alias.Symbol()
+	return alias.getSymbol(a.checker)
 }
 
 func (a *tracedTypeAdapter) AliasTypeArguments() []tracing.TracedType {
-	if a.t.alias == nil {
+	alias := a.t.getAlias(a.checker)
+	if alias == nil {
 		return nil
 	}
-	return wrapTypes(a.t.alias.TypeArguments())
+	return wrapTypes(alias.getTypeArguments(a.checker))
 }
 
 func (a *tracedTypeAdapter) IntrinsicName() string {
@@ -115,28 +117,28 @@ func (a *tracedTypeAdapter) IntrinsicName() string {
 	if a.t.kind != typeKindIntrinsic {
 		return ""
 	}
-	return a.t.AsIntrinsicType().intrinsicName
+	return a.t.AsIntrinsicType().IntrinsicName()
 }
 
 func (a *tracedTypeAdapter) UnionTypes() []tracing.TracedType {
 	if a.t.flags&TypeFlagsUnion == 0 {
 		return nil
 	}
-	return wrapTypes(a.t.AsUnionType().types)
+	return wrapTypes(a.t.AsUnionType().typesSlice(a.checker))
 }
 
 func (a *tracedTypeAdapter) IntersectionTypes() []tracing.TracedType {
 	if a.t.flags&TypeFlagsIntersection == 0 {
 		return nil
 	}
-	return wrapTypes(a.t.AsIntersectionType().types)
+	return wrapTypes(a.t.AsIntersectionType().typesSlice(a.checker))
 }
 
 func (a *tracedTypeAdapter) IndexType() tracing.TracedType {
 	if a.t.flags&TypeFlagsIndex == 0 {
 		return nil
 	}
-	t := a.t.AsIndexType().target
+	t := a.checker.typeOf(a.t.AsIndexType().target)
 	if t == nil {
 		return nil
 	}
@@ -147,7 +149,7 @@ func (a *tracedTypeAdapter) IndexedAccessObjectType() tracing.TracedType {
 	if a.t.flags&TypeFlagsIndexedAccess == 0 {
 		return nil
 	}
-	t := a.t.AsIndexedAccessType().objectType
+	t := a.checker.typeOf(a.t.AsIndexedAccessType().objectType)
 	if t == nil {
 		return nil
 	}
@@ -158,7 +160,7 @@ func (a *tracedTypeAdapter) IndexedAccessIndexType() tracing.TracedType {
 	if a.t.flags&TypeFlagsIndexedAccess == 0 {
 		return nil
 	}
-	t := a.t.AsIndexedAccessType().indexType
+	t := a.checker.typeOf(a.t.AsIndexedAccessType().indexType)
 	if t == nil {
 		return nil
 	}
@@ -169,7 +171,7 @@ func (a *tracedTypeAdapter) ConditionalCheckType() tracing.TracedType {
 	if a.t.flags&TypeFlagsConditional == 0 {
 		return nil
 	}
-	t := a.t.AsConditionalType().checkType
+	t := a.checker.typeOf(a.t.AsConditionalType().checkType)
 	if t == nil {
 		return nil
 	}
@@ -180,7 +182,7 @@ func (a *tracedTypeAdapter) ConditionalExtendsType() tracing.TracedType {
 	if a.t.flags&TypeFlagsConditional == 0 {
 		return nil
 	}
-	t := a.t.AsConditionalType().extendsType
+	t := a.checker.typeOf(a.t.AsConditionalType().extendsType)
 	if t == nil {
 		return nil
 	}
@@ -191,7 +193,7 @@ func (a *tracedTypeAdapter) ConditionalTrueType() tracing.TracedType {
 	if a.t.flags&TypeFlagsConditional == 0 {
 		return nil
 	}
-	t := a.t.AsConditionalType().resolvedTrueType
+	t := a.checker.typeOf(a.t.AsConditionalType().resolvedTrueType)
 	if t == nil {
 		return nil
 	}
@@ -202,7 +204,7 @@ func (a *tracedTypeAdapter) ConditionalFalseType() tracing.TracedType {
 	if a.t.flags&TypeFlagsConditional == 0 {
 		return nil
 	}
-	t := a.t.AsConditionalType().resolvedFalseType
+	t := a.checker.typeOf(a.t.AsConditionalType().resolvedFalseType)
 	if t == nil {
 		return nil
 	}
@@ -213,7 +215,7 @@ func (a *tracedTypeAdapter) SubstitutionBaseType() tracing.TracedType {
 	if a.t.flags&TypeFlagsSubstitution == 0 {
 		return nil
 	}
-	t := a.t.AsSubstitutionType().baseType
+	t := a.checker.typeOf(a.t.AsSubstitutionType().baseType)
 	if t == nil {
 		return nil
 	}
@@ -224,7 +226,7 @@ func (a *tracedTypeAdapter) SubstitutionConstraintType() tracing.TracedType {
 	if a.t.flags&TypeFlagsSubstitution == 0 {
 		return nil
 	}
-	t := a.t.AsSubstitutionType().constraint
+	t := a.checker.typeOf(a.t.AsSubstitutionType().constraint)
 	if t == nil {
 		return nil
 	}
@@ -235,7 +237,7 @@ func (a *tracedTypeAdapter) ReferenceTarget() tracing.TracedType {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsReference == 0 {
 		return nil
 	}
-	t := a.t.AsTypeReference().target
+	t := a.checker.typeOf(a.t.AsTypeReference().target)
 	if t == nil {
 		return nil
 	}
@@ -246,21 +248,21 @@ func (a *tracedTypeAdapter) ReferenceTypeArguments() []tracing.TracedType {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsReference == 0 {
 		return nil
 	}
-	return wrapTypes(a.t.AsTypeReference().resolvedTypeArguments)
+	return wrapTypes(a.t.AsTypeReference().getResolvedTypeArguments(a.checker))
 }
 
 func (a *tracedTypeAdapter) ReferenceNode() *ast.Node {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsReference == 0 {
 		return nil
 	}
-	return a.t.AsTypeReference().node
+	return a.checker.nodeOf(a.t.AsTypeReference().node)
 }
 
 func (a *tracedTypeAdapter) ReverseMappedSourceType() tracing.TracedType {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsReverseMapped == 0 {
 		return nil
 	}
-	t := a.t.AsReverseMappedType().source
+	t := a.checker.typeOf(a.t.AsReverseMappedType().source)
 	if t == nil {
 		return nil
 	}
@@ -271,7 +273,7 @@ func (a *tracedTypeAdapter) ReverseMappedMappedType() tracing.TracedType {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsReverseMapped == 0 {
 		return nil
 	}
-	t := a.t.AsReverseMappedType().mappedType
+	t := a.checker.typeOf(a.t.AsReverseMappedType().mappedType)
 	if t == nil {
 		return nil
 	}
@@ -282,7 +284,7 @@ func (a *tracedTypeAdapter) ReverseMappedConstraintType() tracing.TracedType {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsReverseMapped == 0 {
 		return nil
 	}
-	t := a.t.AsReverseMappedType().constraintType
+	t := a.checker.typeOf(a.t.AsReverseMappedType().constraintType)
 	if t == nil {
 		return nil
 	}
@@ -293,7 +295,7 @@ func (a *tracedTypeAdapter) EvolvingArrayElementType() tracing.TracedType {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsEvolvingArray == 0 {
 		return nil
 	}
-	t := a.t.AsEvolvingArrayType().elementType
+	t := a.checker.typeOf(a.t.AsEvolvingArrayType().elementType)
 	if t == nil {
 		return nil
 	}
@@ -304,7 +306,7 @@ func (a *tracedTypeAdapter) EvolvingArrayFinalType() tracing.TracedType {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsEvolvingArray == 0 {
 		return nil
 	}
-	t := a.t.AsEvolvingArrayType().finalArrayType
+	t := a.checker.typeOf(a.t.AsEvolvingArrayType().finalArrayType)
 	if t == nil {
 		return nil
 	}
@@ -350,7 +352,7 @@ func wrapType(t *Type) tracing.TracedType {
 	if t == nil {
 		return nil
 	}
-	return &tracedTypeAdapter{t: t, checker: t.checker}
+	return &tracedTypeAdapter{t: t, checker: lookupCheckerSlot(t.checkerSlot)}
 }
 
 func wrapTypes(types []*Type) []tracing.TracedType {
