@@ -597,7 +597,7 @@ type Checker struct {
 	id                                          uint32
 	checkerSlot                                 uint16
 	slotPinCount                                int32
-	typeArena                                   chunkedArena[typeSlot]
+	typeArena                                   typeChunkArena
 	sigArena                                    chunkedArena[Signature]
 	signatureExtraArena                         chunkedArena[signatureExtra]
 	indexInfoArena                              chunkedArena[IndexInfo]

@@ -246,6 +246,34 @@ func (a *chunkedArena[T]) get(id uint32) *T {
 	return &a.chunks[id>>arenaChunkShift][id&arenaChunkMask]
 }
 
+// typeChunkArena allocates 4096-element (256 KiB) noscan chunks of 64-byte typeSlots so
+// c.typeArena.chunks stays L1-resident even with millions of types per checker.
+const (
+	typeChunkShift = 12
+	typeChunkSize  = 1 << typeChunkShift
+	typeChunkMask  = typeChunkSize - 1
+)
+
+type typeChunkArena struct {
+	chunks []*[typeChunkSize]typeSlot
+	count  uint32 // index 0 is reserved as nil/dummy
+}
+
+func (a *typeChunkArena) alloc() (uint32, *typeSlot) {
+	id := a.count
+	if id == 0 {
+		a.chunks = append(a.chunks, new([typeChunkSize]typeSlot))
+		a.count = 2
+		return 1, &a.chunks[0][1]
+	}
+	ci := id >> typeChunkShift
+	if int(ci) >= len(a.chunks) {
+		a.chunks = append(a.chunks, new([typeChunkSize]typeSlot))
+	}
+	a.count = id + 1
+	return id, &a.chunks[ci][id&typeChunkMask]
+}
+
 // SymId is a compact 4-byte checker-local handle to an *ast.Symbol (0 = nil).
 // Bit 31 marks checker-owned transient symbols; lower bits index c.transientSyms.
 // Otherwise the value indexes c.boundSyms.
@@ -295,7 +323,7 @@ func (c *Checker) typeOf(id TypeId) *Type {
 	if id == 0 {
 		return nil
 	}
-	return &c.typeArena.chunks[id>>arenaChunkShift][id&arenaChunkMask].Type
+	return &c.typeArena.chunks[id>>typeChunkShift][id&typeChunkMask].Type
 }
 
 func typeIdOf(t *Type) TypeId {
