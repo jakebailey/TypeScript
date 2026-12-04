@@ -635,7 +635,8 @@ type Checker struct {
 	arrayVariances                              []VarianceFlags
 	globals                                     ast.SymbolTable
 	evaluate                                    evaluator.Evaluator
-	stringLiteralTypes                          map[string]*Type
+	stringLiteralTypes                          map[core.Atom]*Type
+	longStringLiteralTypes                      map[string]*Type
 	numberLiteralTypes                          map[jsnum.Number]*Type
 	nanType                                     *Type
 	bigintLiteralTypes                          map[jsnum.PseudoBigInt]*Type
@@ -724,6 +725,7 @@ type Checker struct {
 	computedNameLinks                           core.LinkStore[*ast.Node, ComputedNameNodeLinks]
 	symbolReferenceLinks                        core.LinkStore[*ast.Symbol, SymbolReferenceLinks]
 	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]
+	atomCache                                   *core.AtomCache
 	mappedSymbolLinks                           core.LinkStore[*ast.Symbol, MappedSymbolLinks]
 	deferredSymbolLinks                         core.LinkStore[*ast.Symbol, DeferredSymbolLinks]
 	aliasSymbolLinks                            core.LinkStore[*ast.Symbol, AliasSymbolLinks]
@@ -980,7 +982,8 @@ func NewChecker(program Program, tracer *Tracer) (*Checker, *sync.Mutex) {
 	c.arrayVariances = []VarianceFlags{VarianceFlagsCovariant}
 	c.globals = ast.NewSymbolTableWithCapacity(countGlobalSymbols(c.files))
 	c.evaluate = evaluator.NewEvaluator(c.evaluateEntity, ast.OEKParentheses)
-	c.stringLiteralTypes = make(map[string]*Type)
+	c.atomCache = &core.AtomCache{}
+	c.stringLiteralTypes = make(map[core.Atom]*Type)
 	c.numberLiteralTypes = make(map[jsnum.Number]*Type)
 	c.bigintLiteralTypes = make(map[jsnum.PseudoBigInt]*Type)
 	c.enumLiteralTypes = make(map[EnumLiteralKey]*Type)
@@ -19543,8 +19546,15 @@ func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol 
 	return d.resolvedProperties
 }
 
+func (c *Checker) internAtom(s string) core.Atom {
+	if c.atomCache != nil {
+		return c.atomCache.Intern(s)
+	}
+	return core.InternAtom(s)
+}
+
 func (c *Checker) getPropertyOfType(t *Type, name string) *ast.Symbol {
-	return c.getPropertyOfTypeExAtom(t, core.InternAtom(name), false /*skipObjectFunctionPropertyAugment*/, false /*includeTypeOnlyMembers*/)
+	return c.getPropertyOfTypeExAtom(t, c.internAtom(name), false /*skipObjectFunctionPropertyAugment*/, false /*includeTypeOnlyMembers*/)
 }
 
 func (c *Checker) getPropertyOfTypeAtom(t *Type, name core.Atom) *ast.Symbol {
@@ -19552,7 +19562,7 @@ func (c *Checker) getPropertyOfTypeAtom(t *Type, name core.Atom) *ast.Symbol {
 }
 
 func (c *Checker) getPropertyOfTypeEx(t *Type, name string, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
-	return c.getPropertyOfTypeExAtom(t, core.InternAtom(name), skipObjectFunctionPropertyAugment, includeTypeOnlyMembers)
+	return c.getPropertyOfTypeExAtom(t, c.internAtom(name), skipObjectFunctionPropertyAugment, includeTypeOnlyMembers)
 }
 
 /**
@@ -22302,7 +22312,7 @@ func (c *Checker) includeMixinType(t *Type, types []*Type, mixinFlags []bool, in
  * return the symbol for that property. Otherwise return undefined.
  */
 func (c *Checker) getPropertyOfObjectType(t *Type, name string) *ast.Symbol {
-	return c.getPropertyOfObjectTypeAtom(t, core.InternAtom(name))
+	return c.getPropertyOfObjectTypeAtom(t, c.internAtom(name))
 }
 
 func (c *Checker) getPropertyOfObjectTypeAtom(t *Type, name core.Atom) *ast.Symbol {
@@ -22317,7 +22327,7 @@ func (c *Checker) getPropertyOfObjectTypeAtom(t *Type, name core.Atom) *ast.Symb
 }
 
 func (c *Checker) getPropertyOfUnionOrIntersectionType(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
-	return c.getPropertyOfUnionOrIntersectionTypeAtom(t, core.InternAtom(name), skipObjectFunctionPropertyAugment)
+	return c.getPropertyOfUnionOrIntersectionTypeAtom(t, c.internAtom(name), skipObjectFunctionPropertyAugment)
 }
 
 func (c *Checker) getPropertyOfUnionOrIntersectionTypeAtom(t *Type, name core.Atom, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
@@ -22330,7 +22340,7 @@ func (c *Checker) getPropertyOfUnionOrIntersectionTypeAtom(t *Type, name core.At
 }
 
 func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
-	return c.getUnionOrIntersectionPropertyAtom(t, core.InternAtom(name), skipObjectFunctionPropertyAugment)
+	return c.getUnionOrIntersectionPropertyAtom(t, c.internAtom(name), skipObjectFunctionPropertyAugment)
 }
 
 // Return the symbol for a given property in a union or intersection type, or undefined if the property
@@ -26486,12 +26496,29 @@ func isFreshLiteralType(t *Type) bool {
 	return t.flags&TypeFlagsFreshable != 0 && t.AsLiteralType().freshType == t
 }
 
-func (c *Checker) getStringLiteralType(value string) *Type {
-	t := c.stringLiteralTypes[value]
-	if t == nil {
-		t = c.newLiteralType(TypeFlagsStringLiteral, value, nil)
-		c.stringLiteralTypes[value] = t
+const maxAtomStringLiteralLen = 256
+
+func (c *Checker) getStringLiteralTypeAtom(atom core.Atom) *Type {
+	if t := c.stringLiteralTypes[atom]; t != nil {
+		return t
 	}
+	t := c.newLiteralType(TypeFlagsStringLiteral, atom.String(), nil)
+	c.stringLiteralTypes[atom] = t
+	return t
+}
+
+func (c *Checker) getStringLiteralType(value string) *Type {
+	if len(value) <= maxAtomStringLiteralLen {
+		return c.getStringLiteralTypeAtom(c.internAtom(value))
+	}
+	if t := c.longStringLiteralTypes[value]; t != nil {
+		return t
+	}
+	t := c.newLiteralType(TypeFlagsStringLiteral, value, nil)
+	if c.longStringLiteralTypes == nil {
+		c.longStringLiteralTypes = make(map[string]*Type)
+	}
+	c.longStringLiteralTypes[value] = t
 	return t
 }
 
@@ -26579,7 +26606,14 @@ func (c *Checker) getMatchingNonEnumLiteral(t *Type) *Type {
 	if t.flags&TypeFlagsEnumLiteral != 0 {
 		switch {
 		case t.flags&TypeFlagsStringLiteral != 0:
-			return c.stringLiteralTypes[getStringLiteralValue(t)]
+			v := getStringLiteralValue(t)
+			if len(v) <= maxAtomStringLiteralLen {
+				if atom, ok := core.LookupAtom(v); ok {
+					return c.stringLiteralTypes[atom]
+				}
+				return nil
+			}
+			return c.longStringLiteralTypes[v]
 		case t.flags&TypeFlagsNumberLiteral != 0:
 			return c.numberLiteralTypes[getNumberLiteralValue(t)]
 		}
