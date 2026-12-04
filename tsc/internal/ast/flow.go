@@ -35,18 +35,44 @@ const (
 	FlowFlagsAssignmentTargetMask    FlowFlags = 3 << 13
 )
 
-// FlowNode
+// FlowId identifies a FlowNode within its owning SourceFile's FlowNodes slice.
 
+type FlowId uint32
+
+const (
+	NoFlow          FlowId = 0
+	UnreachableFlow FlowId = 1
+)
+
+// FlowNode is 12 bytes with zero Go pointers (100% noscan).
+// Stored per-SourceFile in SourceFile.FlowNodes (index 0 = NoFlow, index 1 = UnreachableFlow).
+// Associated AST nodes live in the parallel slice SourceFile.FlowNodeAST.
+// Label antecedents live contiguously in SourceFile.FlowAntecedents[Payload : Payload+uint32(Antecedent)].
 type FlowNode struct {
-	Flags       FlowFlags
-	TargetAtom  core.Atom // Root identifier atom for FlowFlagsAssignment (fits in alignment padding)
-	Node        *Node     // Associated AST node
-	Antecedent  *FlowNode // Antecedent for all but FlowLabel
-	Antecedents *FlowList // Linked list of antecedents for FlowLabel
+	Flags      FlowFlags
+	Antecedent FlowId // Single antecedent FlowId; for FlowFlagsLabel: antecedent count
+	Payload    uint32 // For FlowFlagsAssignment: TargetAtom; for FlowFlagsLabel: start offset in FlowAntecedents
+}
+
+func (sf *SourceFile) FlowNode(id FlowId) *FlowNode {
+	return &sf.FlowNodes[id]
+}
+
+func (sf *SourceFile) FlowASTNode(id FlowId) *Node {
+	return sf.FlowNodeAST[id]
+}
+
+func (sf *SourceFile) LabelAntecedents(id FlowId) []FlowId {
+	f := sf.FlowNodes[id]
+	return sf.FlowAntecedents[f.Payload : f.Payload+uint32(f.Antecedent)]
 }
 
 // ComputeFlowAssignmentTarget classifies an assignment flow node's target for fast skipping during narrowing.
 func ComputeFlowAssignmentTarget(target *Node) (FlowFlags, core.Atom) {
+	return ComputeFlowAssignmentTargetCached(target, nil)
+}
+
+func ComputeFlowAssignmentTargetCached(target *Node, cache *core.AtomCache) (FlowFlags, core.Atom) {
 	access := false
 	for target != nil {
 		switch target.Kind {
@@ -65,7 +91,12 @@ func ComputeFlowAssignmentTarget(target *Node) (FlowFlags, core.Atom) {
 				return FlowFlagsAssignmentNotIdentifier, 0
 			}
 		case KindIdentifier:
-			atom := target.AsIdentifier().TextAtom()
+			var atom core.Atom
+			if cache != nil {
+				atom = target.AsIdentifier().TextAtomCached(cache)
+			} else {
+				atom = target.AsIdentifier().TextAtom()
+			}
 			if access {
 				return FlowFlagsAssignmentAccessRoot, atom
 			}
@@ -80,6 +111,9 @@ func ComputeFlowAssignmentTarget(target *Node) (FlowFlags, core.Atom) {
 			}
 			name := target.Name()
 			if name != nil && name.Kind == KindIdentifier {
+				if cache != nil {
+					return FlowFlagsAssignmentName, name.AsIdentifier().TextAtomCached(cache)
+				}
 				return FlowFlagsAssignmentName, name.AsIdentifier().TextAtom()
 			}
 			return FlowFlagsAssignmentNotIdentifier, 0
@@ -89,13 +123,6 @@ func ComputeFlowAssignmentTarget(target *Node) (FlowFlags, core.Atom) {
 	}
 	return FlowFlagsAssignmentNotIdentifier, 0
 }
-
-type FlowList struct {
-	Flow *FlowNode
-	Next *FlowList
-}
-
-type FlowLabel = FlowNode
 
 const (
 	kindFlowSwitchClauseData Kind = KindCount + 1 + iota
@@ -129,15 +156,15 @@ func (node *FlowSwitchClauseData) IsEmpty() bool {
 
 type FlowReduceLabelData struct {
 	NodeBase
-	Target      *FlowLabel // Target label
-	Antecedents *FlowList  // Temporary antecedent list
+	Target       FlowId // Target label
+	ReducedLabel FlowId // Label holding temporary antecedent list
 }
 
 var _ [0 - unsafe.Offsetof(FlowReduceLabelData{}.Node)]byte
 
-func NewFlowReduceLabelData(target *FlowLabel, antecedents *FlowList) *Node {
+func NewFlowReduceLabelData(target FlowId, reducedLabel FlowId) *Node {
 	node := &FlowReduceLabelData{}
 	node.Target = target
-	node.Antecedents = antecedents
+	node.ReducedLabel = reducedLabel
 	return newNode(kindFlowReduceLabelData, node.AsNode(), NodeFactoryHooks{})
 }

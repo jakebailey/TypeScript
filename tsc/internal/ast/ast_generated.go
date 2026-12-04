@@ -143,7 +143,7 @@ type LocalsContainerBase struct {
 }
 
 type FlowNodeBase struct {
-	FlowNode *FlowNode
+	FlowNode FlowId
 }
 
 type CompositeBase struct {
@@ -163,7 +163,7 @@ type FunctionLikeBase struct {
 type BodyBase struct {
 	AsteriskToken *AsteriskToken // Optional
 	Body          *NodeBody      // Optional
-	EndFlowNode   *FlowNode
+	EndFlowNode   FlowId
 }
 
 type FunctionLikeWithBodyBase struct {
@@ -242,7 +242,7 @@ type JSDocTagBase struct {
 
 type CaseOrDefaultClauseBase struct {
 	Statements          *StatementList
-	FallthroughFlowNode *FlowNode
+	FallthroughFlowNode FlowId
 }
 
 type JSDocCommentBase struct {
@@ -673,8 +673,8 @@ func IsToken(node *Node) bool {
 
 type Identifier struct {
 	PrimaryExpressionBase
+	Text string
 	FlowNodeBase
-	Text     string
 	textAtom atomic.Uint32
 }
 
@@ -2096,7 +2096,7 @@ type FunctionDeclaration struct {
 	FunctionLikeWithBodyBase
 	CompositeBase
 	name           *IdentifierNode // Optional
-	ReturnFlowNode *FlowNode
+	ReturnFlowNode FlowId
 }
 
 func (f *NodeFactory) NewFunctionDeclaration(modifiers *ModifierList, asteriskToken *AsteriskToken, name *IdentifierNode, typeParameters *TypeParameterList, parameters *ParameterList, typeNode *TypeNode, fullSignature *TypeNode, body *FunctionBody) *Node {
@@ -3154,7 +3154,7 @@ type ConstructorDeclaration struct {
 	ModifiersBase
 	FunctionLikeWithBodyBase
 	CompositeBase
-	ReturnFlowNode *FlowNode
+	ReturnFlowNode FlowId
 }
 
 func (f *NodeFactory) NewConstructorDeclaration(modifiers *ModifierList, typeParameters *TypeParameterList, parameters *ParameterList, typeNode *TypeNode, fullSignature *TypeNode, body *FunctionBody) *Node {
@@ -3612,7 +3612,7 @@ type ClassStaticBlockDeclaration struct {
 	LocalsContainerBase
 	CompositeBase
 	Body           *BlockNode
-	ReturnFlowNode *FlowNode
+	ReturnFlowNode FlowId
 }
 
 func (f *NodeFactory) NewClassStaticBlockDeclaration(modifiers *ModifierList, body *BlockNode) *Node {
@@ -4069,7 +4069,7 @@ type FunctionExpression struct {
 	FlowNodeBase
 	CompositeBase
 	name           *IdentifierNode // Optional
-	ReturnFlowNode *FlowNode
+	ReturnFlowNode FlowId
 }
 
 func (f *NodeFactory) NewFunctionExpression(modifiers *ModifierList, asteriskToken *AsteriskToken, name *IdentifierNode, typeParameters *TypeParameterList, parameters *ParameterList, typeNode *TypeNode, fullSignature *TypeNode, body *FunctionBody) *Node {

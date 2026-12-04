@@ -2465,6 +2465,9 @@ type SourceFile struct {
 	SymbolCount           int
 	PatternAmbientModules []*PatternAmbientModule
 	GlobalExports         SymbolTable
+	FlowNodes             []FlowNode // index 0 = NoFlow, index 1 = UnreachableFlow (100% noscan)
+	FlowNodeAST           []*Node    // parallel to FlowNodes (AST node for FlowId i)
+	FlowAntecedents       []FlowId   // packed antecedent lists for labels (100% noscan)
 
 	// Fields set by ECMALineMap
 

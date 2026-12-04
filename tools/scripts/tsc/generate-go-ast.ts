@@ -255,29 +255,35 @@ function generateStructDef(w: CodeWriter, node: NodeType) {
     w.write(`type ${structName} struct {`);
     w.push();
 
-    // Embeddings from extends (each maps to a Go struct via convention)
-    for (const ext of goEmbeds(node.extendsKeys)) {
-        w.write(ext);
+    if (structName === "Identifier") {
+        // Pack 4-byte FlowNodeBase alongside 4-byte textAtom after 16-byte Text
+        // so Identifier stays 56 bytes instead of padding to 64 bytes.
+        w.write("PrimaryExpressionBase");
+        w.write("Text string");
+        w.write("FlowNodeBase");
+        w.write("textAtom atomic.Uint32");
     }
+    else {
+        // Embeddings from extends (each maps to a Go struct via convention)
+        for (const ext of goEmbeds(node.extendsKeys)) {
+            w.write(ext);
+        }
 
-    // Fields from members (skip inherited, Kind params, and noGo)
-    if (node.members.length > 0) {
-        for (const m of node.members) {
-            if (m.inherited || m.isKindParam() || m.noGo) continue;
-            const fieldName = m.name;
-            const goType = m.goOnly ? m.rawType as string : m.type.formatGoReference();
-            const comment = buildFieldComment(m);
-            if (comment) {
-                w.write(`${fieldName} ${goType} ${comment}`);
-            }
-            else {
-                w.write(`${fieldName} ${goType}`);
+        // Fields from members (skip inherited, Kind params, and noGo)
+        if (node.members.length > 0) {
+            for (const m of node.members) {
+                if (m.inherited || m.isKindParam() || m.noGo) continue;
+                const fieldName = m.name;
+                const goType = m.goOnly ? m.rawType as string : m.type.formatGoReference();
+                const comment = buildFieldComment(m);
+                if (comment) {
+                    w.write(`${fieldName} ${goType} ${comment}`);
+                }
+                else {
+                    w.write(`${fieldName} ${goType}`);
+                }
             }
         }
-    }
-
-    if (structName === "Identifier") {
-        w.write("textAtom atomic.Uint32");
     }
 
     w.pop();

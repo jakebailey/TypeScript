@@ -151,7 +151,7 @@ func TestNodeAccessorsMissing(t *testing.T) {
 		factory.NewToken(ast.KindEndOfFile),
 		factory.NewToken(ast.KindPlusToken),
 		ast.NewFlowSwitchClauseData(nil, 0, 0),
-		ast.NewFlowReduceLabelData(nil, nil),
+		ast.NewFlowReduceLabelData(ast.NoFlow, ast.NoFlow),
 	}
 
 	for _, node := range nodes {
@@ -173,6 +173,10 @@ func TestNodeAccessorsMissing(t *testing.T) {
 func TestNodeHeaderLayout(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, unsafe.Sizeof(ast.Node{}), uintptr(32))
+	assert.Equal(t, unsafe.Sizeof(ast.FlowNode{}), uintptr(12))
+	assert.Equal(t, unsafe.Sizeof(ast.Identifier{}), uintptr(56))
+	assert.Equal(t, unsafe.Sizeof(ast.PropertyAccessExpression{}), uintptr(64))
+	assert.Equal(t, unsafe.Sizeof(ast.ElementAccessExpression{}), uintptr(64))
 	assert.Equal(t, unsafe.Offsetof(ast.Identifier{}.Node), uintptr(0))
 	assert.Equal(t, unsafe.Offsetof(ast.SourceFile{}.Node), uintptr(0))
 	assert.Equal(t, unsafe.Offsetof(ast.FlowSwitchClauseData{}.Node), uintptr(0))

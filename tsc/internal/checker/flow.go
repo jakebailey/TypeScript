@@ -33,11 +33,16 @@ func (c *Checker) newFlowType(t *Type, incomplete bool) FlowType {
 }
 
 type SharedFlow struct {
-	flow     *ast.FlowNode
+	flow     ast.FlowId
 	flowType FlowType
 }
 
 type FlowState struct {
+	file            *ast.SourceFile
+	flowNodes       []ast.FlowNode
+	flowNodeAST     []*ast.Node
+	flowAntecedents []ast.FlowId
+	fileId          uint32
 	reference       *ast.Node
 	declaredType    *Type
 	initialType     *Type
@@ -50,6 +55,45 @@ type FlowState struct {
 	sharedFlowStart int
 	reduceLabels    []*ast.FlowReduceLabelData
 	next            *FlowState
+}
+
+func (f *FlowState) flowRef(id ast.FlowId) uint64 {
+	return (uint64(f.fileId) << 32) | uint64(id)
+}
+
+func (f *FlowState) labelAntecedents(id ast.FlowId) []ast.FlowId {
+	fn := f.flowNodes[id]
+	return f.flowAntecedents[fn.Payload : fn.Payload+uint32(fn.Antecedent)]
+}
+
+func (c *Checker) flowFileId(sf *ast.SourceFile) uint32 {
+	if sf == c.lastFlowFile {
+		return c.lastFlowFileId
+	}
+	var id uint32
+	if idx, ok := c.fileIndexMap[sf]; ok {
+		id = uint32(idx + 1)
+	} else {
+		if c.extraFlowFileIds == nil {
+			c.extraFlowFileIds = make(map[*ast.SourceFile]uint32)
+		}
+		id = c.extraFlowFileIds[sf]
+		if id == 0 {
+			id = uint32(len(c.files) + len(c.extraFlowFileIds) + 1)
+			c.extraFlowFileIds[sf] = id
+		}
+	}
+	c.lastFlowFile = sf
+	c.lastFlowFileId = id
+	return id
+}
+
+func (c *Checker) initFlowFile(f *FlowState, sf *ast.SourceFile) {
+	f.file = sf
+	f.flowNodes = sf.FlowNodes
+	f.flowNodeAST = sf.FlowNodeAST
+	f.flowAntecedents = sf.FlowAntecedents
+	f.fileId = c.flowFileId(sf)
 }
 
 func getFlowRefRoot(reference *ast.Node) (core.Atom, bool, bool) {
@@ -92,29 +136,33 @@ func (c *Checker) putFlowState(f *FlowState) {
 	c.freeFlowState = f
 }
 
-func getFlowNodeOfNode(node *ast.Node) *ast.FlowNode {
+func getFlowNodeOfNode(node *ast.Node) ast.FlowId {
 	flowNodeData := node.FlowNodeData()
 	if flowNodeData != nil {
 		return flowNodeData.FlowNode
 	}
-	return nil
+	return ast.NoFlow
 }
 
 func (c *Checker) getFlowTypeOfReference(reference *ast.Node, declaredType *Type) *Type {
-	return c.getFlowTypeOfReferenceEx(reference, declaredType, declaredType, nil, nil)
+	return c.getFlowTypeOfReferenceEx(reference, declaredType, declaredType, nil, ast.NoFlow, nil)
 }
 
-func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode *ast.FlowNode) *Type {
+func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode ast.FlowId, flowFile *ast.SourceFile) *Type {
 	if c.flowAnalysisDisabled {
 		return c.errorType
 	}
-	if flowNode == nil {
+	if flowNode == ast.NoFlow {
 		flowNode = getFlowNodeOfNode(reference)
-		if flowNode == nil {
+		if flowNode == ast.NoFlow {
 			return declaredType
 		}
+		flowFile = ast.GetSourceFileOfNode(reference)
+	} else if flowFile == nil {
+		flowFile = ast.GetSourceFileOfNode(reference)
 	}
 	f := c.getFlowState()
+	c.initFlowFile(f, flowFile)
 	f.reference = reference
 	f.declaredType = declaredType
 	f.initialType = core.Coalesce(initialType, declaredType)
@@ -125,6 +173,49 @@ func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Ty
 	evolvedType := c.getTypeAtFlowNode(f, flowNode).t
 	c.sharedFlows = c.sharedFlows[:f.sharedFlowStart]
 	c.putFlowState(f)
+	return c.finishFlowTypeOfReference(reference, declaredType, evolvedType)
+}
+
+func (c *Checker) getFlowTypeOfReferenceAtCondition(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, antecedent ast.FlowId, expr *ast.Node, assumeTrue bool) *Type {
+	if c.flowAnalysisDisabled {
+		return c.errorType
+	}
+	sf := ast.GetSourceFileOfNode(expr)
+	if sf == nil {
+		sf = ast.GetSourceFileOfNode(reference)
+	}
+	f := c.getFlowState()
+	if sf != nil {
+		c.initFlowFile(f, sf)
+	}
+	f.reference = reference
+	f.declaredType = declaredType
+	f.initialType = core.Coalesce(initialType, declaredType)
+	f.flowContainer = flowContainer
+	f.refRootAtom, f.refRootIsAccess, f.hasRefRoot = getFlowRefRoot(reference)
+	f.sharedFlowStart = len(c.sharedFlows)
+	c.flowInvocationCount++
+	var flowType FlowType
+	if antecedent == ast.NoFlow {
+		flowType = FlowType{t: f.initialType}
+	} else {
+		f.depth = 1
+		flowType = c.getTypeAtFlowNode(f, antecedent)
+	}
+	evolvedType := flowType.t
+	if evolvedType.flags&TypeFlagsNever == 0 {
+		nonEvolvingType := c.finalizeEvolvingArrayType(evolvedType)
+		narrowedType := c.narrowType(f, nonEvolvingType, expr, assumeTrue)
+		if narrowedType != nonEvolvingType {
+			evolvedType = c.newFlowType(narrowedType, flowType.incomplete).t
+		}
+	}
+	c.sharedFlows = c.sharedFlows[:f.sharedFlowStart]
+	c.putFlowState(f)
+	return c.finishFlowTypeOfReference(reference, declaredType, evolvedType)
+}
+
+func (c *Checker) finishFlowTypeOfReference(reference *ast.Node, declaredType *Type, evolvedType *Type) *Type {
 	// When the reference is 'x' in an 'x.length', 'x.push(value)', 'x.unshift(value)' or x[n] = value' operation,
 	// we give type 'any[]' to 'x' instead of using the type determined by control flow analysis such that operations
 	// on empty arrays are possible without implicit any errors and new element types can be inferred without
@@ -141,7 +232,7 @@ func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Ty
 	return resultType
 }
 
-func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {
+func (c *Checker) getTypeAtFlowNode(f *FlowState, flow ast.FlowId) FlowType {
 	if f.depth == 2000 {
 		// We have made 2000 recursive invocations. To avoid overflowing the call stack we report an error
 		// and disable further control flow analysis in the containing function or module body.
@@ -153,9 +244,10 @@ func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {
 		return FlowType{t: c.errorType}
 	}
 	f.depth++
-	var sharedFlow *ast.FlowNode
+	var sharedFlow ast.FlowId
 	for {
-		flags := flow.Flags
+		fn := f.flowNodes[flow]
+		flags := fn.Flags
 		if flags&ast.FlowFlagsShared != 0 {
 			// We cache results of flow type resolution for shared nodes that were previously visited in
 			// the same getFlowTypeOfReference invocation. A node is considered shared when it is the
@@ -174,29 +266,29 @@ func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {
 			if f.hasRefRoot {
 				switch flags & ast.FlowFlagsAssignmentTargetMask {
 				case ast.FlowFlagsAssignmentNotIdentifier:
-					flow = flow.Antecedent
+					flow = fn.Antecedent
 					continue
 				case ast.FlowFlagsAssignmentName:
-					if flow.TargetAtom != f.refRootAtom {
-						flow = flow.Antecedent
+					if core.Atom(fn.Payload) != f.refRootAtom {
+						flow = fn.Antecedent
 						continue
 					}
 				case ast.FlowFlagsAssignmentAccessRoot:
-					if !f.refRootIsAccess || flow.TargetAtom != f.refRootAtom {
-						flow = flow.Antecedent
+					if !f.refRootIsAccess || core.Atom(fn.Payload) != f.refRootAtom {
+						flow = fn.Antecedent
 						continue
 					}
 				}
 			}
 			t = c.getTypeAtFlowAssignment(f, flow)
 			if t.isNil() {
-				flow = flow.Antecedent
+				flow = fn.Antecedent
 				continue
 			}
 		case flags&ast.FlowFlagsCall != 0:
 			t = c.getTypeAtFlowCall(f, flow)
 			if t.isNil() {
-				flow = flow.Antecedent
+				flow = fn.Antecedent
 				continue
 			}
 		case flags&ast.FlowFlagsCondition != 0:
@@ -204,31 +296,32 @@ func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {
 		case flags&ast.FlowFlagsSwitchClause != 0:
 			t = c.getTypeAtSwitchClause(f, flow)
 		case flags&ast.FlowFlagsBranchLabel != 0:
-			antecedents := getBranchLabelAntecedents(flow, f.reduceLabels)
-			if antecedents.Next == nil {
-				flow = antecedents.Flow
+			antecedents := getBranchLabelAntecedents(f, flow)
+			if len(antecedents) == 1 {
+				flow = antecedents[0]
 				continue
 			}
 			t = c.getTypeAtFlowBranchLabel(f, flow, antecedents)
 		case flags&ast.FlowFlagsLoopLabel != 0:
-			if flow.Antecedents.Next == nil {
-				flow = flow.Antecedents.Flow
+			antecedents := f.labelAntecedents(flow)
+			if len(antecedents) == 1 {
+				flow = antecedents[0]
 				continue
 			}
-			t = c.getTypeAtFlowLoopLabel(f, flow)
+			t = c.getTypeAtFlowLoopLabel(f, flow, antecedents)
 		case flags&ast.FlowFlagsArrayMutation != 0:
 			t = c.getTypeAtFlowArrayMutation(f, flow)
 			if t.isNil() {
-				flow = flow.Antecedent
+				flow = fn.Antecedent
 				continue
 			}
 		case flags&ast.FlowFlagsReduceLabel != 0:
-			f.reduceLabels = append(f.reduceLabels, flow.Node.AsFlowReduceLabelData())
-			t = c.getTypeAtFlowNode(f, flow.Antecedent)
+			f.reduceLabels = append(f.reduceLabels, f.flowNodeAST[flow].AsFlowReduceLabelData())
+			t = c.getTypeAtFlowNode(f, fn.Antecedent)
 			f.reduceLabels = f.reduceLabels[:len(f.reduceLabels)-1]
 		case flags&ast.FlowFlagsStart != 0:
 			// Check if we should continue with the control flow of the containing function.
-			container := flow.Node
+			container := f.flowNodeAST[flow]
 			if container != nil && container != f.flowContainer && !ast.IsPropertyAccessExpression(f.reference) && !ast.IsElementAccessExpression(f.reference) && !(f.reference.Kind == ast.KindThisKeyword && !ast.IsArrowFunction(container)) {
 				flow = container.FlowNodeData().FlowNode
 				continue
@@ -240,7 +333,7 @@ func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {
 			// simply return the non-auto declared type to reduce follow-on errors.
 			t = FlowType{t: c.convertAutoToAny(f.declaredType)}
 		}
-		if sharedFlow != nil {
+		if sharedFlow != ast.NoFlow {
 			// Record visited node and the associated type in the cache.
 			c.sharedFlows = append(c.sharedFlows, SharedFlow{flow: sharedFlow, flowType: t})
 		}
@@ -249,28 +342,28 @@ func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {
 	}
 }
 
-func getBranchLabelAntecedents(flow *ast.FlowNode, reduceLabels []*ast.FlowReduceLabelData) *ast.FlowList {
-	i := len(reduceLabels)
+func getBranchLabelAntecedents(f *FlowState, flow ast.FlowId) []ast.FlowId {
+	i := len(f.reduceLabels)
 	for i != 0 {
 		i--
-		data := reduceLabels[i]
+		data := f.reduceLabels[i]
 		if data.Target == flow {
-			return data.Antecedents
+			return f.labelAntecedents(data.ReducedLabel)
 		}
 	}
-	return flow.Antecedents
+	return f.labelAntecedents(flow)
 }
 
-func (c *Checker) getTypeAtFlowAssignment(f *FlowState, flow *ast.FlowNode) FlowType {
-	node := flow.Node
+func (c *Checker) getTypeAtFlowAssignment(f *FlowState, flow ast.FlowId) FlowType {
+	node := f.flowNodeAST[flow]
 	// Assignments only narrow the computed type if the declared type is a union type. Thus, we
 	// only need to evaluate the assigned type if the declared type is a union type.
 	if c.isMatchingReference(f.reference, node) {
-		if !c.isReachableFlowNode(flow) {
+		if !c.isReachableFlowNode(f.file, flow) {
 			return FlowType{t: c.unreachableNeverType}
 		}
 		if getAssignmentTargetKind(node) == AssignmentKindCompound {
-			flowType := c.getTypeAtFlowNode(f, flow.Antecedent)
+			flowType := c.getTypeAtFlowNode(f, f.flowNodes[flow].Antecedent)
 			return c.newFlowType(c.getBaseTypeOfLiteralType(flowType.t), flowType.incomplete)
 		}
 		if f.declaredType == c.autoType || f.declaredType == c.autoArrayType {
@@ -297,31 +390,32 @@ func (c *Checker) getTypeAtFlowAssignment(f *FlowState, flow *ast.FlowNode) Flow
 	// reference 'x.y.z', we may be at an assignment to 'x.y' or 'x'. In that case,
 	// return the declared type.
 	if c.containsMatchingReference(f.reference, node) {
-		if !c.isReachableFlowNode(flow) {
+		if !c.isReachableFlowNode(f.file, flow) {
 			return FlowType{t: c.unreachableNeverType}
 		}
 		// A matching dotted name might also be an expando property on a function *expression*,
 		// in which case we continue control flow analysis back to the function's declaration
 		if ast.IsVariableDeclaration(node) && (ast.IsInJSFile(node) || ast.IsVarConstLike(node)) {
 			if init := node.Initializer(); init != nil && ast.IsFunctionExpressionOrArrowFunction(init) {
-				return c.getTypeAtFlowNode(f, flow.Antecedent)
+				return c.getTypeAtFlowNode(f, f.flowNodes[flow].Antecedent)
 			}
 		}
 		return FlowType{t: f.declaredType}
 	}
 	// for (const _ in ref) acts as a nonnull on ref
 	if ast.IsVariableDeclaration(node) && ast.IsForInStatement(node.Parent.Parent) && (c.isMatchingReference(f.reference, node.Parent.Parent.Expression()) || c.optionalChainContainsReference(node.Parent.Parent.Expression(), f.reference)) {
-		return FlowType{t: c.getNonNullableTypeIfNeeded(c.finalizeEvolvingArrayType(c.getTypeAtFlowNode(f, flow.Antecedent).t))}
+		return FlowType{t: c.getNonNullableTypeIfNeeded(c.finalizeEvolvingArrayType(c.getTypeAtFlowNode(f, f.flowNodes[flow].Antecedent).t))}
 	}
 	// Assignment doesn't affect reference
 	return FlowType{}
 }
 
-func (c *Checker) getInitialOrAssignedType(f *FlowState, flow *ast.FlowNode) *Type {
-	if ast.IsVariableDeclaration(flow.Node) || ast.IsBindingElement(flow.Node) {
-		return c.getNarrowableTypeForReference(c.getInitialType(flow.Node), f.reference, CheckModeNormal)
+func (c *Checker) getInitialOrAssignedType(f *FlowState, flow ast.FlowId) *Type {
+	node := f.flowNodeAST[flow]
+	if ast.IsVariableDeclaration(node) || ast.IsBindingElement(node) {
+		return c.getNarrowableTypeForReference(c.getInitialType(node), f.reference, CheckModeNormal)
 	}
-	return c.getNarrowableTypeForReference(c.getAssignedType(flow.Node), f.reference, CheckModeNormal)
+	return c.getNarrowableTypeForReference(c.getAssignedType(node), f.reference, CheckModeNormal)
 }
 
 func (c *Checker) isEmptyArrayAssignment(node *ast.Node) bool {
@@ -329,19 +423,20 @@ func (c *Checker) isEmptyArrayAssignment(node *ast.Node) bool {
 		!ast.IsBindingElement(node) && ast.IsBinaryExpression(node.Parent) && isEmptyArrayLiteral(node.Parent.AsBinaryExpression().Right)
 }
 
-func (c *Checker) getTypeAtFlowCall(f *FlowState, flow *ast.FlowNode) FlowType {
-	signature := c.getEffectsSignature(flow.Node)
+func (c *Checker) getTypeAtFlowCall(f *FlowState, flow ast.FlowId) FlowType {
+	node := f.flowNodeAST[flow]
+	signature := c.getEffectsSignature(node)
 	if signature != nil {
 		predicate := c.getTypePredicateOfSignature(signature)
 		if predicate != nil && (predicate.kind == TypePredicateKindAssertsThis || predicate.kind == TypePredicateKindAssertsIdentifier) {
-			flowType := c.getTypeAtFlowNode(f, flow.Antecedent)
+			flowType := c.getTypeAtFlowNode(f, f.flowNodes[flow].Antecedent)
 			t := c.finalizeEvolvingArrayType(flowType.t)
 			var narrowedType *Type
 			switch {
 			case predicate.t != nil:
-				narrowedType = c.narrowTypeByTypePredicate(f, t, predicate, flow.Node, true /*assumeTrue*/)
-			case predicate.kind == TypePredicateKindAssertsIdentifier && predicate.parameterIndex >= 0 && int(predicate.parameterIndex) < len(flow.Node.Arguments()):
-				narrowedType = c.narrowTypeByAssertion(f, t, flow.Node.Arguments()[predicate.parameterIndex])
+				narrowedType = c.narrowTypeByTypePredicate(f, t, predicate, node, true /*assumeTrue*/)
+			case predicate.kind == TypePredicateKindAssertsIdentifier && predicate.parameterIndex >= 0 && int(predicate.parameterIndex) < len(node.Arguments()):
+				narrowedType = c.narrowTypeByAssertion(f, t, node.Arguments()[predicate.parameterIndex])
 			default:
 				narrowedType = t
 			}
@@ -395,8 +490,9 @@ func (c *Checker) narrowTypeByAssertion(f *FlowState, t *Type, expr *ast.Node) *
 	return c.narrowType(f, t, node, true /*assumeTrue*/)
 }
 
-func (c *Checker) getTypeAtFlowCondition(f *FlowState, flow *ast.FlowNode) FlowType {
-	flowType := c.getTypeAtFlowNode(f, flow.Antecedent)
+func (c *Checker) getTypeAtFlowCondition(f *FlowState, flow ast.FlowId) FlowType {
+	fn := f.flowNodes[flow]
+	flowType := c.getTypeAtFlowNode(f, fn.Antecedent)
 	if flowType.t.flags&TypeFlagsNever != 0 {
 		return flowType
 	}
@@ -407,9 +503,9 @@ func (c *Checker) getTypeAtFlowCondition(f *FlowState, flow *ast.FlowNode) FlowT
 	// have the complete type. We proceed by switching to the silent never type which
 	// doesn't report errors when operators are applied to it. Note that this is the
 	// *only* place a silent never type is ever generated.
-	assumeTrue := flow.Flags&ast.FlowFlagsTrueCondition != 0
+	assumeTrue := fn.Flags&ast.FlowFlagsTrueCondition != 0
 	nonEvolvingType := c.finalizeEvolvingArrayType(flowType.t)
-	narrowedType := c.narrowType(f, nonEvolvingType, flow.Node, assumeTrue)
+	narrowedType := c.narrowType(f, nonEvolvingType, f.flowNodeAST[flow], assumeTrue)
 	if narrowedType == nonEvolvingType {
 		return flowType
 	}
@@ -1100,10 +1196,10 @@ func (c *Checker) narrowTypeByOptionalChainContainment(f *FlowState, t *Type, op
 	return t
 }
 
-func (c *Checker) getTypeAtSwitchClause(f *FlowState, flow *ast.FlowNode) FlowType {
-	data := flow.Node.AsFlowSwitchClauseData()
+func (c *Checker) getTypeAtSwitchClause(f *FlowState, flow ast.FlowId) FlowType {
+	data := f.flowNodeAST[flow].AsFlowSwitchClauseData()
 	expr := ast.SkipParentheses(data.SwitchStatement.Expression())
-	flowType := c.getTypeAtFlowNode(f, flow.Antecedent)
+	flowType := c.getTypeAtFlowNode(f, f.flowNodes[flow].Antecedent)
 	t := flowType.t
 	switch {
 	case c.isMatchingReference(f.reference, expr):
@@ -1294,14 +1390,13 @@ func (c *Checker) narrowTypeBySwitchOnDiscriminantProperty(t *Type, access *ast.
 	})
 }
 
-func (c *Checker) getTypeAtFlowBranchLabel(f *FlowState, flow *ast.FlowNode, antecedents *ast.FlowList) FlowType {
+func (c *Checker) getTypeAtFlowBranchLabel(f *FlowState, flow ast.FlowId, antecedents []ast.FlowId) FlowType {
 	antecedentStart := len(c.antecedentTypes)
 	subtypeReduction := false
 	seenIncomplete := false
-	var bypassFlow *ast.FlowNode
-	for list := antecedents; list != nil; list = list.Next {
-		antecedent := list.Flow
-		if bypassFlow == nil && antecedent.Flags&ast.FlowFlagsSwitchClause != 0 && antecedent.Node.AsFlowSwitchClauseData().IsEmpty() {
+	var bypassFlow ast.FlowId
+	for _, antecedent := range antecedents {
+		if bypassFlow == ast.NoFlow && f.flowNodes[antecedent].Flags&ast.FlowFlagsSwitchClause != 0 && f.flowNodeAST[antecedent].AsFlowSwitchClauseData().IsEmpty() {
 			// The antecedent is the bypass branch of a potentially exhaustive switch statement.
 			bypassFlow = antecedent
 			continue
@@ -1328,12 +1423,12 @@ func (c *Checker) getTypeAtFlowBranchLabel(f *FlowState, flow *ast.FlowNode, ant
 			seenIncomplete = true
 		}
 	}
-	if bypassFlow != nil {
+	if bypassFlow != ast.NoFlow {
 		flowType := c.getTypeAtFlowNode(f, bypassFlow)
 		// If the bypass flow contributes a type we haven't seen yet and the switch statement
 		// isn't exhaustive, process the bypass flow type. Since exhaustiveness checks increase
 		// the risk of circularities, we only want to perform them when they make a difference.
-		if flowType.t.flags&TypeFlagsNever == 0 && !slices.Contains(c.antecedentTypes[antecedentStart:], flowType.t) && !c.isExhaustiveSwitchStatement(bypassFlow.Node.AsFlowSwitchClauseData().SwitchStatement) {
+		if flowType.t.flags&TypeFlagsNever == 0 && !slices.Contains(c.antecedentTypes[antecedentStart:], flowType.t) && !c.isExhaustiveSwitchStatement(f.flowNodeAST[bypassFlow].AsFlowSwitchClauseData().SwitchStatement) {
 			if flowType.t == f.declaredType && f.declaredType == f.initialType {
 				c.antecedentTypes = c.antecedentTypes[:antecedentStart]
 				return FlowType{t: flowType.t}
@@ -1366,7 +1461,7 @@ func (c *Checker) getUnionOrEvolvingArrayType(f *FlowState, types []*Type, subty
 	return result
 }
 
-func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow *ast.FlowNode) FlowType {
+func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow ast.FlowId, antecedents []ast.FlowId) FlowType {
 	if f.refKey.IsZero() {
 		f.refKey = c.getFlowReferenceKey(f)
 	}
@@ -1374,7 +1469,7 @@ func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow *ast.FlowNode) FlowT
 		// No cache key is generated when binding patterns are in unnarrowable situations
 		return FlowType{t: f.declaredType}
 	}
-	key := FlowLoopKey{flowNode: flow, refKey: f.refKey}
+	key := FlowLoopKey{flowRef: f.flowRef(flow), refKey: f.refKey}
 	// If we have previously computed the control flow type for the reference at
 	// this flow loop junction, return the cached type.
 	if cached := c.flowLoopCache[key]; cached != nil {
@@ -1398,12 +1493,12 @@ func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow *ast.FlowNode) FlowT
 	antecedentTypes := make([]*Type, 0, 4)
 	subtypeReduction := false
 	var firstAntecedentType FlowType
-	for list := flow.Antecedents; list != nil; list = list.Next {
+	for _, ant := range antecedents {
 		var flowType FlowType
 		if firstAntecedentType.isNil() {
 			// The first antecedent of a loop junction is always the non-looping control
 			// flow path that leads to the top.
-			firstAntecedentType = c.getTypeAtFlowNode(f, list.Flow)
+			firstAntecedentType = c.getTypeAtFlowNode(f, ant)
 			flowType = firstAntecedentType
 		} else {
 			// All but the first antecedent are the looping control flow paths that lead
@@ -1411,7 +1506,7 @@ func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow *ast.FlowNode) FlowT
 			c.flowLoopStack = append(c.flowLoopStack, FlowLoopInfo{key: key, types: antecedentTypes})
 			saveFlowTypeCache := c.flowTypeCache
 			c.flowTypeCache = nil
-			flowType = c.getTypeAtFlowNode(f, list.Flow)
+			flowType = c.getTypeAtFlowNode(f, ant)
 			c.flowTypeCache = saveFlowTypeCache
 			c.flowLoopStack = c.flowLoopStack[:len(c.flowLoopStack)-1]
 			// If we see a value appear in the cache it is a sign that control flow analysis
@@ -1445,9 +1540,9 @@ func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow *ast.FlowNode) FlowT
 	return FlowType{t: result}
 }
 
-func (c *Checker) getTypeAtFlowArrayMutation(f *FlowState, flow *ast.FlowNode) FlowType {
+func (c *Checker) getTypeAtFlowArrayMutation(f *FlowState, flow ast.FlowId) FlowType {
 	if f.declaredType == c.autoType || f.declaredType == c.autoArrayType {
-		node := flow.Node
+		node := f.flowNodeAST[flow]
 		var expr *ast.Node
 		if ast.IsCallExpression(node) {
 			expr = node.Expression().Expression()
@@ -1455,7 +1550,7 @@ func (c *Checker) getTypeAtFlowArrayMutation(f *FlowState, flow *ast.FlowNode) F
 			expr = node.AsBinaryExpression().Left.Expression()
 		}
 		if c.isMatchingReference(f.reference, c.getReferenceCandidate(expr)) {
-			flowType := c.getTypeAtFlowNode(f, flow.Antecedent)
+			flowType := c.getTypeAtFlowNode(f, f.flowNodes[flow].Antecedent)
 			if flowType.t.objectFlags&ObjectFlagsEvolvingArray != 0 {
 				evolvedType := flowType.t
 				if ast.IsCallExpression(node) {
@@ -2566,39 +2661,47 @@ func (c *Checker) getFlowTypeInStaticBlocks(symbol *ast.Symbol, staticBlocks []*
 	return nil
 }
 
-func (c *Checker) isReachableFlowNode(flow *ast.FlowNode) bool {
+func (c *Checker) isReachableFlowNode(sf *ast.SourceFile, flow ast.FlowId) bool {
+	if flow == ast.NoFlow || sf == nil || len(sf.FlowNodes) == 0 {
+		return true
+	}
 	f := c.getFlowState()
+	c.initFlowFile(f, sf)
 	result := c.isReachableFlowNodeWorker(f, flow, false /*noCacheCheck*/)
+	ref := f.flowRef(flow)
 	c.putFlowState(f)
-	c.lastFlowNode = flow
+	c.lastFlowNode = ref
 	c.lastFlowNodeReachable = result
 	return result
 }
 
-func (c *Checker) isReachableFlowNodeWorker(f *FlowState, flow *ast.FlowNode, noCacheCheck bool) bool {
+func (c *Checker) isReachableFlowNodeWorker(f *FlowState, flow ast.FlowId, noCacheCheck bool) bool {
 	for {
-		if flow == c.lastFlowNode {
+		ref := f.flowRef(flow)
+		if ref == c.lastFlowNode {
 			return c.lastFlowNodeReachable
 		}
-		flags := flow.Flags
+		fn := f.flowNodes[flow]
+		flags := fn.Flags
 		if flags&ast.FlowFlagsShared != 0 {
 			if !noCacheCheck && len(f.reduceLabels) == 0 {
-				if reachable, ok := c.flowNodeReachable[flow]; ok {
+				if reachable, ok := c.flowNodeReachable[ref]; ok {
 					return reachable
 				}
 				reachable := c.isReachableFlowNodeWorker(f, flow, true /*noCacheCheck*/)
-				c.flowNodeReachable[flow] = reachable
+				c.flowNodeReachable[ref] = reachable
 				return reachable
 			}
 			noCacheCheck = false
 		}
 		switch {
 		case flags&(ast.FlowFlagsAssignment|ast.FlowFlagsCondition|ast.FlowFlagsArrayMutation) != 0:
-			flow = flow.Antecedent
+			flow = fn.Antecedent
 		case flags&ast.FlowFlagsCall != 0:
-			if signature := c.getEffectsSignature(flow.Node); signature != nil {
+			node := f.flowNodeAST[flow]
+			if signature := c.getEffectsSignature(node); signature != nil {
 				if predicate := c.getTypePredicateOfSignature(signature); predicate != nil && predicate.kind == TypePredicateKindAssertsIdentifier && predicate.t == nil {
-					if arguments := flow.Node.Arguments(); predicate.parameterIndex >= 0 && int(predicate.parameterIndex) < len(arguments) && c.isFalseExpression(arguments[predicate.parameterIndex]) {
+					if arguments := node.Arguments(); predicate.parameterIndex >= 0 && int(predicate.parameterIndex) < len(arguments) && c.isFalseExpression(arguments[predicate.parameterIndex]) {
 						return false
 					}
 				}
@@ -2606,34 +2709,35 @@ func (c *Checker) isReachableFlowNodeWorker(f *FlowState, flow *ast.FlowNode, no
 					return false
 				}
 			}
-			flow = flow.Antecedent
+			flow = fn.Antecedent
 		case flags&ast.FlowFlagsBranchLabel != 0:
 			// A branching point is reachable if any branch is reachable.
-			for list := getBranchLabelAntecedents(flow, f.reduceLabels); list != nil; list = list.Next {
-				if c.isReachableFlowNodeWorker(f, list.Flow, false /*noCacheCheck*/) {
+			for _, ant := range getBranchLabelAntecedents(f, flow) {
+				if c.isReachableFlowNodeWorker(f, ant, false /*noCacheCheck*/) {
 					return true
 				}
 			}
 			return false
 		case flags&ast.FlowFlagsLoopLabel != 0:
-			if flow.Antecedents == nil {
+			ants := f.labelAntecedents(flow)
+			if len(ants) == 0 {
 				return false
 			}
 			// A loop is reachable if the control flow path that leads to the top is reachable.
-			flow = flow.Antecedents.Flow
+			flow = ants[0]
 		case flags&ast.FlowFlagsSwitchClause != 0:
 			// The control flow path representing an unmatched value in a switch statement with
 			// no default clause is unreachable if the switch statement is exhaustive.
-			data := flow.Node.AsFlowSwitchClauseData()
+			data := f.flowNodeAST[flow].AsFlowSwitchClauseData()
 			if data.ClauseStart == data.ClauseEnd && c.isExhaustiveSwitchStatement(data.SwitchStatement) {
 				return false
 			}
-			flow = flow.Antecedent
+			flow = fn.Antecedent
 		case flags&ast.FlowFlagsReduceLabel != 0:
 			// Cache is unreliable once we start adjusting labels
-			c.lastFlowNode = nil
-			f.reduceLabels = append(f.reduceLabels, flow.Node.AsFlowReduceLabelData())
-			result := c.isReachableFlowNodeWorker(f, flow.Antecedent, false /*noCacheCheck*/)
+			c.lastFlowNode = 0
+			f.reduceLabels = append(f.reduceLabels, f.flowNodeAST[flow].AsFlowReduceLabelData())
+			result := c.isReachableFlowNodeWorker(f, fn.Antecedent, false /*noCacheCheck*/)
 			f.reduceLabels = f.reduceLabels[:len(f.reduceLabels)-1]
 			return result
 		default:
@@ -2657,48 +2761,58 @@ func (c *Checker) isFalseExpression(expr *ast.Node) bool {
 
 // Return true if the given flow node is preceded by a 'super(...)' call in every possible code path
 // leading to the node.
-func (c *Checker) isPostSuperFlowNode(flow *ast.FlowNode, noCacheCheck bool) bool {
+func (c *Checker) isPostSuperFlowNode(sf *ast.SourceFile, flow ast.FlowId, noCacheCheck bool) bool {
+	if flow == ast.NoFlow || sf == nil || len(sf.FlowNodes) == 0 {
+		return false
+	}
 	f := c.getFlowState()
+	c.initFlowFile(f, sf)
 	result := c.isPostSuperFlowNodeWorker(f, flow, noCacheCheck)
 	c.putFlowState(f)
 	return result
 }
 
-func (c *Checker) isPostSuperFlowNodeWorker(f *FlowState, flow *ast.FlowNode, noCacheCheck bool) bool {
+func (c *Checker) isPostSuperFlowNodeWorker(f *FlowState, flow ast.FlowId, noCacheCheck bool) bool {
 	for {
-		flags := flow.Flags
+		fn := f.flowNodes[flow]
+		flags := fn.Flags
 		if flags&ast.FlowFlagsShared != 0 {
 			if !noCacheCheck {
-				if postSuper, ok := c.flowNodePostSuper[flow]; ok {
+				ref := f.flowRef(flow)
+				if postSuper, ok := c.flowNodePostSuper[ref]; ok {
 					return postSuper
 				}
 				postSuper := c.isPostSuperFlowNodeWorker(f, flow, true /*noCacheCheck*/)
-				c.flowNodePostSuper[flow] = postSuper
+				c.flowNodePostSuper[ref] = postSuper
 				return postSuper
 			}
 			noCacheCheck = false
 		}
 		switch {
 		case flags&(ast.FlowFlagsAssignment|ast.FlowFlagsCondition|ast.FlowFlagsArrayMutation|ast.FlowFlagsSwitchClause) != 0:
-			flow = flow.Antecedent
+			flow = fn.Antecedent
 		case flags&ast.FlowFlagsCall != 0:
-			if flow.Node.Expression().Kind == ast.KindSuperKeyword {
+			if f.flowNodeAST[flow].Expression().Kind == ast.KindSuperKeyword {
 				return true
 			}
-			flow = flow.Antecedent
+			flow = fn.Antecedent
 		case flags&ast.FlowFlagsBranchLabel != 0:
-			for list := getBranchLabelAntecedents(flow, f.reduceLabels); list != nil; list = list.Next {
-				if !c.isPostSuperFlowNodeWorker(f, list.Flow, false /*noCacheCheck*/) {
+			for _, ant := range getBranchLabelAntecedents(f, flow) {
+				if !c.isPostSuperFlowNodeWorker(f, ant, false /*noCacheCheck*/) {
 					return false
 				}
 			}
 			return true
 		case flags&ast.FlowFlagsLoopLabel != 0:
+			ants := f.labelAntecedents(flow)
+			if len(ants) == 0 {
+				return true
+			}
 			// A loop is post-super if the control flow path that leads to the top is post-super.
-			flow = flow.Antecedents.Flow
+			flow = ants[0]
 		case flags&ast.FlowFlagsReduceLabel != 0:
-			f.reduceLabels = append(f.reduceLabels, flow.Node.AsFlowReduceLabelData())
-			result := c.isPostSuperFlowNodeWorker(f, flow.Antecedent, false /*noCacheCheck*/)
+			f.reduceLabels = append(f.reduceLabels, f.flowNodeAST[flow].AsFlowReduceLabelData())
+			result := c.isPostSuperFlowNodeWorker(f, fn.Antecedent, false /*noCacheCheck*/)
 			f.reduceLabels = f.reduceLabels[:len(f.reduceLabels)-1]
 			return result
 		default:

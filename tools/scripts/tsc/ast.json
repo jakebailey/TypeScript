@@ -937,7 +937,7 @@
         "FlowNodeBase": {
             "fields": {
                 "FlowNode": {
-                    "type": "*FlowNode",
+                    "type": "FlowId",
                     "goOnly": true
                 }
             },
@@ -991,7 +991,7 @@
                     "optional": true
                 },
                 "EndFlowNode": {
-                    "type": "*FlowNode",
+                    "type": "FlowId",
                     "goOnly": true
                 }
             },
@@ -1164,7 +1164,7 @@
                     "list": "NodeList"
                 },
                 "FallthroughFlowNode": {
-                    "type": "*FlowNode",
+                    "type": "FlowId",
                     "goOnly": true
                 }
             },
@@ -1895,7 +1895,7 @@
                     },
                     {
                         "name": "ReturnFlowNode",
-                        "type": "*FlowNode",
+                        "type": "FlowId",
                         "goOnly": true
                     }
                 ],
@@ -2386,7 +2386,7 @@
                     },
                     {
                         "name": "ReturnFlowNode",
-                        "type": "*FlowNode",
+                        "type": "FlowId",
                         "goOnly": true
                     }
                 ]
@@ -2688,7 +2688,7 @@
                     },
                     {
                         "name": "ReturnFlowNode",
-                        "type": "*FlowNode",
+                        "type": "FlowId",
                         "goOnly": true
                     }
                 ]
@@ -2999,7 +2999,7 @@
                     },
                     {
                         "name": "ReturnFlowNode",
-                        "type": "*FlowNode",
+                        "type": "FlowId",
                         "goOnly": true
                     }
                 ]

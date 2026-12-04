@@ -47,22 +47,26 @@ type ExpandoAssignmentInfo struct {
 	blockScopeContainer *ast.Node
 }
 
+type flowAntLink struct {
+	flow ast.FlowId
+	next uint32
+}
+
 type Binder struct {
-	file            *ast.SourceFile
-	unreachableFlow *ast.FlowNode
+	file *ast.SourceFile
 
 	container               *ast.Node
 	thisContainer           *ast.Node
 	blockScopeContainer     *ast.Node
 	lastContainer           *ast.Node
-	currentFlow             *ast.FlowNode
-	currentBreakTarget      *ast.FlowLabel
-	currentContinueTarget   *ast.FlowLabel
-	currentReturnTarget     *ast.FlowLabel
-	currentTrueTarget       *ast.FlowLabel
-	currentFalseTarget      *ast.FlowLabel
-	currentExceptionTarget  *ast.FlowLabel
-	preSwitchCaseFlow       *ast.FlowNode
+	currentFlow             ast.FlowId
+	currentBreakTarget      ast.FlowId
+	currentContinueTarget   ast.FlowId
+	currentReturnTarget     ast.FlowId
+	currentTrueTarget       ast.FlowId
+	currentFalseTarget      ast.FlowId
+	currentExceptionTarget  ast.FlowId
+	preSwitchCaseFlow       ast.FlowId
 	activeLabelList         *ActiveLabel
 	emitFlags               ast.NodeFlags
 	seenThisKeyword         bool
@@ -74,24 +78,26 @@ type Binder struct {
 	notConstEnumOnlyModules collections.Set[*ast.Symbol]
 	symbolWithDataArena     core.Arena[ast.SymbolWithData]
 	symbolExtraArena        ast.SymbolExtraArena
-	flowNodeArena           core.Arena[ast.FlowNode]
-	flowListArena           core.Arena[ast.FlowList]
+	flowNodes               []ast.FlowNode
+	flowNodeAST             []*ast.Node
+	flowAntLinks            []flowAntLink
 	singleDeclarationsArena core.Arena[*ast.Node]
 	expandoAssignments      []ExpandoAssignmentInfo
+	atomCache               *core.AtomCache
 
 	seenCommonJSModuleIndicator bool
 }
 
 type ActiveLabel struct {
 	next           *ActiveLabel
-	breakTarget    *ast.FlowLabel
-	continueTarget *ast.FlowLabel
+	breakTarget    ast.FlowId
+	continueTarget ast.FlowId
 	name           string
 	referenced     bool
 }
 
-func (label *ActiveLabel) BreakTarget() *ast.FlowNode    { return label.breakTarget }
-func (label *ActiveLabel) ContinueTarget() *ast.FlowNode { return label.continueTarget }
+func (label *ActiveLabel) BreakTarget() ast.FlowId    { return label.breakTarget }
+func (label *ActiveLabel) ContinueTarget() ast.FlowId { return label.continueTarget }
 
 func BindSourceFile(file *ast.SourceFile) {
 	// This is constructed this way to make the compiler "out-line" the function,
@@ -103,7 +109,7 @@ func BindSourceFile(file *ast.SourceFile) {
 
 var binderPool = sync.Pool{
 	New: func() any {
-		return &Binder{}
+		return &Binder{atomCache: &core.AtomCache{}}
 	},
 }
 
@@ -112,7 +118,13 @@ func getBinder() *Binder {
 }
 
 func putBinder(b *Binder) {
-	*b = Binder{}
+	links := b.flowAntLinks
+	if cap(links) <= 16384 {
+		links = links[:0]
+	} else {
+		links = nil
+	}
+	*b = Binder{flowAntLinks: links, atomCache: b.atomCache}
 	binderPool.Put(b)
 }
 
@@ -121,9 +133,10 @@ func bindSourceFile(file *ast.SourceFile) {
 		b := getBinder()
 		defer putBinder(b)
 		b.file = file
-		b.unreachableFlow = b.newFlowNode(ast.FlowFlagsUnreachable)
+		b.initFlowGraph()
 		b.bind(file.AsNode())
 		b.bindDeferredExpandoAssignments()
+		b.finishFlowGraph(file)
 		file.SymbolCount = b.symbolCount
 	})
 }
@@ -132,7 +145,11 @@ func (b *Binder) newSymbol(flags ast.SymbolFlags, name string) *ast.Symbol {
 	b.symbolCount++
 	result := b.symbolWithDataArena.New().Initialize()
 	result.SetFlags(flags)
-	result.SetName(name)
+	if b.atomCache != nil {
+		result.SetNameAtom(b.atomCache.Intern(name))
+	} else {
+		result.SetName(name)
+	}
 	return result
 }
 
@@ -199,11 +216,19 @@ func (b *Binder) declareSymbolEx(symbolTable ast.SymbolTable, parent *ast.Symbol
 		var nameAtom core.Atom
 		if !isComputedName && !(isDefaultExport && parent != nil) {
 			if declName := node.Name(); declName != nil && declName.Kind == ast.KindIdentifier && declName.AsIdentifier().Text == name {
-				nameAtom = declName.AsIdentifier().TextAtom()
+				if b.atomCache != nil {
+					nameAtom = declName.AsIdentifier().TextAtomCached(b.atomCache)
+				} else {
+					nameAtom = declName.AsIdentifier().TextAtom()
+				}
 			}
 		}
 		if nameAtom == 0 {
-			nameAtom = core.InternAtom(name)
+			if b.atomCache != nil {
+				nameAtom = b.atomCache.Intern(name)
+			} else {
+				nameAtom = core.InternAtom(name)
+			}
 		}
 		symbol = symbolTable.GetAtom(nameAtom)
 		if symbol == nil {
@@ -467,130 +492,184 @@ func (b *Binder) declareSymbolAndAddToSymbolTable(node *ast.Node, symbolFlags as
 	panic("Unhandled case in declareSymbolAndAddToSymbolTable")
 }
 
-func (b *Binder) newFlowNode(flags ast.FlowFlags) *ast.FlowNode {
-	result := b.flowNodeArena.New()
-	result.Flags = flags
-	return result
+func (b *Binder) initFlowGraph() {
+	b.flowNodes = make([]ast.FlowNode, 2, 8)
+	b.flowNodes[ast.UnreachableFlow] = ast.FlowNode{Flags: ast.FlowFlagsUnreachable}
+	b.flowNodeAST = make([]*ast.Node, 2, 8)
+	b.flowAntLinks = append(b.flowAntLinks[:0], flowAntLink{})
 }
 
-func (b *Binder) newFlowNodeEx(flags ast.FlowFlags, node *ast.Node, antecedent *ast.FlowNode) *ast.FlowNode {
-	result := b.newFlowNode(flags)
-	result.Node = node
-	result.Antecedent = antecedent
-	return result
+func (b *Binder) finishFlowGraph(file *ast.SourceFile) {
+	totalAnts := 0
+	for i := 2; i < len(b.flowNodes); i++ {
+		fn := &b.flowNodes[i]
+		if fn.Flags&ast.FlowFlagsLabel != 0 && fn.Payload != 0 {
+			for idx := fn.Payload; idx != 0; idx = b.flowAntLinks[idx].next {
+				totalAnts++
+			}
+		}
+	}
+	var packed []ast.FlowId
+	if totalAnts > 0 {
+		packed = make([]ast.FlowId, 0, totalAnts)
+		for i := 2; i < len(b.flowNodes); i++ {
+			fn := &b.flowNodes[i]
+			if fn.Flags&ast.FlowFlagsLabel != 0 {
+				head := fn.Payload
+				if head == 0 {
+					fn.Payload = 0
+					fn.Antecedent = 0
+					continue
+				}
+				start := uint32(len(packed))
+				for idx := head; idx != 0; idx = b.flowAntLinks[idx].next {
+					packed = append(packed, b.flowAntLinks[idx].flow)
+				}
+				fn.Payload = start
+				fn.Antecedent = ast.FlowId(uint32(len(packed)) - start)
+			}
+		}
+	}
+	file.FlowNodes = b.flowNodes
+	file.FlowNodeAST = b.flowNodeAST
+	file.FlowAntecedents = packed
 }
 
-func (b *Binder) createLoopLabel() *ast.FlowLabel {
+func (b *Binder) newFlowNode(flags ast.FlowFlags) ast.FlowId {
+	id := ast.FlowId(len(b.flowNodes))
+	b.flowNodes = append(b.flowNodes, ast.FlowNode{Flags: flags})
+	b.flowNodeAST = append(b.flowNodeAST, nil)
+	return id
+}
+
+func (b *Binder) newFlowNodeEx(flags ast.FlowFlags, node *ast.Node, antecedent ast.FlowId) ast.FlowId {
+	id := ast.FlowId(len(b.flowNodes))
+	b.flowNodes = append(b.flowNodes, ast.FlowNode{Flags: flags, Antecedent: antecedent})
+	b.flowNodeAST = append(b.flowNodeAST, node)
+	return id
+}
+
+func (b *Binder) createLoopLabel() ast.FlowId {
 	return b.newFlowNode(ast.FlowFlagsLoopLabel)
 }
 
-func (b *Binder) createBranchLabel() *ast.FlowLabel {
+func (b *Binder) createBranchLabel() ast.FlowId {
 	return b.newFlowNode(ast.FlowFlagsBranchLabel)
 }
 
-func (b *Binder) createReduceLabel(target *ast.FlowLabel, antecedents *ast.FlowList, antecedent *ast.FlowNode) *ast.FlowNode {
-	return b.newFlowNodeEx(ast.FlowFlagsReduceLabel, ast.NewFlowReduceLabelData(target, antecedents), antecedent)
+func (b *Binder) createReduceLabel(target ast.FlowId, reducedLabel ast.FlowId, antecedent ast.FlowId) ast.FlowId {
+	return b.newFlowNodeEx(ast.FlowFlagsReduceLabel, ast.NewFlowReduceLabelData(target, reducedLabel), antecedent)
 }
 
-func (b *Binder) createFlowCondition(flags ast.FlowFlags, antecedent *ast.FlowNode, expression *ast.Node) *ast.FlowNode {
-	if antecedent.Flags&ast.FlowFlagsUnreachable != 0 {
+func (b *Binder) createFlowCondition(flags ast.FlowFlags, antecedent ast.FlowId, expression *ast.Node) ast.FlowId {
+	if b.flowNodes[antecedent].Flags&ast.FlowFlagsUnreachable != 0 {
 		return antecedent
 	}
 	if expression == nil {
 		if flags&ast.FlowFlagsTrueCondition != 0 {
 			return antecedent
 		}
-		return b.unreachableFlow
+		return ast.UnreachableFlow
 	}
 	if (expression.Kind == ast.KindTrueKeyword && flags&ast.FlowFlagsFalseCondition != 0 || expression.Kind == ast.KindFalseKeyword && flags&ast.FlowFlagsTrueCondition != 0) && !ast.IsExpressionOfOptionalChainRoot(expression) && !ast.IsNullishCoalesce(expression.Parent) {
-		return b.unreachableFlow
+		return ast.UnreachableFlow
 	}
 	if !isNarrowingExpression(expression) {
 		return antecedent
 	}
-	setFlowNodeReferenced(antecedent)
+	b.setFlowNodeReferenced(antecedent)
 	return b.newFlowNodeEx(flags, expression, antecedent)
 }
 
-func (b *Binder) createFlowMutation(flags ast.FlowFlags, antecedent *ast.FlowNode, node *ast.Node) *ast.FlowNode {
-	setFlowNodeReferenced(antecedent)
+func (b *Binder) createFlowMutation(flags ast.FlowFlags, antecedent ast.FlowId, node *ast.Node) ast.FlowId {
+	b.setFlowNodeReferenced(antecedent)
 	b.hasFlowEffects = true
 	result := b.newFlowNodeEx(flags, node, antecedent)
 	if flags&ast.FlowFlagsAssignment != 0 {
-		targetFlags, targetAtom := ast.ComputeFlowAssignmentTarget(node)
-		result.Flags |= targetFlags
-		result.TargetAtom = targetAtom
+		targetFlags, targetAtom := ast.ComputeFlowAssignmentTargetCached(node, b.atomCache)
+		b.flowNodes[result].Flags |= targetFlags
+		b.flowNodes[result].Payload = uint32(targetAtom)
 	}
-	if b.currentExceptionTarget != nil {
+	if b.currentExceptionTarget != ast.NoFlow {
 		b.addAntecedent(b.currentExceptionTarget, result)
 	}
 	return result
 }
 
-func (b *Binder) createFlowSwitchClause(antecedent *ast.FlowNode, switchStatement *ast.Node, clauseStart int, clauseEnd int) *ast.FlowNode {
-	setFlowNodeReferenced(antecedent)
+func (b *Binder) createFlowSwitchClause(antecedent ast.FlowId, switchStatement *ast.Node, clauseStart int, clauseEnd int) ast.FlowId {
+	b.setFlowNodeReferenced(antecedent)
 	return b.newFlowNodeEx(ast.FlowFlagsSwitchClause, ast.NewFlowSwitchClauseData(switchStatement, clauseStart, clauseEnd), antecedent)
 }
 
-func (b *Binder) createFlowCall(antecedent *ast.FlowNode, node *ast.Node) *ast.FlowNode {
-	setFlowNodeReferenced(antecedent)
+func (b *Binder) createFlowCall(antecedent ast.FlowId, node *ast.Node) ast.FlowId {
+	b.setFlowNodeReferenced(antecedent)
 	b.hasFlowEffects = true
 	return b.newFlowNodeEx(ast.FlowFlagsCall, node, antecedent)
 }
 
-func (b *Binder) newFlowList(head *ast.FlowNode, tail *ast.FlowList) *ast.FlowList {
-	result := b.flowListArena.New()
-	result.Flow = head
-	result.Next = tail
-	return result
+func (b *Binder) appendLabelAntecedents(dst ast.FlowId, src ast.FlowId) {
+	for idx := b.flowNodes[src].Payload; idx != 0; idx = b.flowAntLinks[idx].next {
+		linkIdx := uint32(len(b.flowAntLinks))
+		b.flowAntLinks = append(b.flowAntLinks, flowAntLink{flow: b.flowAntLinks[idx].flow})
+		fn := &b.flowNodes[dst]
+		if fn.Payload == 0 {
+			fn.Payload = linkIdx
+			fn.Antecedent = ast.FlowId(linkIdx)
+		} else {
+			b.flowAntLinks[fn.Antecedent].next = linkIdx
+			fn.Antecedent = ast.FlowId(linkIdx)
+		}
+	}
 }
 
-func (b *Binder) combineFlowLists(head *ast.FlowList, tail *ast.FlowList) *ast.FlowList {
-	if head == nil {
-		return tail
-	}
-	return b.newFlowList(head.Flow, b.combineFlowLists(head.Next, tail))
+func (b *Binder) labelHasAntecedents(label ast.FlowId) bool {
+	return b.flowNodes[label].Payload != 0
 }
 
 func (b *Binder) newSingleDeclaration(declaration *ast.Node) []*ast.Node {
 	return b.singleDeclarationsArena.NewSlice1(declaration)
 }
 
-func setFlowNodeReferenced(flow *ast.FlowNode) {
+func (b *Binder) setFlowNodeReferenced(flow ast.FlowId) {
 	// On first reference we set the Referenced flag, thereafter we set the Shared flag
-	if flow.Flags&ast.FlowFlagsReferenced == 0 {
-		flow.Flags |= ast.FlowFlagsReferenced
+	fn := &b.flowNodes[flow]
+	if fn.Flags&ast.FlowFlagsReferenced == 0 {
+		fn.Flags |= ast.FlowFlagsReferenced
 	} else {
-		flow.Flags |= ast.FlowFlagsShared
+		fn.Flags |= ast.FlowFlagsShared
 	}
 }
 
-func (b *Binder) addAntecedent(label *ast.FlowLabel, antecedent *ast.FlowNode) {
-	if antecedent.Flags&ast.FlowFlagsUnreachable != 0 {
+func (b *Binder) addAntecedent(label ast.FlowId, antecedent ast.FlowId) {
+	if b.flowNodes[antecedent].Flags&ast.FlowFlagsUnreachable != 0 {
 		return
 	}
 	// If antecedent isn't already on the Antecedents list, add it to the end of the list
-	var last *ast.FlowList
-	for list := label.Antecedents; list != nil; list = list.Next {
-		if list.Flow == antecedent {
+	fn := &b.flowNodes[label]
+	for idx := fn.Payload; idx != 0; idx = b.flowAntLinks[idx].next {
+		if b.flowAntLinks[idx].flow == antecedent {
 			return
 		}
-		last = list
 	}
-	if last == nil {
-		label.Antecedents = b.newFlowList(antecedent, nil)
+	linkIdx := uint32(len(b.flowAntLinks))
+	b.flowAntLinks = append(b.flowAntLinks, flowAntLink{flow: antecedent})
+	if fn.Payload == 0 {
+		fn.Payload = linkIdx
+		fn.Antecedent = ast.FlowId(linkIdx)
 	} else {
-		last.Next = b.newFlowList(antecedent, nil)
+		b.flowAntLinks[fn.Antecedent].next = linkIdx
+		fn.Antecedent = ast.FlowId(linkIdx)
 	}
-	setFlowNodeReferenced(antecedent)
+	b.setFlowNodeReferenced(antecedent)
 }
 
-func (b *Binder) finishFlowLabel(label *ast.FlowLabel) *ast.FlowNode {
-	if label.Antecedents == nil {
-		return b.unreachableFlow
+func (b *Binder) finishFlowLabel(label ast.FlowId) ast.FlowId {
+	head := b.flowNodes[label].Payload
+	if head == 0 {
+		return ast.UnreachableFlow
 	}
-	if label.Antecedents.Next == nil {
-		return label.Antecedents.Flow
+	if b.flowAntLinks[head].next == 0 {
+		return b.flowAntLinks[head].flow
 	}
 	return label
 }
@@ -629,16 +708,20 @@ func (b *Binder) bind(node *ast.Node) {
 		}
 		node.AsKeywordExpression().FlowNode = b.currentFlow
 	case ast.KindQualifiedName:
-		if b.currentFlow != nil && ast.IsPartOfTypeQuery(node) {
+		if b.currentFlow != ast.NoFlow && ast.IsPartOfTypeQuery(node) {
 			node.AsQualifiedName().FlowNode = b.currentFlow
 		}
 	case ast.KindMetaProperty:
 		node.AsMetaProperty().FlowNode = b.currentFlow
 	case ast.KindPrivateIdentifier:
 		b.checkPrivateIdentifier(node)
-	case ast.KindPropertyAccessExpression, ast.KindElementAccessExpression:
-		if b.currentFlow != nil && isNarrowableReference(node) {
-			setFlowNode(node, b.currentFlow)
+	case ast.KindPropertyAccessExpression:
+		if b.currentFlow != ast.NoFlow && isNarrowableReference(node) {
+			node.AsPropertyAccessExpression().FlowNode = b.currentFlow
+		}
+	case ast.KindElementAccessExpression:
+		if b.currentFlow != ast.NoFlow && isNarrowableReference(node) {
+			node.AsElementAccessExpression().FlowNode = b.currentFlow
 		}
 	case ast.KindBinaryExpression:
 		switch ast.GetAssignmentDeclarationKind(node) {
@@ -1013,7 +1096,7 @@ func (b *Binder) bindPropertyOrMethodOrAccessor(node *ast.Node, symbolFlags ast.
 	if !b.file.IsDeclarationFile && node.Flags&ast.NodeFlagsAmbient == 0 && ast.IsAsyncFunction(node) {
 		b.emitFlags |= ast.NodeFlagsHasAsyncFunctions
 	}
-	if b.currentFlow != nil && ast.IsObjectLiteralOrClassExpressionMethodOrAccessor(node) {
+	if b.currentFlow != ast.NoFlow && ast.IsObjectLiteralOrClassExpressionMethodOrAccessor(node) {
 		setFlowNode(node, b.currentFlow)
 	}
 	if ast.HasDynamicName(node) {
@@ -1567,7 +1650,7 @@ func (b *Binder) bindContainer(node *ast.Node, containerFlags ContainerFlags) {
 			flowStart := b.newFlowNode(ast.FlowFlagsStart)
 			b.currentFlow = flowStart
 			if containerFlags&(ContainerFlagsIsFunctionExpression|ContainerFlagsIsObjectLiteralOrClassExpressionMethodOrAccessor) != 0 {
-				flowStart.Node = node
+				b.flowNodeAST[flowStart] = node
 			}
 		}
 		// We create a return control flow graph for IIFEs and constructors. For constructors
@@ -1575,18 +1658,18 @@ func (b *Binder) bindContainer(node *ast.Node, containerFlags ContainerFlags) {
 		if isImmediatelyInvoked || node.Kind == ast.KindConstructor {
 			b.currentReturnTarget = b.newFlowNode(ast.FlowFlagsBranchLabel)
 		} else {
-			b.currentReturnTarget = nil
+			b.currentReturnTarget = ast.NoFlow
 		}
-		b.currentExceptionTarget = nil
-		b.currentBreakTarget = nil
-		b.currentContinueTarget = nil
+		b.currentExceptionTarget = ast.NoFlow
+		b.currentBreakTarget = ast.NoFlow
+		b.currentContinueTarget = ast.NoFlow
 		b.activeLabelList = nil
 		b.hasExplicitReturn = false
 		b.seenThisKeyword = false
 		b.bindChildren(node)
 		// Reset flags (for incremental scenarios)
 		node.Flags &^= ast.NodeFlagsReachabilityAndEmitFlags | ast.NodeFlagsContainsThis
-		if b.currentFlow.Flags&ast.FlowFlagsUnreachable == 0 && containerFlags&ContainerFlagsIsFunctionLike != 0 {
+		if b.flowNodes[b.currentFlow].Flags&ast.FlowFlagsUnreachable == 0 && containerFlags&ContainerFlagsIsFunctionLike != 0 {
 			bodyData := node.BodyData()
 			if bodyData != nil && ast.NodeIsPresent(bodyData.Body) {
 				node.Flags |= ast.NodeFlagsHasImplicitReturn
@@ -1602,7 +1685,7 @@ func (b *Binder) bindContainer(node *ast.Node, containerFlags ContainerFlags) {
 		if node.Kind == ast.KindSourceFile {
 			node.Flags |= b.emitFlags
 		}
-		if b.currentReturnTarget != nil {
+		if b.currentReturnTarget != ast.NoFlow {
 			b.addAntecedent(b.currentReturnTarget, b.currentFlow)
 			b.currentFlow = b.finishFlowLabel(b.currentReturnTarget)
 			if node.Kind == ast.KindConstructor || node.Kind == ast.KindClassStaticBlockDeclaration {
@@ -1683,9 +1766,9 @@ func (b *Binder) bindChildren(node *ast.Node) {
 	// and set it before we descend into nodes that could actually be part of an assignment pattern.
 	b.inAssignmentPattern = false
 
-	if b.currentFlow == b.unreachableFlow {
+	if b.currentFlow == ast.UnreachableFlow {
 		if flowNodeData := node.FlowNodeData(); flowNodeData != nil {
-			flowNodeData.FlowNode = nil
+			flowNodeData.FlowNode = ast.NoFlow
 		}
 		if ast.IsPotentiallyExecutableNode(node) {
 			node.Flags |= ast.NodeFlagsUnreachable
@@ -1825,7 +1908,7 @@ func (b *Binder) bindEachStatementFunctionsFirst(statements *ast.NodeList) {
 	}
 }
 
-func (b *Binder) setContinueTarget(node *ast.Node, target *ast.FlowLabel) *ast.FlowLabel {
+func (b *Binder) setContinueTarget(node *ast.Node, target ast.FlowId) ast.FlowId {
 	label := b.activeLabelList
 	for label != nil && node.Parent.Kind == ast.KindLabeledStatement {
 		label.continueTarget = target
@@ -1835,17 +1918,17 @@ func (b *Binder) setContinueTarget(node *ast.Node, target *ast.FlowLabel) *ast.F
 	return target
 }
 
-func (b *Binder) bindWithConditionalBranches(value *ast.Node, trueTarget *ast.FlowLabel, falseTarget *ast.FlowLabel) {
+func (b *Binder) bindWithConditionalBranches(node *ast.Node, trueTarget ast.FlowId, falseTarget ast.FlowId) {
 	savedTrueTarget := b.currentTrueTarget
 	savedFalseTarget := b.currentFalseTarget
 	b.currentTrueTarget = trueTarget
 	b.currentFalseTarget = falseTarget
-	b.bind(value)
+	b.bind(node)
 	b.currentTrueTarget = savedTrueTarget
 	b.currentFalseTarget = savedFalseTarget
 }
 
-func (b *Binder) bindCondition(node *ast.Node, trueTarget *ast.FlowLabel, falseTarget *ast.FlowLabel) {
+func (b *Binder) bindCondition(node *ast.Node, trueTarget ast.FlowId, falseTarget ast.FlowId) {
 	b.bindWithConditionalBranches(node, trueTarget, falseTarget)
 	if node == nil || !isLogicalAssignmentExpression(node) && !ast.IsLogicalExpression(node) && !(ast.IsOptionalChain(node) && ast.IsOutermostOptionalChain(node)) {
 		b.addAntecedent(trueTarget, b.createFlowCondition(ast.FlowFlagsTrueCondition, b.currentFlow, node))
@@ -1853,7 +1936,7 @@ func (b *Binder) bindCondition(node *ast.Node, trueTarget *ast.FlowLabel, falseT
 	}
 }
 
-func (b *Binder) bindIterativeStatement(node *ast.Node, breakTarget *ast.FlowLabel, continueTarget *ast.FlowLabel) {
+func (b *Binder) bindIterativeStatement(node *ast.Node, breakTarget ast.FlowId, continueTarget ast.FlowId) {
 	saveBreakTarget := b.currentBreakTarget
 	saveContinueTarget := b.currentContinueTarget
 	b.currentBreakTarget = breakTarget
@@ -1934,7 +2017,7 @@ func (b *Binder) bindDoStatement(node *ast.Node) {
 func (b *Binder) bindForStatement(node *ast.Node) {
 	stmt := node.AsForStatement()
 	b.bind(stmt.Initializer)
-	if b.currentFlow == b.unreachableFlow {
+	if b.currentFlow == ast.UnreachableFlow {
 		// Unlike while/do, the for-loop initializer is bound inside this function before the loop's
 		// flow graph is constructed. If it makes flow unreachable (e.g. a throwing IIFE), addAntecedent
 		// will filter out the unreachable entry to preLoopLabel, leaving only the back-edge from the
@@ -1964,7 +2047,7 @@ func (b *Binder) bindForStatement(node *ast.Node) {
 func (b *Binder) bindForInOrForOfStatement(node *ast.Node) {
 	stmt := node.AsForInOrOfStatement()
 	b.bind(stmt.Expression)
-	if b.currentFlow == b.unreachableFlow {
+	if b.currentFlow == ast.UnreachableFlow {
 		// Like the for-loop initializer, the for-in/for-of expression is bound before the loop's
 		// flow graph is constructed. If it makes flow unreachable (e.g. a throwing IIFE), addAntecedent
 		// will filter out the unreachable entry to preLoopLabel, leaving only the back-edge from the
@@ -2008,17 +2091,17 @@ func (b *Binder) bindIfStatement(node *ast.Node) {
 
 func (b *Binder) bindReturnStatement(node *ast.Node) {
 	b.bind(node.Expression())
-	if b.currentReturnTarget != nil {
+	if b.currentReturnTarget != ast.NoFlow {
 		b.addAntecedent(b.currentReturnTarget, b.currentFlow)
 	}
-	b.currentFlow = b.unreachableFlow
+	b.currentFlow = ast.UnreachableFlow
 	b.hasExplicitReturn = true
 	b.hasFlowEffects = true
 }
 
 func (b *Binder) bindThrowStatement(node *ast.Node) {
 	b.bind(node.Expression())
-	b.currentFlow = b.unreachableFlow
+	b.currentFlow = ast.UnreachableFlow
 	b.hasFlowEffects = true
 }
 
@@ -2030,7 +2113,7 @@ func (b *Binder) bindContinueStatement(node *ast.Node) {
 	b.bindBreakOrContinueStatement(node.Label(), b.currentContinueTarget, (*ActiveLabel).ContinueTarget)
 }
 
-func (b *Binder) bindBreakOrContinueStatement(label *ast.Node, currentTarget *ast.FlowNode, getTarget func(*ActiveLabel) *ast.FlowNode) {
+func (b *Binder) bindBreakOrContinueStatement(label *ast.Node, currentTarget ast.FlowId, getTarget func(*ActiveLabel) ast.FlowId) {
 	b.bind(label)
 	if label != nil {
 		activeLabel := b.findActiveLabel(label.Text())
@@ -2052,10 +2135,10 @@ func (b *Binder) findActiveLabel(name string) *ActiveLabel {
 	return nil
 }
 
-func (b *Binder) bindBreakOrContinueFlow(flowLabel *ast.FlowLabel) {
-	if flowLabel != nil {
+func (b *Binder) bindBreakOrContinueFlow(flowLabel ast.FlowId) {
+	if flowLabel != ast.NoFlow {
 		b.addAntecedent(flowLabel, b.currentFlow)
-		b.currentFlow = b.unreachableFlow
+		b.currentFlow = ast.UnreachableFlow
 		b.hasFlowEffects = true
 	}
 }
@@ -2110,30 +2193,32 @@ func (b *Binder) bindTryStatement(node *ast.Node) {
 		// set of antecedents for the pre-finally label. As control flow analysis passes by a ReduceLabel
 		// node, the pre-finally label is temporarily switched to the reduced antecedent set.
 		finallyLabel := b.createBranchLabel()
-		finallyLabel.Antecedents = b.combineFlowLists(normalExitLabel.Antecedents, b.combineFlowLists(exceptionLabel.Antecedents, returnLabel.Antecedents))
+		b.appendLabelAntecedents(finallyLabel, normalExitLabel)
+		b.appendLabelAntecedents(finallyLabel, exceptionLabel)
+		b.appendLabelAntecedents(finallyLabel, returnLabel)
 		b.currentFlow = finallyLabel
 		b.bind(stmt.FinallyBlock)
-		if b.currentFlow.Flags&ast.FlowFlagsUnreachable != 0 {
+		if b.flowNodes[b.currentFlow].Flags&ast.FlowFlagsUnreachable != 0 {
 			// If the end of the finally block is unreachable, the end of the entire try statement is unreachable.
-			b.currentFlow = b.unreachableFlow
+			b.currentFlow = ast.UnreachableFlow
 		} else {
 			// If we have an IIFE return target and return statements in the try or catch blocks, add a control
 			// flow that goes back through the finally block and back through only the return statements.
-			if b.currentReturnTarget != nil && returnLabel.Antecedents != nil {
-				b.addAntecedent(b.currentReturnTarget, b.createReduceLabel(finallyLabel, returnLabel.Antecedents, b.currentFlow))
+			if b.currentReturnTarget != ast.NoFlow && b.labelHasAntecedents(returnLabel) {
+				b.addAntecedent(b.currentReturnTarget, b.createReduceLabel(finallyLabel, returnLabel, b.currentFlow))
 			}
 			// If we have an outer exception target (i.e. a containing try-finally or try-catch-finally), add a
 			// control flow that goes back through the finally block and back through each possible exception source.
-			if b.currentExceptionTarget != nil && exceptionLabel.Antecedents != nil {
-				b.addAntecedent(b.currentExceptionTarget, b.createReduceLabel(finallyLabel, exceptionLabel.Antecedents, b.currentFlow))
+			if b.currentExceptionTarget != ast.NoFlow && b.labelHasAntecedents(exceptionLabel) {
+				b.addAntecedent(b.currentExceptionTarget, b.createReduceLabel(finallyLabel, exceptionLabel, b.currentFlow))
 			}
 			// If the end of the finally block is reachable, but the end of the try and catch blocks are not,
 			// convert the current flow to unreachable. For example, 'try { return 1; } finally { ... }' should
 			// result in an unreachable current control flow.
-			if normalExitLabel.Antecedents != nil {
-				b.currentFlow = b.createReduceLabel(finallyLabel, normalExitLabel.Antecedents, b.currentFlow)
+			if b.labelHasAntecedents(normalExitLabel) {
+				b.currentFlow = b.createReduceLabel(finallyLabel, normalExitLabel, b.currentFlow)
 			} else {
-				b.currentFlow = b.unreachableFlow
+				b.currentFlow = ast.UnreachableFlow
 			}
 		}
 	} else {
@@ -2166,11 +2251,11 @@ func (b *Binder) bindCaseBlock(node *ast.Node) {
 	switchStatement := node.Parent
 	clauses := node.AsCaseBlock().Clauses.Nodes
 	isNarrowingSwitch := switchStatement.Expression().Kind == ast.KindTrueKeyword || isNarrowingExpression(switchStatement.Expression())
-	var fallthroughFlow *ast.FlowNode = b.unreachableFlow
+	fallthroughFlow := ast.UnreachableFlow
 	for i := 0; i < len(clauses); i++ {
 		clauseStart := i
 		for len(clauses[i].Statements()) == 0 && i+1 < len(clauses) {
-			if fallthroughFlow == b.unreachableFlow {
+			if fallthroughFlow == ast.UnreachableFlow {
 				b.currentFlow = b.preSwitchCaseFlow
 			}
 			b.bind(clauses[i])
@@ -2187,7 +2272,7 @@ func (b *Binder) bindCaseBlock(node *ast.Node) {
 		clause := clauses[i]
 		b.bind(clause)
 		fallthroughFlow = b.currentFlow
-		if b.currentFlow.Flags&ast.FlowFlagsUnreachable == 0 && i != len(clauses)-1 {
+		if b.flowNodes[b.currentFlow].Flags&ast.FlowFlagsUnreachable == 0 && i != len(clauses)-1 {
 			clause.CaseOrDefaultClauseData().FallthroughFlowNode = b.currentFlow
 		}
 	}
@@ -2227,7 +2312,7 @@ func (b *Binder) bindLabeledStatement(node *ast.Node) {
 		next:           b.activeLabelList,
 		name:           stmt.Label.Text(),
 		breakTarget:    postStatementLabel,
-		continueTarget: nil,
+		continueTarget: ast.NoFlow,
 		referenced:     false,
 	}
 	b.bind(stmt.Label)
@@ -2328,7 +2413,7 @@ func (b *Binder) bindBinaryExpressionFlow(node *ast.Node) {
 	}
 }
 
-func (b *Binder) bindLogicalLikeExpression(node *ast.Node, trueTarget *ast.FlowLabel, falseTarget *ast.FlowLabel) {
+func (b *Binder) bindLogicalLikeExpression(node *ast.Node, trueTarget ast.FlowId, falseTarget ast.FlowId) {
 	expr := node.AsBinaryExpression()
 	preRightLabel := b.createBranchLabel()
 	if expr.OperatorToken.Kind == ast.KindAmpersandAmpersandToken || expr.OperatorToken.Kind == ast.KindAmpersandAmpersandEqualsToken {
@@ -2430,7 +2515,7 @@ func (b *Binder) bindOptionalChainFlow(node *ast.Node) {
 	}
 }
 
-func (b *Binder) bindOptionalChain(node *ast.Node, trueTarget *ast.FlowLabel, falseTarget *ast.FlowLabel) {
+func (b *Binder) bindOptionalChain(node *ast.Node, trueTarget ast.FlowId, falseTarget ast.FlowId) {
 	// For an optional chain, we emulate the behavior of a logical expression:
 	//
 	// a?.b         -> a && a.b
@@ -2442,12 +2527,12 @@ func (b *Binder) bindOptionalChain(node *ast.Node, trueTarget *ast.FlowLabel, fa
 	// and build it's CFA graph as if it were the first condition (`a && ...`). Then we bind the rest
 	// of the node as part of the "true" branch, and continue to do so as we ascend back up to the outermost
 	// chain node. We then treat the entire node as the right side of the expression.
-	var preChainLabel *ast.FlowLabel
+	var preChainLabel ast.FlowId
 	if ast.IsOptionalChainRoot(node) {
 		preChainLabel = b.createBranchLabel()
 	}
-	b.bindOptionalExpression(node.Expression(), core.IfElse(preChainLabel != nil, preChainLabel, trueTarget), falseTarget)
-	if preChainLabel != nil {
+	b.bindOptionalExpression(node.Expression(), core.IfElse(preChainLabel != ast.NoFlow, preChainLabel, trueTarget), falseTarget)
+	if preChainLabel != ast.NoFlow {
 		b.currentFlow = b.finishFlowLabel(preChainLabel)
 	}
 	savedTrueTarget := b.currentTrueTarget
@@ -2463,7 +2548,7 @@ func (b *Binder) bindOptionalChain(node *ast.Node, trueTarget *ast.FlowLabel, fa
 	}
 }
 
-func (b *Binder) bindOptionalExpression(node *ast.Node, trueTarget *ast.FlowLabel, falseTarget *ast.FlowLabel) {
+func (b *Binder) bindOptionalExpression(node *ast.Node, trueTarget ast.FlowId, falseTarget ast.FlowId) {
 	b.bindWithConditionalBranches(node, trueTarget, falseTarget)
 	if !ast.IsOptionalChain(node) || ast.IsOutermostOptionalChain(node) {
 		b.addAntecedent(trueTarget, b.createFlowCondition(ast.FlowFlagsTrueCondition, b.currentFlow, node))
@@ -2552,7 +2637,7 @@ func (b *Binder) bindInitializer(node *ast.Node) {
 	}
 	entryFlow := b.currentFlow
 	b.bind(node)
-	if entryFlow == b.unreachableFlow || entryFlow == b.currentFlow {
+	if entryFlow == ast.UnreachableFlow || entryFlow == b.currentFlow {
 		return
 	}
 	exitFlow := b.createBranchLabel()
@@ -2561,14 +2646,14 @@ func (b *Binder) bindInitializer(node *ast.Node) {
 	b.currentFlow = b.finishFlowLabel(exitFlow)
 }
 
-func setFlowNode(node *ast.Node, flowNode *ast.FlowNode) {
+func setFlowNode(node *ast.Node, flowNode ast.FlowId) {
 	data := node.FlowNodeData()
 	if data != nil {
 		data.FlowNode = flowNode
 	}
 }
 
-func setReturnFlowNode(node *ast.Node, returnFlowNode *ast.FlowNode) {
+func setReturnFlowNode(node *ast.Node, returnFlowNode ast.FlowId) {
 	switch node.Kind {
 	case ast.KindConstructor:
 		node.AsConstructorDeclaration().ReturnFlowNode = returnFlowNode

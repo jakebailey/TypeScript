@@ -255,8 +255,8 @@ type NonExistentPropertyKey struct {
 // FlowLoopKey
 
 type FlowLoopKey struct {
-	flowNode *ast.FlowNode
-	refKey   CacheHashKey
+	flowRef uint64
+	refKey  CacheHashKey
 }
 
 type FlowLoopInfo struct {
@@ -854,10 +854,13 @@ type Checker struct {
 	flowAnalysisDisabled                        bool
 	flowInvocationCount                         int
 	flowTypeCache                               map[*ast.Node]*Type
-	lastFlowNode                                *ast.FlowNode
+	lastFlowNode                                uint64
 	lastFlowNodeReachable                       bool
-	flowNodeReachable                           map[*ast.FlowNode]bool
-	flowNodePostSuper                           map[*ast.FlowNode]bool
+	flowNodeReachable                           map[uint64]bool
+	flowNodePostSuper                           map[uint64]bool
+	lastFlowFile                                *ast.SourceFile
+	lastFlowFileId                              uint32
+	extraFlowFileIds                            map[*ast.SourceFile]uint32
 	renamedBindingElementsInTypes               []*ast.Node
 	contextualInfos                             []ContextualInfo
 	inferenceContextInfos                       []InferenceContextInfo
@@ -1096,8 +1099,8 @@ func NewChecker(program Program, tracer *Tracer) (*Checker, *sync.Mutex) {
 	c.zeroBigIntType = c.getBigIntLiteralType(jsnum.PseudoBigInt{})
 	c.typeofType = c.getUnionType(core.Map(slices.Sorted(maps.Keys(typeofNEFacts)), c.getStringLiteralType))
 	c.flowLoopCache = make(map[FlowLoopKey]*Type)
-	c.flowNodeReachable = make(map[*ast.FlowNode]bool)
-	c.flowNodePostSuper = make(map[*ast.FlowNode]bool)
+	c.flowNodeReachable = make(map[uint64]bool)
+	c.flowNodePostSuper = make(map[uint64]bool)
 	c.subtypeRelation = &Relation{}
 	c.strictSubtypeRelation = &Relation{}
 	c.assignableRelation = &Relation{}
@@ -2554,9 +2557,9 @@ func (c *Checker) isSourceElementUnreachable(node *ast.Node) bool {
 		default:
 			return true
 		}
-	} else if flowNode := node.FlowNodeData().FlowNode; flowNode != nil {
+	} else if flowNode := node.FlowNodeData().FlowNode; flowNode != ast.NoFlow {
 		// For code the binder doesn't know is unreachable, use control flow / types.
-		return !c.isReachableFlowNode(flowNode)
+		return !c.isReachableFlowNode(ast.GetSourceFileOfNode(node), flowNode)
 	}
 	return false
 }
@@ -4274,7 +4277,7 @@ func (c *Checker) checkSwitchStatement(node *ast.Node) {
 		}
 		c.checkSourceElements(clause.Statements())
 		if c.compilerOptions.NoFallthroughCasesInSwitch.IsTrue() {
-			if flowNode := clause.CaseOrDefaultClauseData().FallthroughFlowNode; flowNode != nil && c.isReachableFlowNode(flowNode) {
+			if flowNode := clause.CaseOrDefaultClauseData().FallthroughFlowNode; flowNode != ast.NoFlow && c.isReachableFlowNode(ast.GetSourceFileOfNode(clause), flowNode) {
 				c.error(clause, diagnostics.Fallthrough_case_in_switch)
 			}
 		}
@@ -5098,7 +5101,7 @@ func (c *Checker) isPropertyInitializedInStaticBlocks(propName *ast.Node, propTy
 			reference.Expression().Parent = reference
 			reference.Parent = staticBlock
 			reference.FlowNodeData().FlowNode = staticBlock.AsClassStaticBlockDeclaration().ReturnFlowNode
-			flowType := c.getFlowTypeOfReferenceEx(reference, propType, c.getOptionalType(propType, false), nil, nil)
+			flowType := c.getFlowTypeOfReferenceEx(reference, propType, c.getOptionalType(propType, false), nil, ast.NoFlow, nil)
 			if !c.containsUndefinedType(flowType) {
 				return true
 			}
@@ -5117,7 +5120,7 @@ func (c *Checker) isPropertyInitializedInConstructor(propName *ast.Node, propTyp
 	reference.Expression().Parent = reference
 	reference.Parent = constructor
 	reference.FlowNodeData().FlowNode = constructor.AsConstructorDeclaration().ReturnFlowNode
-	flowType := c.getFlowTypeOfReferenceEx(reference, propType, c.getOptionalType(propType, false), nil, nil)
+	flowType := c.getFlowTypeOfReferenceEx(reference, propType, c.getOptionalType(propType, false), nil, ast.NoFlow, nil)
 	return !c.containsUndefinedType(flowType)
 }
 
@@ -11456,9 +11459,9 @@ func (c *Checker) checkIdentifier(node *ast.Node, checkMode CheckMode) *Type {
 	}
 	var flowType *Type
 	if isAutomaticTypeInNonNull {
-		flowType = c.GetNonNullableType(c.getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nil))
+		flowType = c.GetNonNullableType(c.getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, ast.NoFlow, nil))
 	} else {
-		flowType = c.getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, nil)
+		flowType = c.getFlowTypeOfReferenceEx(node, t, initialType, flowContainer, ast.NoFlow, nil)
 	}
 	// A variable is considered uninitialized when it is possible to analyze the entire control flow graph
 	// from declaration to use, and when the variable's declared type doesn't include undefined but the
@@ -11708,7 +11711,7 @@ func (c *Checker) getFlowTypeOfAccessExpression(node *ast.Node, prop *ast.Symbol
 			}
 		}
 	}
-	flowType := c.getFlowTypeOfReferenceEx(node, propType, c.addOptionalityEx(propType, false /*isProperty*/, assumeUninitialized), nil, nil)
+	flowType := c.getFlowTypeOfReferenceEx(node, propType, c.addOptionalityEx(propType, false /*isProperty*/, assumeUninitialized), nil, ast.NoFlow, nil)
 	if assumeUninitialized && !c.containsUndefinedType(propType) && c.containsUndefinedType(flowType) {
 		c.error(errorNode, diagnostics.Property_0_is_used_before_being_assigned, c.symbolToString(prop))
 		// Return the declared type to reduce follow-on errors
@@ -11733,7 +11736,7 @@ func (c *Checker) getFlowTypeOfProperty(reference *ast.Node, prop *ast.Symbol) *
 			initialType = baseType
 		}
 	}
-	return c.getFlowTypeOfReferenceEx(reference, c.autoType, initialType, nil, nil)
+	return c.getFlowTypeOfReferenceEx(reference, c.autoType, initialType, nil, ast.NoFlow, nil)
 }
 
 // Return the inherited type of the given property or undefined if property doesn't exist in a base class.
@@ -12553,7 +12556,7 @@ func (c *Checker) checkThisBeforeSuper(node *ast.Node, container *ast.Node, diag
 	// If a containing class does not have extends clause or the class extends null
 	// skip checking whether super statement is called before "this" accessing.
 	if baseTypeNode != nil && !c.classDeclarationExtendsNull(containingClassDecl) {
-		if node.FlowNodeData() != nil && !c.isPostSuperFlowNode(node.FlowNodeData().FlowNode, false /*noCacheCheck*/) {
+		if node.FlowNodeData() != nil && !c.isPostSuperFlowNode(ast.GetSourceFileOfNode(node), node.FlowNodeData().FlowNode, false /*noCacheCheck*/) {
 			c.error(node, diagnosticMessage)
 		}
 	}
@@ -14118,7 +14121,7 @@ func (c *Checker) getNarrowedTypeOfSymbol(symbol *ast.Symbol, location *ast.Node
 					links.flags &^= NodeCheckFlagsInCheckIdentifier
 					if parentTypeConstraint != nil && parentTypeConstraint.flags&TypeFlagsUnion != 0 && !(ast.IsParameterDeclaration(rootDeclaration) && c.isSomeSymbolAssigned(rootDeclaration)) {
 						pattern := declaration.Parent
-						narrowedType := c.getFlowTypeOfReferenceEx(pattern, parentTypeConstraint, parentTypeConstraint, nil /*flowContainer*/, getFlowNodeOfNode(location))
+						narrowedType := c.getFlowTypeOfReferenceEx(pattern, parentTypeConstraint, parentTypeConstraint, nil /*flowContainer*/, getFlowNodeOfNode(location), ast.GetSourceFileOfNode(location))
 						if narrowedType.flags&TypeFlagsNever != 0 {
 							t = c.neverType
 						} else {
@@ -14162,7 +14165,7 @@ func (c *Checker) getNarrowedTypeOfSymbol(symbol *ast.Symbol, location *ast.Node
 					}
 					restType := c.getReducedApparentType(c.instantiateType(c.getTypeOfSymbol(contextualSignature.parameters[0]), mapper))
 					if restType.flags&TypeFlagsUnion != 0 && everyType(restType, isTupleType) && !core.Some(fn.Parameters(), c.isSomeSymbolAssigned) {
-						narrowedType := c.getFlowTypeOfReferenceEx(fn, restType, restType, nil /*flowContainer*/, getFlowNodeOfNode(location))
+						narrowedType := c.getFlowTypeOfReferenceEx(fn, restType, restType, nil /*flowContainer*/, getFlowNodeOfNode(location), ast.GetSourceFileOfNode(location))
 						index := slices.Index(fn.Parameters(), declaration) - core.IfElse(ast.GetThisParameter(fn) != nil, 1, 0)
 						t = c.getIndexedAccessType(narrowedType, c.getNumberLiteralType(jsnum.Number(index)))
 					}
@@ -18456,7 +18459,7 @@ func (c *Checker) getFlowTypeOfDestructuring(node *ast.Node, declaredType *Type)
 
 func (c *Checker) getSyntheticElementAccess(node *ast.Node) *ast.Node {
 	parentAccess := c.getParentElementAccess(node)
-	if parentAccess != nil && getFlowNodeOfNode(parentAccess) != nil {
+	if parentAccess != nil && getFlowNodeOfNode(parentAccess) != ast.NoFlow {
 		if propName, ok := c.getDestructuringPropertyName(node); ok {
 			literal := c.factory.NewStringLiteral(propName, ast.TokenFlagsNone)
 			literal.Loc = node.Loc
@@ -21222,7 +21225,7 @@ func (c *Checker) checkAndAggregateReturnExpressionTypes(fn *ast.Node, checkMode
 
 func (c *Checker) functionHasImplicitReturn(fn *ast.Node) bool {
 	endFlowNode := fn.BodyData().EndFlowNode
-	return endFlowNode != nil && c.isReachableFlowNode(endFlowNode)
+	return endFlowNode != ast.NoFlow && c.isReachableFlowNode(ast.GetSourceFileOfNode(fn), endFlowNode)
 }
 
 func mayReturnNever(fn *ast.Node) bool {
@@ -21500,21 +21503,16 @@ func (c *Checker) checkIfExpressionRefinesAnyParameter(fn *ast.Node, expr *ast.N
 
 func (c *Checker) checkIfExpressionRefinesParameter(fn *ast.Node, expr *ast.Node, param *ast.Node, initType *Type) *Type {
 	antecedent := getFlowNodeOfNode(expr)
-	if antecedent == nil && ast.IsReturnStatement(expr.Parent) {
+	if antecedent == ast.NoFlow && ast.IsReturnStatement(expr.Parent) {
 		antecedent = getFlowNodeOfNode(expr.Parent)
 	}
-	if antecedent == nil {
-		antecedent = &ast.FlowNode{Flags: ast.FlowFlagsStart}
-	}
-	trueCondition := &ast.FlowNode{Flags: ast.FlowFlagsTrueCondition, Node: expr, Antecedent: antecedent}
-	trueType := c.getFlowTypeOfReferenceEx(param.Name(), initType, initType, fn, trueCondition)
+	trueType := c.getFlowTypeOfReferenceAtCondition(param.Name(), initType, initType, fn, antecedent, expr, true /*assumeTrue*/)
 	if trueType == initType {
 		return nil
 	}
 	// "x is T" means that x is T if and only if it returns true. If it returns false then x is not T.
 	// This means that if the function is called with an argument of type trueType, there can't be anything left in the `else` branch. It must reduce to `never`.
-	falseCondition := &ast.FlowNode{Flags: ast.FlowFlagsFalseCondition, Node: expr, Antecedent: antecedent}
-	falseSubtype := c.getReducedType(c.getFlowTypeOfReferenceEx(param.Name(), initType, trueType, fn, falseCondition))
+	falseSubtype := c.getReducedType(c.getFlowTypeOfReferenceAtCondition(param.Name(), initType, trueType, fn, antecedent, expr, false /*assumeTrue*/))
 	if falseSubtype.flags&TypeFlagsNever != 0 {
 		return trueType
 	}
