@@ -1565,7 +1565,7 @@ func (c *Checker) getVarianceStackIndex(symbol *ast.Symbol) int {
 }
 
 func (c *Checker) createMarkerType(symbol *ast.Symbol, source *Type, target *Type) *Type {
-	mapper := newSimpleTypeMapper(source, target)
+	mapper := c.newSimpleTypeMapper(source, target)
 	t := c.getDeclaredTypeOfSymbol(symbol)
 	if c.isErrorType(t) {
 		return t
@@ -1576,12 +1576,12 @@ func (c *Checker) createMarkerType(symbol *ast.Symbol, source *Type, target *Typ
 	} else {
 		result = c.createTypeReference(t, c.instantiateTypes(t.AsInterfaceType().TypeParameters(), mapper))
 	}
-	c.markerTypes.Add(result)
+	c.markerTypes.Add(result.id)
 	return result
 }
 
 func (c *Checker) isMarkerType(t *Type) bool {
-	return c.markerTypes.Has(t)
+	return c.markerTypes.Has(t.id)
 }
 
 func (c *Checker) getTypeParameterModifiers(tp *Type) ast.ModifierFlags {
@@ -1606,10 +1606,10 @@ func (c *Checker) hasCovariantVoidArgument(typeArguments []*Type, variances []Va
 }
 
 func (c *Checker) isSignatureAssignableTo(source *Signature, target *Signature, ignoreReturnTypes bool) bool {
-	return c.compareSignaturesRelated(source, target, core.IfElse(ignoreReturnTypes, SignatureCheckModeIgnoreReturnTypes, SignatureCheckModeNone), false /*reportErrors*/, nil /*errorReporter*/, c.compareTypesAssignable, nil /*reportUnreliableMarkers*/) != TernaryFalse
+	return c.compareSignaturesRelated(source, target, core.IfElse(ignoreReturnTypes, SignatureCheckModeIgnoreReturnTypes, SignatureCheckModeNone), false /*reportErrors*/, nil /*errorReporter*/, c.compareTypesAssignable, NoMapper /*reportUnreliableMarkers*/) != TernaryFalse
 }
 
-func (c *Checker) compareSignaturesRelated(source *Signature, target *Signature, checkMode SignatureCheckMode, reportErrors bool, errorReporter ErrorReporter, compareTypes TypeComparer, reportUnreliableMarkers *TypeMapper) Ternary {
+func (c *Checker) compareSignaturesRelated(source *Signature, target *Signature, checkMode SignatureCheckMode, reportErrors bool, errorReporter ErrorReporter, compareTypes TypeComparer, reportUnreliableMarkers MapperId) Ternary {
 	if source == target {
 		return TernaryTrue
 	}
@@ -2252,7 +2252,7 @@ func (c *Checker) createTypePredicateFromTypePredicateNode(node *ast.Node, signa
 	return c.newTypePredicate(kind, name, int32(index), t)
 }
 
-func (c *Checker) instantiateTypePredicate(predicate *TypePredicate, mapper *TypeMapper) *TypePredicate {
+func (c *Checker) instantiateTypePredicate(predicate *TypePredicate, mapper MapperId) *TypePredicate {
 	t := c.instantiateType(predicate.t, mapper)
 	if t == predicate.t {
 		return predicate
@@ -2333,7 +2333,7 @@ func (c *Checker) compareSignaturesIdentical(source *Signature, target *Signatur
 	// Check that type parameter constraints and defaults match. If they do, instantiate the source
 	// signature with the type parameters of the target signature and continue the comparison.
 	if len(target.TypeParameters()) != 0 {
-		mapper := newTypeMapper(source.TypeParameters(), target.TypeParameters())
+		mapper := c.newTypeMapper(source.TypeParameters(), target.TypeParameters())
 		for i := range len(target.TypeParameters()) {
 			s := source.TypeParameters()[i]
 			t := target.TypeParameters()[i]
@@ -2403,7 +2403,7 @@ func (c *Checker) compareTypeParametersIdentical(sourceParams []*Type, targetPar
 	if len(sourceParams) != len(targetParams) {
 		return false
 	}
-	mapper := newTypeMapper(targetParams, sourceParams)
+	mapper := c.newTypeMapper(targetParams, sourceParams)
 	for i := range sourceParams {
 		source := sourceParams[i]
 		target := targetParams[i]
@@ -4035,7 +4035,7 @@ func (r *Relater) structuredTypeRelatedToWorker(source *Type, target *Type, repo
 			// and Y1 is related to Y2.
 			sourceParams := s.AsConditionalType().root.inferTypeParameters
 			sourceExtends := s.AsConditionalType().extendsType
-			var mapper *TypeMapper
+			var mapper MapperId
 			if len(sourceParams) != 0 {
 				// If the source has infer type parameters, we instantiate them in the context of the target
 				ctx := r.c.newInferenceContext(sourceParams, nil /*signature*/, InferenceFlagsNone, r.isRelatedToWorker)
@@ -4282,7 +4282,7 @@ func (r *Relater) mappedTypeRelatedTo(source *Type, target *Type, reportErrors b
 		targetConstraint := r.c.getConstraintTypeFromMappedType(target)
 		sourceConstraint := r.c.instantiateType(r.c.getConstraintTypeFromMappedType(source), core.IfElse(r.c.getCombinedMappedTypeOptionality(source) < 0, r.c.reportUnmeasurableMapper, r.c.reportUnreliableMapper))
 		if result := r.isRelatedTo(targetConstraint, sourceConstraint, RecursionFlagsBoth, reportErrors); result != TernaryFalse {
-			mapper := newSimpleTypeMapper(r.c.getTypeParameterFromMappedType(source), r.c.getTypeParameterFromMappedType(target))
+			mapper := r.c.newSimpleTypeMapper(r.c.getTypeParameterFromMappedType(source), r.c.getTypeParameterFromMappedType(target))
 			if r.c.instantiateType(r.c.getNameTypeFromMappedType(source), mapper) == r.c.instantiateType(r.c.getNameTypeFromMappedType(target), mapper) {
 				return result & r.isRelatedTo(r.c.instantiateType(r.c.getTemplateTypeFromMappedType(source), mapper), r.c.getTemplateTypeFromMappedType(target), RecursionFlagsBoth, reportErrors)
 			}
@@ -5050,7 +5050,7 @@ func (r *Relater) reportErrorResults(originalSource *Type, originalTarget *Type,
 	r.reportRelationError(headMessage, source, target)
 	if source.flags&TypeFlagsTypeParameter != 0 && source.symbol != nil && len(source.symbol.Declarations()) != 0 && r.c.getConstraintOfType(source) == nil {
 		syntheticParam := r.c.cloneTypeParameter(source)
-		syntheticParam.AsTypeParameter().constraint = r.c.instantiateType(target, newSimpleTypeMapper(source, syntheticParam))
+		syntheticParam.AsTypeParameter().constraint = r.c.instantiateType(target, r.c.newSimpleTypeMapper(source, syntheticParam))
 		if r.c.hasNonCircularBaseConstraint(syntheticParam) {
 			targetConstraintString := r.c.TypeToString(target)
 			r.relatedInfo = append(r.relatedInfo, NewDiagnosticForNode(source.symbol.Declarations()[0], diagnostics.This_type_parameter_might_need_an_extends_0_constraint, targetConstraintString))

@@ -427,7 +427,7 @@ func getExistingNodeTreeVisitor(b *NodeBuilderImpl, bound *recoveryBoundary) *as
 		}
 		if s.Flags()&ast.SymbolFlagsTypeParameter != 0 {
 			declaredType := b.ch.getDeclaredTypeOfSymbol(s)
-			if b.ctx.mapper != nil && getMappedType(declaredType, b.ctx.mapper) != declaredType {
+			if b.ctx.mapper != NoMapper && b.ch.getMappedType(declaredType, b.ctx.mapper) != declaredType {
 				return nil // refers to type parameter remapped by context (TODO improvement: just return the remapped param name?)
 			}
 		}
@@ -786,7 +786,7 @@ func getExistingNodeTreeVisitor(b *NodeBuilderImpl, bound *recoveryBoundary) *as
 		}
 		if ast.IsConditionalTypeNode(node) {
 			checkType := visitor.VisitNode(node.AsConditionalTypeNode().CheckType)
-			dispose := b.enterNewScope(node, nil, b.ch.getInferTypeParameters(node), nil, nil)
+			dispose := b.enterNewScope(node, nil, b.ch.getInferTypeParameters(node), nil, NoMapper)
 			extendsType := visitor.VisitNode(node.AsConditionalTypeNode().ExtendsType)
 			trueType := visitor.VisitNode(node.AsConditionalTypeNode().TrueType)
 			dispose()
@@ -848,7 +848,7 @@ func getExistingNodeTreeVisitor(b *NodeBuilderImpl, bound *recoveryBoundary) *as
 			} else if ast.IsMappedTypeNode(node) {
 				typeParams = []*Type{b.ch.getDeclaredTypeOfTypeParameter(b.ch.getSymbolOfDeclaration(node.AsMappedTypeNode().TypeParameter))}
 			}
-			exit = b.enterNewScope(node, params, typeParams, nil, nil)
+			exit = b.enterNewScope(node, params, typeParams, nil, NoMapper)
 		}
 		result := visitExistingNodeTreeSymbolsWorker(node)
 		if exit != nil {

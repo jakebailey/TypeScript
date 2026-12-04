@@ -265,8 +265,8 @@ func (c *Checker) getContextualTypeForChildJsxExpression(node *ast.Node, child *
 
 func (c *Checker) discriminateContextualTypeByJSXAttributes(node *ast.Node, contextualType *Type) *Type {
 	key := DiscriminatedContextualTypeKey{nodeId: ast.GetNodeId(node), typeId: contextualType.id}
-	if discriminated := c.discriminatedContextualTypes[key]; discriminated != nil {
-		return discriminated
+	if discriminated := c.discriminatedContextualTypes[key]; discriminated != 0 {
+		return c.typeOf(discriminated)
 	}
 	jsxChildrenPropertyName := c.getJsxElementChildrenPropertyName(c.getJsxNamespaceAt(node))
 	discriminantProperties := core.Filter(node.Properties(), func(p *ast.Node) bool {
@@ -289,7 +289,7 @@ func (c *Checker) discriminateContextualTypeByJSXAttributes(node *ast.Node, cont
 	})
 	discriminator := &ObjectLiteralDiscriminator{c: c, props: discriminantProperties, members: discriminantMembers}
 	discriminated := c.discriminateTypeByDiscriminableItems(contextualType, discriminator)
-	c.discriminatedContextualTypes[key] = discriminated
+	c.discriminatedContextualTypes[key] = typeIdOf(discriminated)
 	return discriminated
 }
 
@@ -748,8 +748,8 @@ func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeEleme
 					attributeSymbol.SetValueDeclaration(member.ValueDeclaration())
 				}
 				links := c.valueSymbolLinks.Get(attributeSymbol)
-				links.resolvedType = exprType
-				links.target = member
+				links.resolvedType = typeIdOf(exprType)
+				links.target = c.symToId(member)
 				attributesTable.SetAtom(attributeSymbol.NameAtom(), attributeSymbol)
 				if allAttributesTable != nil {
 					allAttributesTable.SetAtom(attributeSymbol.NameAtom(), attributeSymbol)
@@ -836,11 +836,11 @@ func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeEleme
 			links := c.valueSymbolLinks.Get(childrenPropSymbol)
 			switch {
 			case len(childTypes) == 1:
-				links.resolvedType = childTypes[0]
+				links.resolvedType = typeIdOf(childTypes[0])
 			case childrenContextualType != nil && someType(childrenContextualType, c.isTupleLikeType):
-				links.resolvedType = c.createTupleType(childTypes)
+				links.resolvedType = typeIdOf(c.createTupleType(childTypes))
 			default:
-				links.resolvedType = c.createArrayType(c.getUnionType(childTypes))
+				links.resolvedType = typeIdOf(c.createArrayType(c.getUnionType(childTypes)))
 			}
 			// Fake up a property declaration for the children
 			childrenPropSymbol.SetValueDeclaration(c.factory.NewPropertySignatureDeclaration(nil, c.factory.NewIdentifier(jsxChildrenPropertyName), nil /*postfixToken*/, nil /*type*/, nil /*initializer*/))
@@ -973,7 +973,7 @@ func (c *Checker) getJsxPropsTypeFromClassType(sig *Signature, context *ast.Node
 		if typeParams != nil {
 			// apply JSX.IntrinsicClassAttributes<hostClassType, ...>
 			inferredArgs := c.fillMissingTypeArguments([]*Type{hostClassType}, typeParams, c.getMinTypeArgumentCount(typeParams), ast.IsInJSFile(context))
-			libraryManagedAttributeType = c.instantiateType(intrinsicClassAttribs, newTypeMapper(typeParams, inferredArgs))
+			libraryManagedAttributeType = c.instantiateType(intrinsicClassAttribs, c.newTypeMapper(typeParams, inferredArgs))
 		} else {
 			libraryManagedAttributeType = intrinsicClassAttribs
 		}
@@ -1178,7 +1178,7 @@ func (c *Checker) createSignatureForJSXIntrinsic(node *ast.Node, result *Type) *
 	// returnNode := typeSymbol && c.nodeBuilder.symbolToEntityName(typeSymbol, ast.SymbolFlagsType, node)
 	// declaration := factory.createFunctionTypeNode(nil, []ParameterDeclaration{factory.createParameterDeclaration(nil, nil /*dotDotDotToken*/, "props", nil /*questionToken*/, c.nodeBuilder.typeToTypeNode(result, node))}, ifElse(returnNode != nil, factory.createTypeReferenceNode(returnNode, nil /*typeArguments*/), factory.createKeywordTypeNode(ast.KindAnyKeyword)))
 	parameterSymbol := c.newSymbol(ast.SymbolFlagsFunctionScopedVariable, "props")
-	c.valueSymbolLinks.Get(parameterSymbol).resolvedType = result
+	c.valueSymbolLinks.Get(parameterSymbol).resolvedType = typeIdOf(result)
 	return c.newSignature(SignatureFlagsNone, nil, nil, nil, []*ast.Symbol{parameterSymbol}, elementType, nil, 1)
 }
 
@@ -1213,8 +1213,8 @@ func (c *Checker) getIntrinsicAttributesTypeFromJsxOpeningLikeElement(node *ast.
 // May also return unknownSymbol if both of these lookups fail.
 func (c *Checker) getIntrinsicTagSymbol(node *ast.Node) *ast.Symbol {
 	links := c.symbolNodeLinks.Get(node)
-	if links.resolvedSymbol != nil {
-		return links.resolvedSymbol
+	if links.resolvedSymbol != NoSym {
+		return c.symOf(links.resolvedSymbol)
 	}
 	intrinsicElementsType := c.getJsxType(JsxNames.IntrinsicElements, node)
 	if !c.isErrorType(intrinsicElementsType) {
@@ -1227,31 +1227,31 @@ func (c *Checker) getIntrinsicTagSymbol(node *ast.Node) *ast.Symbol {
 		intrinsicProp := c.getPropertyOfType(intrinsicElementsType, propName)
 		if intrinsicProp != nil {
 			c.jsxElementLinks.Get(node).jsxFlags |= JsxFlagsIntrinsicNamedElement
-			links.resolvedSymbol = intrinsicProp
-			return links.resolvedSymbol
+			links.resolvedSymbol = c.symToId(intrinsicProp)
+			return intrinsicProp
 		}
 		// Intrinsic string indexer case
 		indexSymbol := c.getApplicableIndexSymbol(intrinsicElementsType, c.getStringLiteralType(propName))
 		if indexSymbol != nil {
 			c.jsxElementLinks.Get(node).jsxFlags |= JsxFlagsIntrinsicIndexedElement
-			links.resolvedSymbol = indexSymbol
-			return links.resolvedSymbol
+			links.resolvedSymbol = c.symToId(indexSymbol)
+			return indexSymbol
 		}
 		if c.getTypeOfPropertyOrIndexSignatureOfType(intrinsicElementsType, propName) != nil {
 			c.jsxElementLinks.Get(node).jsxFlags |= JsxFlagsIntrinsicIndexedElement
-			links.resolvedSymbol = intrinsicElementsType.symbol
-			return links.resolvedSymbol
+			links.resolvedSymbol = c.symToId(intrinsicElementsType.symbol)
+			return intrinsicElementsType.symbol
 		}
 		// Wasn't found
 		c.error(node, diagnostics.Property_0_does_not_exist_on_type_1, tagName.Text(), "JSX."+JsxNames.IntrinsicElements)
-		links.resolvedSymbol = c.unknownSymbol
-		return links.resolvedSymbol
+		links.resolvedSymbol = c.symToId(c.unknownSymbol)
+		return c.unknownSymbol
 	}
 	if c.noImplicitAny {
 		c.error(node, diagnostics.JSX_element_implicitly_has_type_any_because_no_interface_JSX_0_exists, JsxNames.IntrinsicElements)
 	}
-	links.resolvedSymbol = c.unknownSymbol
-	return links.resolvedSymbol
+	links.resolvedSymbol = c.symToId(c.unknownSymbol)
+	return c.unknownSymbol
 }
 
 func (c *Checker) getJsxStatelessElementTypeAt(location *ast.Node) *Type {

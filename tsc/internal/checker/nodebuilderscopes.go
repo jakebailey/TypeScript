@@ -56,7 +56,7 @@ func (b *NodeBuilderImpl) enterSignatureScope(signature *Signature) (expandedPar
 	return expandedParams, cleanup
 }
 
-func (b *NodeBuilderImpl) enterNewScope(declaration *ast.Node, expandedParams []*ast.Symbol, typeParameters []*Type, originalParameters []*ast.Symbol, mapper *TypeMapper) func() {
+func (b *NodeBuilderImpl) enterNewScope(declaration *ast.Node, expandedParams []*ast.Symbol, typeParameters []*Type, originalParameters []*ast.Symbol, mapper MapperId) func() {
 	cleanupContext := cloneNodeBuilderContext(b.ctx)
 	// For regular function/method declarations, the enclosing declaration will already be signature.declaration,
 	// so this is a no-op, but for arrow functions and function expressions, the enclosing declaration will be
@@ -74,7 +74,7 @@ func (b *NodeBuilderImpl) enterNewScope(declaration *ast.Node, expandedParams []
 	var cleanupTypeParams func()
 	oldEnclosingDecl := b.ctx.enclosingDeclaration
 	oldMapper := b.ctx.mapper
-	if mapper != nil {
+	if mapper != NoMapper {
 		b.ctx.mapper = mapper
 	}
 	if b.ctx.enclosingDeclaration != nil && declaration != nil {

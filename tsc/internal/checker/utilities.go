@@ -564,7 +564,7 @@ func CompareTypes(t1, t2 *Type) int {
 				}
 				// Instantiations of the same deferred type reference are ordered by their associated type mappers
 				// (which reflect the mapping of in-scope type parameters to type arguments).
-				if c := compareTypeMappers(t1.AsObjectType().mapper, t2.AsObjectType().mapper); c != 0 {
+				if c := t1.checker.compareTypeMappers(t1.AsObjectType().mapper, t2.AsObjectType().mapper); c != 0 {
 					return c
 				}
 			}
@@ -595,14 +595,14 @@ func CompareTypes(t1, t2 *Type) int {
 			if t1.objectFlags&ObjectFlagsMapped != 0 {
 				// instantiateAnonymousType prepends a fresh type parameter mapping.
 				// Compare the effective instantiation, not the identity of that fresh parameter.
-				if m1 != nil {
-					m1 = castTypeMapper[CompositeTypeMapper](m1, TypeMapperKindComposite).m2
+				if m1 != NoMapper {
+					m1 = MapperId(t1.checker.mappers.get(uint32(m1)).b)
 				}
-				if m2 != nil {
-					m2 = castTypeMapper[CompositeTypeMapper](m2, TypeMapperKindComposite).m2
+				if m2 != NoMapper {
+					m2 = MapperId(t1.checker.mappers.get(uint32(m2)).b)
 				}
 			}
-			if c := compareTypeMappers(m1, m2); c != 0 {
+			if c := t1.checker.compareTypeMappers(m1, m2); c != 0 {
 				return c
 			}
 		}
@@ -678,7 +678,7 @@ func CompareTypes(t1, t2 *Type) int {
 		if c := t1.checker.compareNodes(t1.AsConditionalType().root.node.AsNode(), t2.AsConditionalType().root.node.AsNode()); c != 0 {
 			return c
 		}
-		if c := compareTypeMappers(t1.AsConditionalType().mapper, t2.AsConditionalType().mapper); c != 0 {
+		if c := t1.checker.compareTypeMappers(t1.AsConditionalType().mapper, t2.AsConditionalType().mapper); c != 0 {
 			return c
 		}
 	case t1.flags&TypeFlagsSubstitution != 0:
@@ -796,45 +796,50 @@ func compareTypeLists(s1, s2 []*Type) int {
 	return 0
 }
 
-func compareTypeMappers(m1, m2 *TypeMapper) int {
+func (c *Checker) compareTypeMappers(m1, m2 MapperId) int {
 	if m1 == m2 {
 		return 0
 	}
-	if m1 == nil {
+	if m1 == NoMapper {
 		return 1
 	}
-	if m2 == nil {
+	if m2 == NoMapper {
 		return -1
 	}
-	kind1 := comparableMapperKind(m1.Kind())
-	kind2 := comparableMapperKind(m2.Kind())
+	kind1 := comparableMapperKind(c.mapperKind(m1))
+	kind2 := comparableMapperKind(c.mapperKind(m2))
 	if kind1 != kind2 {
 		return int(kind1) - int(kind2)
 	}
+	md1 := *c.mappers.get(uint32(m1))
+	md2 := *c.mappers.get(uint32(m2))
 	switch kind1 {
 	case TypeMapperKindSimple:
-		m1 := castTypeMapper[SimpleTypeMapper](m1, TypeMapperKindSimple)
-		m2 := castTypeMapper[SimpleTypeMapper](m2, TypeMapperKindSimple)
-		if c := CompareTypes(m1.source, m2.source); c != 0 {
-			return c
+		if cmp := CompareTypes(c.typeOf(TypeId(md1.a)), c.typeOf(TypeId(md2.a))); cmp != 0 {
+			return cmp
 		}
-		return CompareTypes(m1.target, m2.target)
+		return CompareTypes(c.typeOf(TypeId(md1.b)), c.typeOf(TypeId(md2.b)))
 	case TypeMapperKindArray:
-		m1 := castTypeMapper[ArrayTypeMapper](m1, TypeMapperKindArray)
-		m2 := castTypeMapper[ArrayTypeMapper](m2, TypeMapperKindArray)
-		if c := compareTypeLists(m1.sources, m2.sources); c != 0 {
-			return c
+		if cmp := c.compareTypeIdLists(c.typeIdPool.get(sliceRef{off: md1.a, len: md1.c}), c.typeIdPool.get(sliceRef{off: md2.a, len: md2.c})); cmp != 0 {
+			return cmp
 		}
-		return compareTypeLists(m1.targets, m2.targets)
+		return c.compareTypeIdLists(c.typeIdPool.get(sliceRef{off: md1.b, len: md1.c}), c.typeIdPool.get(sliceRef{off: md2.b, len: md2.c}))
 	case TypeMapperKindMerged:
-		m1 := castTypeMapper[MergedTypeMapper](m1, TypeMapperKindMerged)
-		m2 := castTypeMapper[MergedTypeMapper](m2, TypeMapperKindMerged)
-		if c := compareTypeMappers(m1.m1, m2.m1); c != 0 {
-			return c
+		if cmp := c.compareTypeMappers(MapperId(md1.a), MapperId(md2.a)); cmp != 0 {
+			return cmp
 		}
-		return compareTypeMappers(m1.m2, m2.m2)
+		return c.compareTypeMappers(MapperId(md1.b), MapperId(md2.b))
 	}
 	return 0
+}
+
+func (c *Checker) compareTypeIdLists(s1, s2 []TypeId) int {
+	for i := range min(len(s1), len(s2)) {
+		if cmp := CompareTypes(c.typeOf(s1[i]), c.typeOf(s2[i])); cmp != 0 {
+			return cmp
+		}
+	}
+	return len(s1) - len(s2)
 }
 
 // Only simple, array, and merged mappers have a structural ordering; all other

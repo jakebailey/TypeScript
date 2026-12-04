@@ -83,7 +83,7 @@ type NodeBuilderContext struct {
 	visitedTypes                    collections.Set[TypeId]
 	symbolDepth                     map[CompositeSymbolIdentity]int
 	trackedSymbols                  []*TrackedSymbolArgs
-	mapper                          *TypeMapper
+	mapper                          MapperId
 	reverseMappedStack              []*ast.Symbol
 	enclosingSymbolTypes            map[ast.SymbolId]*Type
 	suppressReportInferenceFallback bool
@@ -522,7 +522,7 @@ func (b *NodeBuilderImpl) tryGetResolvedSymbolFromTypeNode(node *ast.Node) *ast.
 	if links == nil {
 		return nil
 	}
-	return links.resolvedSymbol
+	return b.ch.symOf(links.resolvedSymbol)
 }
 
 func (b *NodeBuilderImpl) existingTypeNodeIsNotReferenceOrIsReferenceWithCompatibleTypeArgumentCount(existing *ast.TypeNode, t *Type) bool {
@@ -594,7 +594,7 @@ func (b *NodeBuilderImpl) symbolToNode(symbol *ast.Symbol, meaning ast.SymbolFla
 			}
 		}
 		if b.ch.valueSymbolLinks.Has(symbol) {
-			nameType := b.ch.valueSymbolLinks.Get(symbol).getNameType()
+			nameType := b.ch.valueSymbolLinks.Get(symbol).getNameType(b.ch)
 			if nameType != nil && nameType.flags&(TypeFlagsEnumLiteral|TypeFlagsUniqueESSymbol) != 0 {
 				oldEnclosing := b.ctx.enclosingDeclaration
 				b.ctx.enclosingDeclaration = nameType.symbol.ValueDeclaration()
@@ -935,7 +935,7 @@ func isDefaultBindingContext(location *ast.Node) bool {
 
 func (b *NodeBuilderImpl) getNameOfSymbolFromNameType(symbol *ast.Symbol) string {
 	if b.ch.valueSymbolLinks.Has(symbol) {
-		nameType := b.ch.valueSymbolLinks.Get(symbol).getNameType()
+		nameType := b.ch.valueSymbolLinks.Get(symbol).getNameType(b.ch)
 		if nameType == nil {
 			return ""
 		}
@@ -992,7 +992,7 @@ func (b *NodeBuilderImpl) getNameOfSymbolAsWritten(symbol *ast.Symbol) string {
 			// 	return symbol.Name
 			// }
 			if ast.IsComputedPropertyName(name) && symbol.CheckFlags()&ast.CheckFlagsLate == 0 {
-				if b.ch.valueSymbolLinks.Has(symbol) && b.ch.valueSymbolLinks.Get(symbol).getNameType() != nil && b.ch.valueSymbolLinks.Get(symbol).getNameType().flags&TypeFlagsStringOrNumberLiteral != 0 {
+				if b.ch.valueSymbolLinks.Has(symbol) && b.ch.valueSymbolLinks.Get(symbol).getNameType(b.ch) != nil && b.ch.valueSymbolLinks.Get(symbol).getNameType(b.ch).flags&TypeFlagsStringOrNumberLiteral != 0 {
 					result := b.getNameOfSymbolFromNameType(symbol)
 					if len(result) > 0 {
 						return result
@@ -1575,7 +1575,7 @@ func (b *NodeBuilderImpl) createMappedTypeNodeFromType(t *Type) *ast.TypeNode {
 			name := b.typeParameterToName(newConstraintParam)
 			target := t.Target()
 			newTypeVariable = b.f.NewTypeReferenceNode(name.AsNode(), nil)
-			templateType = b.ch.instantiateType(b.ch.getTemplateTypeFromMappedType(target), newTypeMapper([]*Type{b.ch.getTypeParameterFromMappedType(target), b.ch.getModifiersTypeFromMappedType(target)}, []*Type{typeParameter, newConstraintParam}))
+			templateType = b.ch.instantiateType(b.ch.getTemplateTypeFromMappedType(target), b.ch.newTypeMapper([]*Type{b.ch.getTypeParameterFromMappedType(target), b.ch.getModifiersTypeFromMappedType(target)}, []*Type{typeParameter, newConstraintParam}))
 		}
 		indexTarget := newTypeVariable
 		if indexTarget == nil {
@@ -1596,7 +1596,7 @@ func (b *NodeBuilderImpl) createMappedTypeNodeFromType(t *Type) *ast.TypeNode {
 	}
 
 	// nameType and templateType nodes have to be in the new scope
-	cleanup := b.enterNewScope(mapped.declaration.AsNode(), nil, []*Type{b.ch.getTypeParameterFromMappedType(t)}, nil, nil)
+	cleanup := b.enterNewScope(mapped.declaration.AsNode(), nil, []*Type{b.ch.getTypeParameterFromMappedType(t)}, nil, NoMapper)
 	typeParameterDeclarationNode := b.typeParameterToDeclarationWithConstraint(typeParameter, appropriateConstraintTypeNode)
 	var nameTypeNode *ast.Node
 	if mapped.declaration.NameType != nil {
@@ -1837,7 +1837,7 @@ func (b *NodeBuilderImpl) serializeInferredReturnTypeForSignature(signature *Sig
 	var returnTypeNode *ast.Node
 	if typePredicate != nil {
 		var predicate *TypePredicate
-		if b.ctx.mapper != nil {
+		if b.ctx.mapper != NoMapper {
 			predicate = b.ch.instantiateTypePredicate(typePredicate, b.ctx.mapper)
 		} else {
 			predicate = typePredicate
@@ -1885,7 +1885,7 @@ func (b *NodeBuilderImpl) signatureToSignatureDeclarationHelper(signature *Signa
 	b.ctx.approximateLength += 3
 	// Usually a signature contributes a few more characters than this, but 3 is the minimum
 
-	if b.ctx.flags&nodebuilder.FlagsWriteTypeArgumentsOfSignature != 0 && signature.target != nil && signature.mapper != nil && len(signature.target.TypeParameters()) != 0 {
+	if b.ctx.flags&nodebuilder.FlagsWriteTypeArgumentsOfSignature != 0 && signature.target != nil && signature.mapper != NoMapper && len(signature.target.TypeParameters()) != 0 {
 		for _, parameter := range signature.target.TypeParameters() {
 			typeArguments = append(typeArguments, b.typeToTypeNode(b.ch.instantiateType(parameter, signature.mapper)))
 		}
@@ -2066,9 +2066,9 @@ func (c *Checker) getExpandedParameters(sig *Signature, skipUnionExpanding bool)
 				symbol := c.newSymbolEx(ast.SymbolFlagsFunctionScopedVariable, name, checkFlags)
 				links := c.valueSymbolLinks.Get(symbol)
 				if flags&ElementFlagsRest != 0 {
-					links.resolvedType = c.createArrayType(t)
+					links.resolvedType = typeIdOf(c.createArrayType(t))
 				} else {
-					links.resolvedType = t
+					links.resolvedType = typeIdOf(t)
 				}
 				return symbol
 			})
@@ -2547,7 +2547,7 @@ func (b *NodeBuilderImpl) getPropertyNameNodeForSymbolFromNameType(symbol *ast.S
 	if !b.ch.valueSymbolLinks.Has(symbol) {
 		return nil
 	}
-	nameType := b.ch.valueSymbolLinks.TryGet(symbol).getNameType()
+	nameType := b.ch.valueSymbolLinks.TryGet(symbol).getNameType(b.ch)
 	if nameType == nil {
 		return nil
 	}
@@ -2640,7 +2640,7 @@ func (b *NodeBuilderImpl) addPropertyToElementList(propertySymbol *ast.Symbol, t
 				symbolMapper := b.ch.valueSymbolLinks.Get(propertySymbol).mapper
 				if getterDeclaration := ast.GetDeclarationOfKind(propertySymbol, ast.KindGetAccessor); getterDeclaration != nil {
 					getterSignature := b.ch.getSignatureFromDeclaration(getterDeclaration)
-					if symbolMapper != nil {
+					if symbolMapper != NoMapper {
 						getterSignature = b.ch.instantiateSignature(getterSignature, symbolMapper)
 					}
 					getter := b.signatureToSignatureDeclarationHelper(getterSignature, ast.KindGetAccessor, &SignatureToSignatureDeclarationOptions{
@@ -2651,7 +2651,7 @@ func (b *NodeBuilderImpl) addPropertyToElementList(propertySymbol *ast.Symbol, t
 				}
 				if setterDeclaration := ast.GetDeclarationOfKind(propertySymbol, ast.KindSetAccessor); setterDeclaration != nil {
 					setterSignature := b.ch.getSignatureFromDeclaration(setterDeclaration)
-					if symbolMapper != nil {
+					if symbolMapper != NoMapper {
 						setterSignature = b.ch.instantiateSignature(setterSignature, symbolMapper)
 					}
 					setter := b.signatureToSignatureDeclarationHelper(setterSignature, ast.KindSetAccessor, &SignatureToSignatureDeclarationOptions{
@@ -2672,7 +2672,7 @@ func (b *NodeBuilderImpl) addPropertyToElementList(propertySymbol *ast.Symbol, t
 				typeElements = append(typeElements, fakeGetterDeclaration)
 
 				setterParam := b.ch.newSymbol(ast.SymbolFlagsFunctionScopedVariable, "arg")
-				b.ch.valueSymbolLinks.Get(setterParam).resolvedType = writeType
+				b.ch.valueSymbolLinks.Get(setterParam).resolvedType = typeIdOf(writeType)
 				fakeSetterSignature := b.ch.newSignature(SignatureFlagsNone, nil, nil, nil, []*ast.Symbol{setterParam}, b.ch.voidType, nil, 0)
 				fakeSetterDeclaration := b.signatureToSignatureDeclarationHelper(fakeSetterSignature, ast.KindSetAccessor, &SignatureToSignatureDeclarationOptions{
 					name: propertyName,
@@ -3009,7 +3009,7 @@ func (b *NodeBuilderImpl) getTypeFromTypeNode(node *ast.TypeNode, noMappedTypes 
 		return b.ch.errorType
 	}
 	t := b.ch.getTypeFromTypeNode(node)
-	if b.ctx.mapper == nil {
+	if b.ctx.mapper == NoMapper {
 		return t
 	}
 
@@ -3047,7 +3047,7 @@ func (b *NodeBuilderImpl) conditionalTypeToTypeNode(_t *Type) *ast.TypeNode {
 		newTypeVariable := b.f.NewTypeReferenceNode(name.AsNode(), nil)
 		b.ctx.approximateLength += 37
 		// 15 each for two added conditionals, 7 for an added infer type
-		newMapper := prependTypeMapping(t.root.checkType, newParam, t.mapper)
+		newMapper := b.ch.prependTypeMapping(t.root.checkType, newParam, t.mapper)
 		saveInferTypeParameters := b.ctx.inferTypeParameters
 		b.ctx.inferTypeParameters = t.root.inferTypeParameters
 		extendsTypeNode := b.typeToTypeNode(b.ch.instantiateType(t.root.extendsType, newMapper))
@@ -3760,8 +3760,8 @@ func (b *NodeBuilderImpl) lookupInstantiatedTypeArgumentNodes(chain []*ast.Symbo
 
 		params := b.getTypeParametersOfClassOrInterface(targetSymbol)
 		targetMapper := b.ch.valueSymbolLinks.Get(nextSymbol).mapper
-		if targetMapper != nil {
-			params = core.Map(params, targetMapper.Map)
+		if targetMapper != NoMapper {
+			params = b.ch.mapTypesWithMapper(params, targetMapper)
 		}
 		return b.mapToTypeNodes(params, false /*isBareList*/)
 	}

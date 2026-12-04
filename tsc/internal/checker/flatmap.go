@@ -19,12 +19,12 @@ func hashFlatKey32(k uint32) uint32 {
 	return h ^ (h >> 16)
 }
 
-// flatTypeMap is a open-addressing hash table mapping CacheHashKey -> *Type.
+// flatTypeMap is a 100% noscan open-addressing hash table mapping CacheHashKey -> TypeId.
 // CacheHashKey is already a 128-bit xxh3 hash, so slot = key.Lo & mask needs zero hashing.
 type flatTypeEntry struct {
 	lo  uint64
 	hi  uint64
-	val *Type
+	val TypeId
 }
 
 type flatTypeMap struct {
@@ -32,16 +32,16 @@ type flatTypeMap struct {
 	count int
 }
 
-func (m *flatTypeMap) get(key CacheHashKey) *Type {
+func (m *flatTypeMap) get(key CacheHashKey) TypeId {
 	slots := m.slots
 	if len(slots) == 0 {
-		return nil
+		return 0
 	}
 	mask := uint64(len(slots) - 1)
 	for slot := key.Lo & mask; ; slot = (slot + 1) & mask {
 		e := &slots[slot]
-		if e.val == nil {
-			return nil
+		if e.val == 0 {
+			return 0
 		}
 		if e.lo == key.Lo && e.hi == key.Hi {
 			return e.val
@@ -49,16 +49,16 @@ func (m *flatTypeMap) get(key CacheHashKey) *Type {
 	}
 }
 
-func (m *flatTypeMap) lookup(key CacheHashKey) (*Type, bool) {
+func (m *flatTypeMap) lookup(key CacheHashKey) (TypeId, bool) {
 	slots := m.slots
 	if len(slots) == 0 {
-		return nil, false
+		return 0, false
 	}
 	mask := uint64(len(slots) - 1)
 	for slot := key.Lo & mask; ; slot = (slot + 1) & mask {
 		e := &slots[slot]
-		if e.val == nil {
-			return nil, false
+		if e.val == 0 {
+			return 0, false
 		}
 		if e.lo == key.Lo && e.hi == key.Hi {
 			return e.val, true
@@ -66,8 +66,8 @@ func (m *flatTypeMap) lookup(key CacheHashKey) (*Type, bool) {
 	}
 }
 
-func (m *flatTypeMap) set(key CacheHashKey, val *Type) {
-	if val == nil {
+func (m *flatTypeMap) set(key CacheHashKey, val TypeId) {
+	if val == 0 {
 		return
 	}
 	if len(m.slots) == 0 {
@@ -79,7 +79,7 @@ func (m *flatTypeMap) set(key CacheHashKey, val *Type) {
 	mask := uint64(len(slots) - 1)
 	for slot := key.Lo & mask; ; slot = (slot + 1) & mask {
 		e := &slots[slot]
-		if e.val == nil {
+		if e.val == 0 {
 			*e = flatTypeEntry{lo: key.Lo, hi: key.Hi, val: val}
 			m.count++
 			return
@@ -98,11 +98,11 @@ func (m *flatTypeMap) grow() {
 	newSlots := make([]flatTypeEntry, newSize)
 	for i := range old {
 		e := old[i]
-		if e.val == nil {
+		if e.val == 0 {
 			continue
 		}
 		for slot := e.lo & newMask; ; slot = (slot + 1) & newMask {
-			if newSlots[slot].val == nil {
+			if newSlots[slot].val == 0 {
 				newSlots[slot] = e
 				break
 			}
@@ -115,11 +115,12 @@ func (m *flatTypeMap) isInit() bool {
 	return len(m.slots) != 0
 }
 
-// flatCachedTypeMap is a open-addressing map from CachedTypeKey -> *Type.
+// flatCachedTypeMap is a 100% noscan open-addressing map from CachedTypeKey -> TypeId.
 // Key is packed into uint64: (uint64(kind)<<32 | uint64(typeId)) + 1 (always non-zero).
 type flatCachedTypeEntry struct {
 	key uint64
-	val *Type
+	val TypeId
+	_   uint32
 }
 
 type flatCachedTypeMap struct {
@@ -131,10 +132,10 @@ func packCachedTypeKey(k CachedTypeKey) uint64 {
 	return ((uint64(k.kind) << 32) | uint64(k.typeId)) + 1
 }
 
-func (m *flatCachedTypeMap) get(k CachedTypeKey) *Type {
+func (m *flatCachedTypeMap) get(k CachedTypeKey) TypeId {
 	slots := m.slots
 	if len(slots) == 0 {
-		return nil
+		return 0
 	}
 	pk := packCachedTypeKey(k)
 	mask := uint64(len(slots) - 1)
@@ -142,7 +143,7 @@ func (m *flatCachedTypeMap) get(k CachedTypeKey) *Type {
 	for slot := h & mask; ; slot = (slot + 1) & mask {
 		e := &slots[slot]
 		if e.key == 0 {
-			return nil
+			return 0
 		}
 		if e.key == pk {
 			return e.val
@@ -150,10 +151,10 @@ func (m *flatCachedTypeMap) get(k CachedTypeKey) *Type {
 	}
 }
 
-func (m *flatCachedTypeMap) lookup(k CachedTypeKey) (*Type, bool) {
+func (m *flatCachedTypeMap) lookup(k CachedTypeKey) (TypeId, bool) {
 	slots := m.slots
 	if len(slots) == 0 {
-		return nil, false
+		return 0, false
 	}
 	pk := packCachedTypeKey(k)
 	mask := uint64(len(slots) - 1)
@@ -161,7 +162,7 @@ func (m *flatCachedTypeMap) lookup(k CachedTypeKey) (*Type, bool) {
 	for slot := h & mask; ; slot = (slot + 1) & mask {
 		e := &slots[slot]
 		if e.key == 0 {
-			return nil, false
+			return 0, false
 		}
 		if e.key == pk {
 			return e.val, true
@@ -169,7 +170,7 @@ func (m *flatCachedTypeMap) lookup(k CachedTypeKey) (*Type, bool) {
 	}
 }
 
-func (m *flatCachedTypeMap) set(k CachedTypeKey, val *Type) {
+func (m *flatCachedTypeMap) set(k CachedTypeKey, val TypeId) {
 	if len(m.slots) == 0 {
 		m.slots = make([]flatCachedTypeEntry, flatCachedTypeMapInitSlots)
 	} else if (m.count+1)*4 >= len(m.slots)*3 {
@@ -214,7 +215,7 @@ func (m *flatCachedTypeMap) grow() {
 	m.slots = newSlots
 }
 
-// clearableU32Set is a open-addressing uint32 set with O(1) generation clear.
+// clearableU32Set is a 100% noscan open-addressing uint32 set with O(1) generation clear.
 type clearableU32Slot struct {
 	key uint32
 	gen uint32

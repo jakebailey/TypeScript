@@ -1015,11 +1015,11 @@ func (c *Checker) inferToMappedType(n *InferenceState, source *Type, target *Typ
 // variable T[P] (i.e. we treat the type T[P] as the type variable we're inferring for).
 func (c *Checker) inferTypeForHomomorphicMappedType(source *Type, target *Type, constraint *Type) *Type {
 	key := ReverseMappedTypeKey{sourceId: source.id, targetId: target.id, constraintId: constraint.id}
-	if cached := c.reverseHomomorphicMappedCache[key]; cached != nil {
-		return cached
+	if cached := c.reverseHomomorphicMappedCache[key]; cached != 0 {
+		return c.typeOf(cached)
 	}
 	t := c.createReverseMappedType(source, target, constraint)
-	c.reverseHomomorphicMappedCache[key] = t
+	c.reverseHomomorphicMappedCache[key] = typeIdOf(t)
 	return t
 }
 
@@ -1078,7 +1078,7 @@ func (c *Checker) isPartiallyInferableType(t *Type) bool {
 func (c *Checker) inferReverseMappedType(source *Type, target *Type, constraint *Type) *Type {
 	key := ReverseMappedTypeKey{sourceId: source.id, targetId: target.id, constraintId: constraint.id}
 	if cached, ok := c.reverseMappedCache[key]; ok {
-		return core.OrElse(cached, c.unknownType)
+		return core.OrElse(c.typeOf(cached), c.unknownType)
 	}
 	c.reverseMappedSourceStack = append(c.reverseMappedSourceStack, source)
 	c.reverseMappedTargetStack = append(c.reverseMappedTargetStack, target)
@@ -1096,7 +1096,7 @@ func (c *Checker) inferReverseMappedType(source *Type, target *Type, constraint 
 	c.reverseMappedSourceStack = c.reverseMappedSourceStack[:len(c.reverseMappedSourceStack)-1]
 	c.reverseMappedTargetStack = c.reverseMappedTargetStack[:len(c.reverseMappedTargetStack)-1]
 	c.reverseExpandingFlags = saveExpandingFlags
-	c.reverseMappedCache[key] = t
+	c.reverseMappedCache[key] = typeIdOf(t)
 	return t
 }
 
@@ -1138,7 +1138,7 @@ func (c *Checker) resolveReverseMappedTypeMembers(t *Type) {
 		checkFlags := ast.CheckFlagsReverseMapped | core.IfElse(readonlyMask && c.isReadonlySymbol(prop), ast.CheckFlagsReadonly, 0)
 		inferredProp := c.newSymbolEx(ast.SymbolFlagsProperty|prop.Flags()&optionalMask, prop.Name(), checkFlags)
 		inferredProp.SetDeclarations(prop.Declarations())
-		c.valueSymbolLinks.Get(inferredProp).setNameType(c, c.valueSymbolLinks.Get(prop).getNameType())
+		c.valueSymbolLinks.Get(inferredProp).setNameType(c, c.valueSymbolLinks.Get(prop).getNameType(c))
 		links := c.ReverseMappedSymbolLinks.Get(inferredProp)
 		links.propertyType = c.getTypeOfSymbol(prop)
 		constraintTarget := r.constraintType.AsIndexType().target
@@ -1161,11 +1161,11 @@ func (c *Checker) resolveReverseMappedTypeMembers(t *Type) {
 
 func (c *Checker) getTypeOfReverseMappedSymbol(symbol *ast.Symbol) *Type {
 	links := c.valueSymbolLinks.Get(symbol)
-	if links.resolvedType == nil {
+	if links.resolvedType == 0 {
 		reverseLinks := c.ReverseMappedSymbolLinks.Get(symbol)
-		links.resolvedType = core.OrElse(c.inferReverseMappedType(reverseLinks.propertyType, reverseLinks.mappedType, reverseLinks.constraintType), c.unknownType)
+		links.resolvedType = typeIdOf(core.OrElse(c.inferReverseMappedType(reverseLinks.propertyType, reverseLinks.mappedType, reverseLinks.constraintType), c.unknownType))
 	}
-	return links.resolvedType
+	return c.typeOf(links.resolvedType)
 }
 
 // If the original mapped type had an intersection constraint we extract its components,
@@ -1196,7 +1196,7 @@ func (c *Checker) replaceIndexedAccess(instantiable *Type, t *Type, replacement 
 	// map type.indexType to 0
 	// map type.objectType to `[TReplacement]`
 	// thus making the indexed access `[TReplacement][0]` or `TReplacement`
-	return c.instantiateType(instantiable, newTypeMapper([]*Type{t.AsIndexedAccessType().indexType, t.AsIndexedAccessType().objectType}, []*Type{c.getNumberLiteralType(0), c.createTupleType([]*Type{replacement})}))
+	return c.instantiateType(instantiable, c.newTypeMapper([]*Type{t.AsIndexedAccessType().indexType, t.AsIndexedAccessType().objectType}, []*Type{c.getNumberLiteralType(0), c.createTupleType([]*Type{replacement})}))
 }
 
 func (c *Checker) typesDefinitelyUnrelated(source *Type, target *Type) bool {
@@ -1251,7 +1251,7 @@ func (c *Checker) createEmptyObjectTypeFromStringLiteral(t *Type) *Type {
 		}
 		name := getStringLiteralValue(t)
 		literalProp := c.newSymbol(ast.SymbolFlagsProperty, name)
-		c.valueSymbolLinks.Get(literalProp).resolvedType = c.anyType
+		c.valueSymbolLinks.Get(literalProp).resolvedType = c.anyType.id
 		if t.symbol != nil {
 			literalProp.SetDeclarations(t.symbol.Declarations())
 			literalProp.SetValueDeclaration(t.symbol.ValueDeclaration())
@@ -1294,8 +1294,9 @@ func (c *Checker) newInferenceContextWorker(inferences []*InferenceInfo, signatu
 		flags:        flags,
 		compareTypes: compareTypes,
 	}
-	n.mapper = c.initInferenceTypeMapper(&n.mapperStorage[0], n, true /*fixing*/)
-	n.nonFixingMapper = c.initInferenceTypeMapper(&n.mapperStorage[1], n, false /*fixing*/)
+	ctxIdx := c.registerInferenceContext(n)
+	n.mapper = makeInferenceMapperId(ctxIdx, true /*fixing*/)
+	n.nonFixingMapper = makeInferenceMapperId(ctxIdx, false /*fixing*/)
 	return n
 }
 
@@ -1382,7 +1383,7 @@ func (c *Checker) getInferredType(n *InferenceContext, index int) *Type {
 				if defaultType != nil {
 					// Instantiate the default type. Any forward reference to a type
 					// parameter should be instantiated to the empty object type.
-					inferredType = c.instantiateType(defaultType, mergeTypeMappers(c.newBackreferenceMapper(n, index), n.nonFixingMapper))
+					inferredType = c.instantiateType(defaultType, c.mergeTypeMappers(c.newBackreferenceMapper(n, index), n.nonFixingMapper))
 				}
 			}
 		} else {
@@ -1429,21 +1430,22 @@ func (c *Checker) getInferredTypes(n *InferenceContext) []*Type {
 	return result
 }
 
-func (c *Checker) getMapperFromContext(n *InferenceContext) *TypeMapper {
+func (c *Checker) getMapperFromContext(n *InferenceContext) MapperId {
 	if n == nil {
-		return nil
+		return NoMapper
 	}
 	return n.mapper
 }
 
 // Return a type mapper that combines the context's return mapper with a mapper that erases any additional type parameters
 // to their inferences at the time of creation.
-func (c *Checker) createOuterReturnMapper(context *InferenceContext) *TypeMapper {
-	if context.outerReturnMapper == nil {
+func (c *Checker) createOuterReturnMapper(context *InferenceContext) MapperId {
+	if context.outerReturnMapper == NoMapper {
 		mapper := c.cloneInferenceContext(context, InferenceFlagsNone).mapper
-		if context.returnMapper != nil {
-			mapper = newMergedTypeMapper(context.returnMapper, mapper)
+		if context.returnMapper != NoMapper {
+			mapper = c.newMergedTypeMapper(context.returnMapper, mapper)
 		}
+		c.escapeMapperToContext(mapper, context)
 		context.outerReturnMapper = mapper
 	}
 	return context.outerReturnMapper

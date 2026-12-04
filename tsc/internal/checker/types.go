@@ -185,77 +185,94 @@ type SymbolReferenceLinks struct {
 	referenceKinds ast.SymbolFlags // Flags for the meanings of the symbol that were referenced
 }
 
-// Links for value symbols
+// Links for value symbols (16 bytes, zero Go pointers = noscan)
 
 type ValueSymbolLinks struct {
-	resolvedType *Type // Type of value symbol
-	target       *ast.Symbol
-	mapper       *TypeMapper
-	extra        *valueSymbolExtra
+	resolvedType TypeId // Type of value symbol
+	target       SymId
+	mapper       MapperId
+	extra        uint32 // 1-based index into Checker.valueSymbolExtras
 }
 
+// 12 bytes, zero Go pointers = noscan
 type valueSymbolExtra struct {
-	writeType      *Type
-	nameType       *Type
-	containingType *Type // Mapped type for mapped type property, containing union or intersection type for synthetic property
+	writeType      TypeId
+	nameType       TypeId
+	containingType TypeId
 }
 
-func (links *ValueSymbolLinks) getWriteType() *Type {
-	if links.extra == nil {
-		return nil
-	}
-	return links.extra.writeType
+func (links *ValueSymbolLinks) getResolvedType(c *Checker) *Type {
+	return c.typeOf(links.resolvedType)
 }
 
-func (links *ValueSymbolLinks) getNameType() *Type {
-	if links.extra == nil {
-		return nil
-	}
-	return links.extra.nameType
+func (links *ValueSymbolLinks) setResolvedType(t *Type) {
+	links.resolvedType = typeIdOf(t)
 }
 
-func (links *ValueSymbolLinks) getContainingType() *Type {
-	if links.extra == nil {
+func (links *ValueSymbolLinks) getTarget(c *Checker) *ast.Symbol {
+	return c.symOf(links.target)
+}
+
+func (links *ValueSymbolLinks) setTarget(c *Checker, sym *ast.Symbol) {
+	links.target = c.symToId(sym)
+}
+
+func (links *ValueSymbolLinks) getWriteType(c *Checker) *Type {
+	if links.extra == 0 {
 		return nil
 	}
-	return links.extra.containingType
+	return c.typeOf(c.valueSymbolExtras.get(links.extra).writeType)
+}
+
+func (links *ValueSymbolLinks) getNameType(c *Checker) *Type {
+	if links.extra == 0 {
+		return nil
+	}
+	return c.typeOf(c.valueSymbolExtras.get(links.extra).nameType)
+}
+
+func (links *ValueSymbolLinks) getContainingType(c *Checker) *Type {
+	if links.extra == 0 {
+		return nil
+	}
+	return c.typeOf(c.valueSymbolExtras.get(links.extra).containingType)
+}
+
+func (links *ValueSymbolLinks) ensureExtra(c *Checker) *valueSymbolExtra {
+	if links.extra == 0 {
+		id, slot := c.valueSymbolExtras.alloc()
+		links.extra = id
+		return slot
+	}
+	return c.valueSymbolExtras.get(links.extra)
 }
 
 func (links *ValueSymbolLinks) setWriteType(c *Checker, typ *Type) {
-	if links.extra == nil {
-		if typ == nil {
-			return
-		}
-		links.extra = c.valueSymbolExtraArena.New()
+	if links.extra == 0 && typ == nil {
+		return
 	}
-	links.extra.writeType = typ
+	links.ensureExtra(c).writeType = typeIdOf(typ)
 }
 
 func (links *ValueSymbolLinks) setNameType(c *Checker, typ *Type) {
-	if links.extra == nil {
-		if typ == nil {
-			return
-		}
-		links.extra = c.valueSymbolExtraArena.New()
+	if links.extra == 0 && typ == nil {
+		return
 	}
-	links.extra.nameType = typ
+	links.ensureExtra(c).nameType = typeIdOf(typ)
 }
 
 func (links *ValueSymbolLinks) setContainingType(c *Checker, typ *Type) {
-	if links.extra == nil {
-		if typ == nil {
-			return
-		}
-		links.extra = c.valueSymbolExtraArena.New()
+	if links.extra == 0 && typ == nil {
+		return
 	}
-	links.extra.containingType = typ
+	links.ensureExtra(c).containingType = typeIdOf(typ)
 }
 
-// Additional links for mapped symbols
+// Additional links for mapped symbols (8 bytes, zero Go pointers = noscan)
 
 type MappedSymbolLinks struct {
-	keyType         *Type       // Key type for mapped type member
-	syntheticOrigin *ast.Symbol // For a property on a mapped or spread type, points back to the original property
+	keyType         TypeId // Key type for mapped type member
+	syntheticOrigin SymId  // For a property on a mapped or spread type, points back to the original property
 }
 
 // Additional links for deferred type symbols
@@ -440,31 +457,44 @@ type NodeLinks struct {
 	hasReportedStatementInAmbientContext bool           // Cache boolean if we report statements in ambient context
 }
 
+// 4 bytes, zero Go pointers = noscan
 type SymbolNodeLinks struct {
-	resolvedSymbol *ast.Symbol // Resolved symbol associated with node
+	resolvedSymbol SymId // Resolved symbol associated with node
 }
 
+// 12 bytes, zero Go pointers = noscan
 type TypeNodeLinks struct {
-	resolvedType        *Type    // Resolved type associated with node
-	outerTypeParameters *[]*Type // Outer type parameters of anonymous object type
+	resolvedType  TypeId // Resolved type associated with node
+	outerOff      uint32 // offset in Checker.typeIdPool
+	outerLenPlus1 uint32 // 0 = nil, 1 = empty []*Type{}, n+1 = slice of len n
 }
 
-func (links *TypeNodeLinks) getOuterTypeParameters() []*Type {
-	if links.outerTypeParameters == nil {
+var emptyTypeSlice = []*Type{}
+
+func (links *TypeNodeLinks) getOuterTypeParameters(c *Checker) []*Type {
+	if links.outerLenPlus1 == 0 {
 		return nil
 	}
-	return *links.outerTypeParameters
+	if links.outerLenPlus1 == 1 {
+		return emptyTypeSlice
+	}
+	return c.typeIdSliceToTypes(sliceRef{off: links.outerOff, len: links.outerLenPlus1 - 1})
 }
 
 func (links *TypeNodeLinks) setOuterTypeParameters(c *Checker, types []*Type) {
 	if types == nil {
-		links.outerTypeParameters = nil
+		links.outerLenPlus1 = 0
+		links.outerOff = 0
 		return
 	}
-	if links.outerTypeParameters == nil {
-		links.outerTypeParameters = c.outerTypeParameterListArena.New()
+	if len(types) == 0 {
+		links.outerLenPlus1 = 1
+		links.outerOff = 0
+		return
 	}
-	*links.outerTypeParameters = types
+	ref := c.allocTypeIdSlice(types)
+	links.outerOff = ref.off
+	links.outerLenPlus1 = ref.len + 1
 }
 
 type ComputedNameNodeLinks struct {
@@ -500,12 +530,12 @@ type SourceFileLinks struct {
 	jsxFragmentType              *Type
 }
 
-// Signature specific links
+// Signature specific links (12 bytes, zero Go pointers = noscan)
 
 type SignatureLinks struct {
-	resolvedSignature  *Signature // Cached signature of signature node or call expression
-	effectsSignature   *Signature // Signature with possible control flow effects
-	decoratorSignature *Signature // Signature for decorator as if invoked by the runtime
+	resolvedSignature  SignatureId // Cached signature of signature node or call expression
+	effectsSignature   SignatureId // Signature with possible control flow effects
+	decoratorSignature SignatureId // Signature for decorator as if invoked by the runtime
 }
 
 type TypeFlags uint32
@@ -971,7 +1001,7 @@ func (t *Type) Target() *Type {
 	panic("Unhandled case in Type.Target")
 }
 
-func (t *Type) Mapper() *TypeMapper {
+func (t *Type) Mapper() MapperId {
 	switch {
 	case t.flags&TypeFlagsObject != 0:
 		return t.AsObjectType().mapper
@@ -1313,7 +1343,7 @@ func (t *StructuredType) Properties() []*ast.Symbol {
 type ObjectType struct {
 	StructuredType
 	target         *Type       // Target of instantiated type
-	mapper         *TypeMapper // Type mapper for instantiated type
+	mapper         MapperId    // Type mapper for instantiated type
 	instantiations flatTypeMap // Map of type instantiations
 }
 
@@ -1330,7 +1360,7 @@ type TypeReference struct {
 
 type LazyState struct {
 	layout             *MemberLayout
-	mapper             *TypeMapper
+	mapper             MapperId
 	baseTypes          []*Type
 	propertiesResolved bool
 }
@@ -1524,7 +1554,7 @@ type TypeParameter struct {
 	ConstrainedType
 	constraint          *Type
 	target              *Type
-	mapper              *TypeMapper
+	mapper              MapperId
 	isThisType          bool
 	isDistributed       bool
 	resolvedDefaultType *Type
@@ -1621,8 +1651,8 @@ type ConditionalType struct {
 	resolvedInferredTrueType         *Type // The `trueType` instantiated with the `combinedMapper`, if present
 	resolvedDefaultConstraint        *Type
 	resolvedConstraintOfDistributive *Type
-	mapper                           *TypeMapper
-	combinedMapper                   *TypeMapper
+	mapper                           MapperId
+	combinedMapper                   MapperId
 }
 
 func (t *ConditionalType) Root() *ConditionalRoot { return t.root }
@@ -1665,7 +1695,7 @@ type Signature struct {
 	parameters               []*ast.Symbol
 	resolvedReturnType       *Type
 	target                   *Signature
-	mapper                   *TypeMapper
+	mapper                   MapperId
 	extra                    *signatureExtra
 }
 

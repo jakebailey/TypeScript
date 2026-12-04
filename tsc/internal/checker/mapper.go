@@ -2,16 +2,19 @@ package checker
 
 import (
 	"slices"
-	"unsafe"
 
 	"github.com/microsoft/TypeScript/tsc/internal/core"
 )
 
-// TypeMapper
+// MapperId is a compact 4-byte handle to a type mapper stored in Checker.mappers
+// (0 = nil). Inference mappers are not stored; their IDs encode the inference
+// context index and fixing flag directly with mapperInferenceBit set.
+type MapperId uint32
 
-type TypeMapper struct {
-	kind TypeMapperKind `customlint:"protected"`
-}
+const (
+	NoMapper           MapperId = 0
+	mapperInferenceBit MapperId = 1 << 31
+)
 
 type TypeMapperKind uint8
 
@@ -27,63 +30,120 @@ const (
 	TypeMapperKindInference
 )
 
-// Each concrete mapper embeds the immutable kind header at offset zero.
-func castTypeMapper[T any](m *TypeMapper, kind TypeMapperKind) *T {
-	if m.kind != kind {
-		panic("Incorrect type mapper kind")
-	}
-	// SAFETY: Each kind is only assigned by the constructor of its concrete mapper, which
-	// embeds TypeMapper at offset zero, and every caller pairs T with its kind.
-	return (*T)(unsafe.Pointer(m))
+// mapperData is 16 bytes and contains zero Go pointers (noscan).
+type mapperData struct {
+	kind TypeMapperKind
+	_    [3]byte
+	a    uint32
+	b    uint32
+	c    uint32
 }
 
-var (
-	_ [0 - unsafe.Offsetof(SimpleTypeMapper{}.TypeMapperBase)]byte
-	_ [0 - unsafe.Offsetof(ArrayTypeMapper{}.TypeMapperBase)]byte
-	_ [0 - unsafe.Offsetof(ArrayToSingleTypeMapper{}.TypeMapperBase)]byte
-	_ [0 - unsafe.Offsetof(DeferredTypeMapper{}.TypeMapperBase)]byte
-	_ [0 - unsafe.Offsetof(FunctionTypeMapper{}.TypeMapperBase)]byte
-	_ [0 - unsafe.Offsetof(MergedTypeMapper{}.TypeMapperBase)]byte
-	_ [0 - unsafe.Offsetof(CompositeTypeMapper{}.TypeMapperBase)]byte
-	_ [0 - unsafe.Offsetof(InferenceTypeMapper{}.TypeMapperBase)]byte
-	_ [0 - unsafe.Offsetof(TypeMapperBase{}.TypeMapper)]byte
-)
+func makeInferenceMapperId(ctxIdx uint32, fixing bool) MapperId {
+	var fix uint32
+	if fixing {
+		fix = 1
+	}
+	return mapperInferenceBit | MapperId((ctxIdx<<1)|fix)
+}
 
-func (m *TypeMapper) Map(t *Type) *Type {
-	switch m.kind {
+func (c *Checker) mapperKind(m MapperId) TypeMapperKind {
+	if m == NoMapper {
+		return TypeMapperKindUnknown
+	}
+	if m&mapperInferenceBit != 0 {
+		return TypeMapperKindInference
+	}
+	return c.mappers.get(uint32(m)).kind
+}
+
+func (c *Checker) allocMapper(md mapperData) MapperId {
+	id, slot := c.mappers.alloc()
+	*slot = md
+	return MapperId(id)
+}
+
+func (c *Checker) mapTypeWithMapper(t *Type, m MapperId) *Type {
+	if m == NoMapper {
+		return t
+	}
+	if m&mapperInferenceBit != 0 {
+		v := uint32(m &^ mapperInferenceBit)
+		ctx := c.inferenceContexts[v>>1]
+		fixing := v&1 != 0
+		for i, inference := range ctx.inferences {
+			if t == inference.typeParameter {
+				if fixing && !inference.isFixed {
+					c.inferFromIntraExpressionSites(ctx)
+					clearCachedInferences(ctx.inferences)
+					inference.isFixed = true
+				}
+				return c.getInferredType(ctx, i)
+			}
+		}
+		return t
+	}
+	md := *c.mappers.get(uint32(m))
+	switch md.kind {
 	case TypeMapperKindSimple:
-		return castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple).Map(t)
-	case TypeMapperKindArray:
-		return castTypeMapper[ArrayTypeMapper](m, TypeMapperKindArray).Map(t)
-	case TypeMapperKindArrayToSingle:
-		return castTypeMapper[ArrayToSingleTypeMapper](m, TypeMapperKindArrayToSingle).Map(t)
-	case TypeMapperKindDeferred:
-		return castTypeMapper[DeferredTypeMapper](m, TypeMapperKindDeferred).Map(t)
-	case TypeMapperKindFunction:
-		return castTypeMapper[FunctionTypeMapper](m, TypeMapperKindFunction).Map(t)
+		if t.id == TypeId(md.a) {
+			return c.typeOf(TypeId(md.b))
+		}
+		return t
 	case TypeMapperKindMerged:
-		return castTypeMapper[MergedTypeMapper](m, TypeMapperKindMerged).Map(t)
+		return c.mapTypeWithMapper(c.mapTypeWithMapper(t, MapperId(md.a)), MapperId(md.b))
+	case TypeMapperKindArray:
+		sources := c.typeIdPool.get(sliceRef{off: md.a, len: md.c})
+		tid := t.id
+		for i, sid := range sources {
+			if tid == sid {
+				targets := c.typeIdPool.get(sliceRef{off: md.b, len: md.c})
+				return c.typeOf(targets[i])
+			}
+		}
+		return t
+	case TypeMapperKindArrayToSingle:
+		sources := c.typeIdPool.get(sliceRef{off: md.a, len: md.c})
+		if slices.Contains(sources, t.id) {
+			return c.typeOf(TypeId(md.b))
+		}
+		return t
 	case TypeMapperKindComposite:
-		return castTypeMapper[CompositeTypeMapper](m, TypeMapperKindComposite).Map(t)
-	case TypeMapperKindInference:
-		return castTypeMapper[InferenceTypeMapper](m, TypeMapperKindInference).Map(t)
+		t1 := c.mapTypeWithMapper(t, MapperId(md.a))
+		if t1 != t {
+			return c.instantiateType(t1, MapperId(md.b))
+		}
+		return c.mapTypeWithMapper(t, MapperId(md.b))
+	case TypeMapperKindFunction:
+		return c.fnMappers[md.a](t)
+	case TypeMapperKindDeferred:
+		sources := c.typeIdPool.get(sliceRef{off: md.a, len: md.c})
+		tid := t.id
+		for i, sid := range sources {
+			if tid == sid {
+				return c.deferredMappers[md.b][i]()
+			}
+		}
+		return t
 	default:
 		panic("Invalid type mapper kind")
 	}
 }
 
-func (m *TypeMapper) Kind() TypeMapperKind { return m.kind }
-
-func (m *TypeMapper) MapsThisOnly() bool {
-	switch m.kind {
+func (c *Checker) mapperMapsThisOnly(m MapperId) bool {
+	if m == NoMapper || m&mapperInferenceBit != 0 {
+		return false
+	}
+	md := *c.mappers.get(uint32(m))
+	switch md.kind {
 	case TypeMapperKindSimple:
-		return castTypeMapper[SimpleTypeMapper](m, TypeMapperKindSimple).MapsThisOnly()
-	case TypeMapperKindArray:
-		return castTypeMapper[ArrayTypeMapper](m, TypeMapperKindArray).MapsThisOnly()
-	case TypeMapperKindArrayToSingle:
-		return castTypeMapper[ArrayToSingleTypeMapper](m, TypeMapperKindArrayToSingle).MapsThisOnly()
-	case TypeMapperKindDeferred:
-		return castTypeMapper[DeferredTypeMapper](m, TypeMapperKindDeferred).MapsThisOnly()
+		return isThisTypeParameter(c.typeOf(TypeId(md.a)))
+	case TypeMapperKindArray, TypeMapperKindArrayToSingle, TypeMapperKindDeferred:
+		if md.c == 1 {
+			sources := c.typeIdPool.get(sliceRef{off: md.a, len: 1})
+			return isThisTypeParameter(c.typeOf(sources[0]))
+		}
+		return false
 	default:
 		return false
 	}
@@ -91,280 +151,153 @@ func (m *TypeMapper) MapsThisOnly() bool {
 
 // Factory functions
 
-func getMappedType(t *Type, mapper *TypeMapper) *Type {
-	return mapper.Map(getNonDistributedTypeParameter(t))
+func (c *Checker) getMappedType(t *Type, mapper MapperId) *Type {
+	return c.mapTypeWithMapper(getNonDistributedTypeParameter(t), mapper)
 }
 
-func newTypeMapper(sources []*Type, targets []*Type) *TypeMapper {
+func (c *Checker) newTypeMapper(sources []*Type, targets []*Type) MapperId {
 	if len(sources) == 1 {
-		return newSimpleTypeMapper(sources[0], targets[0])
+		return c.newSimpleTypeMapper(sources[0], targets[0])
 	}
-	return newArrayTypeMapper(sources, targets)
+	return c.newArrayTypeMapper(sources, targets)
 }
 
-func (c *Checker) combineTypeMappers(m1 *TypeMapper, m2 *TypeMapper) *TypeMapper {
-	if m1 != nil {
-		return newCompositeTypeMapper(c, m1, m2)
+func (c *Checker) combineTypeMappers(m1 MapperId, m2 MapperId) MapperId {
+	if m1 != NoMapper {
+		return c.newCompositeTypeMapper(m1, m2)
 	}
 	return m2
 }
 
-func (c *Checker) mapTypeWithCompositeMapper(t *Type, m1 *TypeMapper, m2 *TypeMapper) *Type {
-	if m1 == nil {
-		return getMappedType(t, m2)
+func (c *Checker) mapTypeWithCompositeMapper(t *Type, m1 MapperId, m2 MapperId) *Type {
+	if m1 == NoMapper {
+		return c.getMappedType(t, m2)
 	}
-	t1 := getMappedType(t, m1)
+	t1 := c.getMappedType(t, m1)
 	if t1 != t {
 		return c.instantiateType(t1, m2)
 	}
-	return getMappedType(t, m2)
+	return c.getMappedType(t, m2)
 }
 
-func mergeTypeMappers(m1 *TypeMapper, m2 *TypeMapper) *TypeMapper {
-	if m1 != nil {
-		return newMergedTypeMapper(m1, m2)
+func (c *Checker) mergeTypeMappers(m1 MapperId, m2 MapperId) MapperId {
+	if m1 != NoMapper {
+		return c.newMergedTypeMapper(m1, m2)
 	}
 	return m2
 }
 
-func prependTypeMapping(source *Type, target *Type, mapper *TypeMapper) *TypeMapper {
-	if mapper == nil {
-		return newSimpleTypeMapper(getNonDistributedTypeParameter(source), target)
+func (c *Checker) prependTypeMapping(source *Type, target *Type, mapper MapperId) MapperId {
+	s := getNonDistributedTypeParameter(source)
+	if mapper == NoMapper {
+		return c.newSimpleTypeMapper(s, target)
 	}
-	return newMergedTypeMapper(newSimpleTypeMapper(getNonDistributedTypeParameter(source), target), mapper)
+	return c.newMergedTypeMapper(c.newSimpleTypeMapper(s, target), mapper)
 }
 
-func appendTypeMapping(mapper *TypeMapper, source *Type, target *Type) *TypeMapper {
-	if mapper == nil {
-		return newSimpleTypeMapper(getNonDistributedTypeParameter(source), target)
+func (c *Checker) appendTypeMapping(mapper MapperId, source *Type, target *Type) MapperId {
+	s := getNonDistributedTypeParameter(source)
+	if mapper == NoMapper {
+		return c.newSimpleTypeMapper(s, target)
 	}
-	return newMergedTypeMapper(mapper, newSimpleTypeMapper(getNonDistributedTypeParameter(source), target))
+	return c.newMergedTypeMapper(mapper, c.newSimpleTypeMapper(s, target))
 }
 
 // Maps forward-references to later types parameters to the empty object type.
 // This is used during inference when instantiating type parameter defaults.
-func (c *Checker) newBackreferenceMapper(context *InferenceContext, index int) *TypeMapper {
+func (c *Checker) newBackreferenceMapper(context *InferenceContext, index int) MapperId {
 	forwardInferences := context.inferences[index:]
 	typeParameters := core.Map(forwardInferences, func(i *InferenceInfo) *Type {
 		return i.typeParameter
 	})
-	return newArrayToSingleTypeMapper(typeParameters, c.unknownType)
+	return c.newArrayToSingleTypeMapper(typeParameters, c.unknownType)
 }
 
-// TypeMapperBase
-
-type TypeMapperBase struct {
-	TypeMapper
+func (c *Checker) newSimpleTypeMapper(source *Type, target *Type) MapperId {
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindSimple,
+		a:    uint32(typeIdOf(source)),
+		b:    uint32(typeIdOf(target)),
+	})
 }
 
-func (m *TypeMapperBase) Map(t *Type) *Type  { return t }
-func (m *TypeMapperBase) MapsThisOnly() bool { return false }
-
-// SimpleTypeMapper
-
-type SimpleTypeMapper struct {
-	TypeMapperBase
-	source *Type
-	target *Type
-}
-
-func newSimpleTypeMapper(source *Type, target *Type) *TypeMapper {
-	m := &SimpleTypeMapper{}
-	m.kind = TypeMapperKindSimple //nolint:customlint
-	m.source = source
-	m.target = target
-	return &m.TypeMapper
-}
-
-func (m *SimpleTypeMapper) Map(t *Type) *Type {
-	if t == m.source {
-		return m.target
+func (c *Checker) newArrayTypeMapper(sources []*Type, targets []*Type) MapperId {
+	if len(targets) > len(sources) {
+		targets = targets[:len(sources)]
 	}
-	return t
-}
-
-func (m *SimpleTypeMapper) MapsThisOnly() bool {
-	return isThisTypeParameter(m.source)
-}
-
-// ArrayTypeMapper
-
-type ArrayTypeMapper struct {
-	TypeMapperBase
-	sources []*Type
-	targets []*Type
-}
-
-func newArrayTypeMapper(sources []*Type, targets []*Type) *TypeMapper {
-	m := &ArrayTypeMapper{}
-	m.kind = TypeMapperKindArray //nolint:customlint
-	m.sources = sources
-	m.targets = targets
-	return &m.TypeMapper
-}
-
-func (m *ArrayTypeMapper) Map(t *Type) *Type {
-	for i, s := range m.sources {
-		if t == s {
-			return m.targets[i]
-		}
+	sRef := c.allocTypeIdSlice(sources)
+	var tRef sliceRef
+	if len(targets) > 0 {
+		tRef = c.allocTypeIdSlice(targets)
 	}
-	return t
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindArray,
+		a:    sRef.off,
+		b:    tRef.off,
+		c:    sRef.len,
+	})
 }
 
-func (m *ArrayTypeMapper) MapsThisOnly() bool {
-	return len(m.sources) == 1 && isThisTypeParameter(m.sources[0])
+func (c *Checker) newArrayToSingleTypeMapper(sources []*Type, target *Type) MapperId {
+	sRef := c.allocTypeIdSlice(sources)
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindArrayToSingle,
+		a:    sRef.off,
+		b:    uint32(typeIdOf(target)),
+		c:    sRef.len,
+	})
 }
 
-// ArrayToSingleTypeMapper
-
-type ArrayToSingleTypeMapper struct {
-	TypeMapperBase
-	sources []*Type
-	target  *Type
+func (c *Checker) newDeferredTypeMapper(sources []*Type, targets []func() *Type) MapperId {
+	sRef := c.allocTypeIdSlice(sources)
+	idx := uint32(len(c.deferredMappers))
+	c.deferredMappers = append(c.deferredMappers, targets)
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindDeferred,
+		a:    sRef.off,
+		b:    idx,
+		c:    sRef.len,
+	})
 }
 
-func newArrayToSingleTypeMapper(sources []*Type, target *Type) *TypeMapper {
-	m := &ArrayToSingleTypeMapper{}
-	m.kind = TypeMapperKindArrayToSingle //nolint:customlint
-	m.sources = sources
-	m.target = target
-	return &m.TypeMapper
+func (c *Checker) newFunctionTypeMapper(fn func(*Type) *Type) MapperId {
+	idx := uint32(len(c.fnMappers))
+	c.fnMappers = append(c.fnMappers, fn)
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindFunction,
+		a:    idx,
+	})
 }
 
-func (m *ArrayToSingleTypeMapper) Map(t *Type) *Type {
-	if slices.Contains(m.sources, t) {
-		return m.target
+func (c *Checker) newMergedTypeMapper(m1 MapperId, m2 MapperId) MapperId {
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindMerged,
+		a:    uint32(m1),
+		b:    uint32(m2),
+	})
+}
+
+func (c *Checker) newCompositeTypeMapper(m1 MapperId, m2 MapperId) MapperId {
+	return c.allocMapper(mapperData{
+		kind: TypeMapperKindComposite,
+		a:    uint32(m1),
+		b:    uint32(m2),
+	})
+}
+
+func (c *Checker) registerInferenceContext(n *InferenceContext) uint32 {
+	idx := uint32(len(c.inferenceContexts))
+	c.inferenceContexts = append(c.inferenceContexts, n)
+	return idx
+}
+
+func (c *Checker) mapTypesWithMapper(types []*Type, m MapperId) []*Type {
+	if len(types) == 0 {
+		return nil
 	}
-	return t
-}
-
-func (m *ArrayToSingleTypeMapper) MapsThisOnly() bool {
-	return len(m.sources) == 1 && isThisTypeParameter(m.sources[0])
-}
-
-// DeferredTypeMapper
-
-type DeferredTypeMapper struct {
-	TypeMapperBase
-	sources []*Type
-	targets []func() *Type
-}
-
-func newDeferredTypeMapper(sources []*Type, targets []func() *Type) *TypeMapper {
-	m := &DeferredTypeMapper{}
-	m.kind = TypeMapperKindDeferred //nolint:customlint
-	m.sources = sources
-	m.targets = targets
-	return &m.TypeMapper
-}
-
-func (m *DeferredTypeMapper) Map(t *Type) *Type {
-	for i, s := range m.sources {
-		if t == s {
-			return m.targets[i]()
-		}
+	res := make([]*Type, len(types))
+	for i, t := range types {
+		res[i] = c.mapTypeWithMapper(t, m)
 	}
-	return t
-}
-
-func (m *DeferredTypeMapper) MapsThisOnly() bool {
-	return len(m.sources) == 1 && isThisTypeParameter(m.sources[0])
-}
-
-// FunctionTypeMapper
-
-type FunctionTypeMapper struct {
-	TypeMapperBase
-	fn func(*Type) *Type
-}
-
-func newFunctionTypeMapper(fn func(*Type) *Type) *TypeMapper {
-	m := &FunctionTypeMapper{}
-	m.kind = TypeMapperKindFunction //nolint:customlint
-	m.fn = fn
-	return &m.TypeMapper
-}
-
-func (m *FunctionTypeMapper) Map(t *Type) *Type {
-	return m.fn(t)
-}
-
-// MergedTypeMapper
-
-type MergedTypeMapper struct {
-	TypeMapperBase
-	m1 *TypeMapper
-	m2 *TypeMapper
-}
-
-func newMergedTypeMapper(m1 *TypeMapper, m2 *TypeMapper) *TypeMapper {
-	m := &MergedTypeMapper{}
-	m.kind = TypeMapperKindMerged //nolint:customlint
-	m.m1 = m1
-	m.m2 = m2
-	return &m.TypeMapper
-}
-
-func (m *MergedTypeMapper) Map(t *Type) *Type {
-	return m.m2.Map(m.m1.Map(t))
-}
-
-// CompositeTypeMapper
-
-type CompositeTypeMapper struct {
-	TypeMapperBase
-	c  *Checker
-	m1 *TypeMapper
-	m2 *TypeMapper
-}
-
-func newCompositeTypeMapper(c *Checker, m1 *TypeMapper, m2 *TypeMapper) *TypeMapper {
-	m := &CompositeTypeMapper{}
-	m.kind = TypeMapperKindComposite //nolint:customlint
-	m.c = c
-	m.m1 = m1
-	m.m2 = m2
-	return &m.TypeMapper
-}
-
-func (m *CompositeTypeMapper) Map(t *Type) *Type {
-	t1 := m.m1.Map(t)
-	if t1 != t {
-		return m.c.instantiateType(t1, m.m2)
-	}
-	return m.m2.Map(t)
-}
-
-// InferenceTypeMapper
-
-type InferenceTypeMapper struct {
-	TypeMapperBase
-	c      *Checker
-	n      *InferenceContext
-	fixing bool
-}
-
-func (c *Checker) initInferenceTypeMapper(m *InferenceTypeMapper, n *InferenceContext, fixing bool) *TypeMapper {
-	m.kind = TypeMapperKindInference //nolint:customlint
-	m.c = c
-	m.n = n
-	m.fixing = fixing
-	return &m.TypeMapper
-}
-
-func (m *InferenceTypeMapper) Map(t *Type) *Type {
-	for i, inference := range m.n.inferences {
-		if t == inference.typeParameter {
-			if m.fixing && !inference.isFixed {
-				// Before we commit to a particular inference (and thus lock out any further inferences),
-				// we infer from any intra-expression inference sites we have collected.
-				m.c.inferFromIntraExpressionSites(m.n)
-				clearCachedInferences(m.n.inferences)
-				inference.isFixed = true
-			}
-			return m.c.getInferredType(m.n, i)
-		}
-	}
-	return t
+	return res
 }

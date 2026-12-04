@@ -163,7 +163,7 @@ func (c *Checker) IsOptionalParameter(node *ast.Node) bool {
 }
 
 func (c *Checker) GetTypeArgumentsForResolvedSignature(signature *Signature) []*Type {
-	if signature.mapper == nil {
+	if signature.mapper == NoMapper {
 		return nil
 	}
 	target := core.OrElse(signature.target, signature)
@@ -375,17 +375,17 @@ func GetResolvedSignatureForSignatureHelp(node *ast.Node, argumentCount int, c *
 func (c *Checker) runWithoutResolvedSignatureCaching[T any](node *ast.Node, fn func() T) T {
 	ancestorNode := ast.FindAncestor(node, ast.IsCallLikeOrFunctionLikeExpression)
 	if ancestorNode != nil {
-		cachedResolvedSignatures := make(map[*SignatureLinks]*Signature)
-		cachedTypes := make(map[*ValueSymbolLinks]*Type)
+		cachedResolvedSignatures := make(map[*SignatureLinks]SignatureId)
+		cachedTypes := make(map[*ValueSymbolLinks]TypeId)
 		for ancestorNode != nil {
 			signatureLinks := c.signatureLinks.Get(ancestorNode)
 			cachedResolvedSignatures[signatureLinks] = signatureLinks.resolvedSignature
-			signatureLinks.resolvedSignature = nil
+			signatureLinks.resolvedSignature = 0
 			if ast.IsFunctionExpressionOrArrowFunction(ancestorNode) {
 				symbolLinks := c.valueSymbolLinks.Get(c.getSymbolOfDeclaration(ancestorNode))
 				resolvedType := symbolLinks.resolvedType
 				cachedTypes[symbolLinks] = resolvedType
-				symbolLinks.resolvedType = nil
+				symbolLinks.resolvedType = 0
 			}
 			ancestorNode = ast.FindAncestor(ancestorNode.Parent, ast.IsCallLikeOrFunctionLikeExpression)
 		}
@@ -422,7 +422,7 @@ func (c *Checker) GetRootSymbols(symbol *ast.Symbol) []*ast.Symbol {
 
 func (c *Checker) GetMappedTypeSymbolOfProperty(symbol *ast.Symbol) *ast.Symbol {
 	if valueLinks := c.valueSymbolLinks.TryGet(symbol); valueLinks != nil {
-		return valueLinks.getContainingType().symbol
+		return valueLinks.getContainingType(c).symbol
 	}
 	return nil
 }
@@ -430,7 +430,7 @@ func (c *Checker) GetMappedTypeSymbolOfProperty(symbol *ast.Symbol) *ast.Symbol 
 func (c *Checker) getImmediateRootSymbols(symbol *ast.Symbol) []*ast.Symbol {
 	if symbol.CheckFlags()&ast.CheckFlagsSynthetic != 0 {
 		return core.MapNonNil(
-			c.valueSymbolLinks.Get(symbol).getContainingType().Types(),
+			c.valueSymbolLinks.Get(symbol).getContainingType(c).Types(),
 			func(t *Type) *ast.Symbol {
 				return c.getPropertyOfType(t, symbol.Name())
 			},
@@ -444,8 +444,8 @@ func (c *Checker) getImmediateRootSymbols(symbol *ast.Symbol) []*ast.Symbol {
 				return []*ast.Symbol{leftSpread, rightSpread}
 			}
 		}
-		if c.mappedSymbolLinks.Has(symbol) {
-			syntheticOrigin := c.mappedSymbolLinks.Get(symbol).syntheticOrigin
+		if c.hasMappedSymbolLinks(symbol) {
+			syntheticOrigin := c.symOf(c.getMappedSymbolLinks(symbol).syntheticOrigin)
 			if syntheticOrigin != nil {
 				return []*ast.Symbol{syntheticOrigin}
 			}
@@ -463,7 +463,7 @@ func (c *Checker) tryGetTarget(symbol *ast.Symbol) *ast.Symbol {
 	next := symbol
 	for {
 		if c.valueSymbolLinks.Has(next) {
-			next = c.valueSymbolLinks.Get(next).target
+			next = c.symOf(c.valueSymbolLinks.Get(next).target)
 		} else if c.exportTypeLinks.Has(next) {
 			next = c.exportTypeLinks.Get(next).target
 		} else {
@@ -759,7 +759,7 @@ func (c *Checker) getTypeArgumentConstraint(node *ast.Node) *Type {
 			if constraint != nil {
 				return c.instantiateType(
 					constraint,
-					newTypeMapper(typeParameters, c.getEffectiveTypeArguments(node.Parent, typeParameters)),
+					c.newTypeMapper(typeParameters, c.getEffectiveTypeArguments(node.Parent, typeParameters)),
 				)
 			}
 		}
@@ -826,10 +826,10 @@ func (c *Checker) GetConstantValue(node *ast.Node) any {
 		return c.getEnumMemberValue(node).Value
 	}
 
-	if c.symbolNodeLinks.Get(node).resolvedSymbol == nil {
+	if c.symbolNodeLinks.Get(node).resolvedSymbol == NoSym {
 		c.checkExpressionCached(node) // ensure cached resolved symbol is set
 	}
-	symbol := c.symbolNodeLinks.Get(node).resolvedSymbol
+	symbol := c.symOf(c.symbolNodeLinks.Get(node).resolvedSymbol)
 	if symbol == nil && ast.IsEntityNameExpression(node) {
 		symbol = c.resolveEntityName(
 			node,

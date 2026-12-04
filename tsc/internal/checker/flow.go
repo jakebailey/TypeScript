@@ -107,11 +107,7 @@ func getFlowRefRoot(reference *ast.Node) (core.Atom, bool, bool) {
 			access = true
 			n = n.Expression()
 		case ast.KindIdentifier:
-			atom, ok := core.LookupAtom(n.Text())
-			if !ok {
-				return ^core.Atom(0), access, true
-			}
-			return atom, access, true
+			return n.AsIdentifier().TextAtom(), access, true
 		default:
 			return 0, false, false
 		}
@@ -1472,7 +1468,7 @@ func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow ast.FlowId, antecede
 	key := FlowLoopKey{flowRef: f.flowRef(flow), refKey: f.refKey}
 	// If we have previously computed the control flow type for the reference at
 	// this flow loop junction, return the cached type.
-	if cached := c.flowLoopCache[key]; cached != nil {
+	if cached := c.typeOf(c.flowLoopCache[key]); cached != nil {
 		return FlowType{t: cached}
 	}
 	// If this flow loop junction and reference are already being processed, return
@@ -1512,7 +1508,7 @@ func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow ast.FlowId, antecede
 			// If we see a value appear in the cache it is a sign that control flow analysis
 			// was restarted and completed by checkExpressionCached. We can simply pick up
 			// the resulting type and bail out.
-			if cached := c.flowLoopCache[key]; cached != nil {
+			if cached := c.typeOf(c.flowLoopCache[key]); cached != nil {
 				return FlowType{t: cached}
 			}
 		}
@@ -1536,7 +1532,7 @@ func (c *Checker) getTypeAtFlowLoopLabel(f *FlowState, flow ast.FlowId, antecede
 	if firstAntecedentType.incomplete {
 		return c.newFlowType(result, true /*incomplete*/)
 	}
-	c.flowLoopCache[key] = result
+	c.flowLoopCache[key] = typeIdOf(result)
 	return FlowType{t: result}
 }
 
@@ -1647,11 +1643,11 @@ func getCandidateVariableDeclarationInitializer(node *ast.Node) *ast.Node {
 // and never escape the getFlowTypeOfReference function.
 func (c *Checker) getEvolvingArrayType(elementType *Type) *Type {
 	key := CachedTypeKey{kind: CachedTypeKindEvolvingArrayType, typeId: elementType.id}
-	result := c.cachedTypes.get(key)
+	result := c.typeOf(c.cachedTypes.get(key))
 	if result == nil {
 		result = c.newObjectType(ObjectFlagsEvolvingArray, nil)
 		result.AsEvolvingArrayType().elementType = elementType
-		c.cachedTypes.set(key, result)
+		c.cachedTypes.set(key, typeIdOf(result))
 	}
 	return result
 }
@@ -2197,7 +2193,7 @@ func (c *Checker) getTypeOfSwitchClause(clause *ast.Node) *Type {
 
 func (c *Checker) getEffectsSignature(node *ast.Node) *Signature {
 	links := c.signatureLinks.Get(node)
-	signature := links.effectsSignature
+	signature := c.sigOf(links.effectsSignature)
 	if signature == nil {
 		// A call expression parented by an expression statement is a potential assertion. Other call
 		// expressions are potential type predicate function calls. In order to avoid triggering
@@ -2230,7 +2226,7 @@ func (c *Checker) getEffectsSignature(node *ast.Node) *Signature {
 		if !(signature != nil && c.hasTypePredicateOrNeverReturnType(signature)) {
 			signature = c.unknownSignature
 		}
-		links.effectsSignature = signature
+		links.effectsSignature = sigIdOf(signature)
 	}
 	if signature == c.unknownSignature {
 		return nil
@@ -2290,7 +2286,7 @@ func (c *Checker) getTypeOfDottedName(node *ast.Node, diagnostic *ast.Diagnostic
 						prop = c.getPropertyOfType(t, binder.GetSymbolNameForPrivateIdentifier(t.symbol, name.Text()))
 					}
 				} else {
-					prop = c.getPropertyOfType(t, name.Text())
+					prop = c.getPropertyOfTypeAtom(t, name.TextAtom())
 				}
 				if prop != nil {
 					return c.getExplicitTypeOfSymbol(prop, diagnostic)
@@ -2314,7 +2310,7 @@ func (c *Checker) getExplicitTypeOfSymbol(symbol *ast.Symbol, diagnostic *ast.Di
 	}
 	if symbol.Flags()&(ast.SymbolFlagsVariable|ast.SymbolFlagsProperty) != 0 {
 		if symbol.CheckFlags()&ast.CheckFlagsMapped != 0 {
-			origin := c.mappedSymbolLinks.Get(symbol).syntheticOrigin
+			origin := c.symOf(c.getMappedSymbolLinks(symbol).syntheticOrigin)
 			if origin != nil && c.getExplicitTypeOfSymbol(origin, diagnostic) != nil {
 				return c.getTypeOfSymbol(symbol)
 			}
@@ -2413,7 +2409,7 @@ func (c *Checker) getTypeOfInitializer(node *ast.Node) *Type {
 	// from its initializer, we'll already have cached the type. Otherwise we compute it now
 	// without caching such that transient types are reflected.
 	if c.typeNodeLinks.Has(node) {
-		t := c.typeNodeLinks.Get(node).resolvedType
+		t := c.typeOf(c.typeNodeLinks.Get(node).resolvedType)
 		if t != nil {
 			return t
 		}
@@ -2555,10 +2551,10 @@ func (c *Checker) getAssignmentReducedType(declaredType *Type, assignedType *Typ
 		return assignedType
 	}
 	key := AssignmentReducedKey{id1: declaredType.id, id2: assignedType.id}
-	result := c.assignmentReducedTypes[key]
+	result := c.typeOf(c.assignmentReducedTypes[key])
 	if result == nil {
 		result = c.getAssignmentReducedTypeWorker(declaredType, assignedType)
-		c.assignmentReducedTypes[key] = result
+		c.assignmentReducedTypes[key] = typeIdOf(result)
 	}
 	return result
 }

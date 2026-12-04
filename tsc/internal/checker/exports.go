@@ -130,7 +130,7 @@ func (c *Checker) GetUnionType(types []*Type) *Type {
 
 func (c *Checker) GetNameTypeOfSymbol(symbol *ast.Symbol) *Type {
 	if links := c.valueSymbolLinks.TryGet(symbol); links != nil {
-		return links.getNameType()
+		return links.getNameType(c)
 	}
 	return nil
 }

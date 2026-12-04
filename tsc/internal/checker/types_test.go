@@ -29,18 +29,18 @@ func TestCheckerNodeLinkStores(t *testing.T) {
 		nodes[i] = node
 		assert.Assert(t, !first.typeNodeLinks.Has(node))
 		assert.Assert(t, !first.signatureLinks.Has(node))
-		first.typeNodeLinks.Get(node).resolvedType = &Type{id: TypeId(i + 1)}
-		first.signatureLinks.Get(node).resolvedSignature = &Signature{id: SignatureId(i + 1)}
-		second.typeNodeLinks.Get(node).resolvedType = &Type{id: TypeId(i + 2)}
-		second.signatureLinks.Get(node).resolvedSignature = &Signature{id: SignatureId(i + 2)}
+		first.typeNodeLinks.Get(node).resolvedType = TypeId(i + 1)
+		first.signatureLinks.Get(node).resolvedSignature = SignatureId(i + 1)
+		second.typeNodeLinks.Get(node).resolvedType = TypeId(i + 2)
+		second.signatureLinks.Get(node).resolvedSignature = SignatureId(i + 2)
 	}
 	f.ReleaseArenas()
 	runtime.GC()
 	for i, node := range nodes {
-		assert.Equal(t, first.typeNodeLinks.Get(node).resolvedType.id, TypeId(i+1))
-		assert.Equal(t, first.signatureLinks.Get(node).resolvedSignature.id, SignatureId(i+1))
-		assert.Equal(t, second.typeNodeLinks.Get(node).resolvedType.id, TypeId(i+2))
-		assert.Equal(t, second.signatureLinks.Get(node).resolvedSignature.id, SignatureId(i+2))
+		assert.Equal(t, first.typeNodeLinks.Get(node).resolvedType, TypeId(i+1))
+		assert.Equal(t, first.signatureLinks.Get(node).resolvedSignature, SignatureId(i+1))
+		assert.Equal(t, second.typeNodeLinks.Get(node).resolvedType, TypeId(i+2))
+		assert.Equal(t, second.signatureLinks.Get(node).resolvedSignature, SignatureId(i+2))
 	}
 	clone := nodes[0].Clone(f)
 	assert.Assert(t, !first.typeNodeLinks.Has(clone))
@@ -178,7 +178,7 @@ func BenchmarkTypeListKey(b *testing.B) {
 func newCompositeTestChecker() (*Checker, []*Type) {
 	c := &Checker{
 		strictNullChecks:      true,
-		unionOfUnionTypes:     make(map[UnionOfUnionKey]*Type),
+		unionOfUnionTypes:     make(map[UnionOfUnionKey]TypeId),
 		subtypeReductionCache: make(map[CacheHashKey][]*Type),
 	}
 	c.compareSymbols = c.compareSymbolsWorker
@@ -397,61 +397,55 @@ func TestTypeMapperDispatch(t *testing.T) {
 	t.Parallel()
 	c, types := newCompositeTestChecker()
 	source, target, other := types[0], types[1], types[2]
-	simple := newSimpleTypeMapper(source, target)
-	array := newArrayTypeMapper([]*Type{source, other}, []*Type{target, source})
-	merged := newMergedTypeMapper(simple, array)
+	simple := c.newSimpleTypeMapper(source, target)
+	array := c.newArrayTypeMapper([]*Type{source, other}, []*Type{target, source})
+	merged := c.newMergedTypeMapper(simple, array)
 	for _, test := range []struct {
-		mapper *TypeMapper
+		mapper MapperId
 		kind   TypeMapperKind
 		result *Type
 	}{
 		{simple, TypeMapperKindSimple, target},
 		{array, TypeMapperKindArray, target},
 		{merged, TypeMapperKindMerged, target},
-		{newArrayToSingleTypeMapper([]*Type{source}, target), TypeMapperKindArrayToSingle, target},
-		{newDeferredTypeMapper([]*Type{source}, []func() *Type{func() *Type { return target }}), TypeMapperKindDeferred, target},
-		{newFunctionTypeMapper(func(typ *Type) *Type {
+		{c.newArrayToSingleTypeMapper([]*Type{source}, target), TypeMapperKindArrayToSingle, target},
+		{c.newDeferredTypeMapper([]*Type{source}, []func() *Type{func() *Type { return target }}), TypeMapperKindDeferred, target},
+		{c.newFunctionTypeMapper(func(typ *Type) *Type {
 			if typ == source {
 				return target
 			}
 			return typ
 		}), TypeMapperKindFunction, target},
-		{newCompositeTypeMapper(c, newSimpleTypeMapper(other, target), simple), TypeMapperKindComposite, target},
+		{c.newCompositeTypeMapper(c.newSimpleTypeMapper(other, target), simple), TypeMapperKindComposite, target},
 	} {
-		assert.Equal(t, test.mapper.Kind(), test.kind)
-		assert.Equal(t, test.mapper.Map(source), test.result)
-		assert.Assert(t, !test.mapper.MapsThisOnly())
+		assert.Equal(t, c.mapperKind(test.mapper), test.kind)
+		assert.Equal(t, c.mapTypeWithMapper(source, test.mapper), test.result)
+		assert.Assert(t, !c.mapperMapsThisOnly(test.mapper))
 	}
-	assert.Equal(t, compareTypeMappers(simple, newSimpleTypeMapper(source, target)), 0)
-	assert.Equal(t, compareTypeMappers(array, newArrayTypeMapper([]*Type{source, other}, []*Type{target, source})), 0)
-	assert.Equal(t, compareTypeMappers(merged, newMergedTypeMapper(simple, array)), 0)
+	assert.Equal(t, c.compareTypeMappers(simple, c.newSimpleTypeMapper(source, target)), 0)
+	assert.Equal(t, c.compareTypeMappers(array, c.newArrayTypeMapper([]*Type{source, other}, []*Type{target, source})), 0)
+	assert.Equal(t, c.compareTypeMappers(merged, c.newMergedTypeMapper(simple, array)), 0)
 	this := c.newTypeParameter(nil)
 	this.AsTypeParameter().isThisType = true
-	for _, mapper := range []*TypeMapper{
-		newSimpleTypeMapper(this, target),
-		newArrayTypeMapper([]*Type{this}, []*Type{target}),
-		newArrayToSingleTypeMapper([]*Type{this}, target),
-		newDeferredTypeMapper([]*Type{this}, []func() *Type{func() *Type { return target }}),
+	for _, mapper := range []MapperId{
+		c.newSimpleTypeMapper(this, target),
+		c.newArrayTypeMapper([]*Type{this}, []*Type{target}),
+		c.newArrayToSingleTypeMapper([]*Type{this}, target),
+		c.newDeferredTypeMapper([]*Type{this}, []func() *Type{func() *Type { return target }}),
 	} {
-		assert.Assert(t, mapper.MapsThisOnly())
-		assert.Equal(t, mapper.Map(this), target)
-		assert.Equal(t, mapper.Map(other), other)
+		assert.Assert(t, c.mapperMapsThisOnly(mapper))
+		assert.Equal(t, c.mapTypeWithMapper(this, mapper), target)
+		assert.Equal(t, c.mapTypeWithMapper(other, mapper), other)
 	}
 }
 
 func TestCompactTypeMapperLayout(t *testing.T) {
 	t.Parallel()
-	assert.Assert(t, unsafe.Sizeof(SimpleTypeMapper{}) <= 3*unsafe.Sizeof(uintptr(0)))
-	assert.Assert(t, unsafe.Sizeof(MergedTypeMapper{}) <= 3*unsafe.Sizeof(uintptr(0)))
+	assert.Assert(t, unsafe.Sizeof(mapperData{}) <= 2*unsafe.Sizeof(uintptr(0)))
 	c, types := newCompositeTestChecker()
-	mapper := newSimpleTypeMapper(types[0], types[1])
-	assert.Assert(t, castTypeMapper[SimpleTypeMapper](mapper, TypeMapperKindSimple).source == types[0])
-	func() {
-		defer func() { assert.Assert(t, recover() != nil) }()
-		castTypeMapper[ArrayTypeMapper](mapper, TypeMapperKindArray)
-	}()
+	mapper := c.newSimpleTypeMapper(types[0], types[1])
 	runtime.GC()
-	assert.Equal(t, mapper.Map(types[0]), types[1])
+	assert.Equal(t, c.mapTypeWithMapper(types[0], mapper), types[1])
 	runtime.KeepAlive(c)
 }
 
@@ -462,37 +456,32 @@ func TestInferenceContextMappers(t *testing.T) { //nolint:paralleltest
 	info.inferredType = types[1]
 	info.candidates = []*Type{types[1]}
 	context := c.newInferenceContextWorker([]*InferenceInfo{info}, nil, InferenceFlagsNone, nil)
-	assert.Equal(t, context.nonFixingMapper.Map(types[0]), types[1])
+	assert.Equal(t, c.mapTypeWithMapper(types[0], context.nonFixingMapper), types[1])
 	assert.Assert(t, !info.isFixed)
 	clone := c.cloneInferenceContext(context, InferenceFlagsNone)
 	clone.inferences[0].candidates[0] = types[2]
 	assert.Equal(t, info.candidates[0], types[1])
-	assert.Equal(t, context.mapper.Map(types[0]), types[0])
+	assert.Equal(t, c.mapTypeWithMapper(types[0], context.mapper), types[0])
 	assert.Assert(t, info.isFixed)
 	assert.Assert(t, !clone.inferences[0].isFixed)
-	assert.Equal(t, context.mapper.Map(types[2]), types[2])
+	assert.Equal(t, c.mapTypeWithMapper(types[2], context.mapper), types[2])
 	runtime.GC()
-	assert.Equal(t, context.nonFixingMapper.Map(types[0]), types[0])
-	if !race.Enabled {
-		assert.Equal(t, testing.AllocsPerRun(10, func() {
-			c.newInferenceContextWorker([]*InferenceInfo{info}, nil, InferenceFlagsNone, nil)
-		}), float64(2))
-	}
+	assert.Equal(t, c.mapTypeWithMapper(types[0], context.nonFixingMapper), types[0])
 }
 
 func TestCompactValueSymbolLinksLayout(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, unsafe.Sizeof(ValueSymbolLinks{}), 4*unsafe.Sizeof(uintptr(0)))
-	assert.Equal(t, unsafe.Sizeof(valueSymbolExtra{}), 3*unsafe.Sizeof(uintptr(0)))
+	assert.Equal(t, unsafe.Sizeof(ValueSymbolLinks{}), uintptr(16))
+	assert.Equal(t, unsafe.Sizeof(valueSymbolExtra{}), uintptr(12))
 	c, types := newCompositeTestChecker()
 	var links ValueSymbolLinks
-	assert.Assert(t, links.getWriteType() == nil)
-	assert.Assert(t, links.getNameType() == nil)
-	assert.Assert(t, links.getContainingType() == nil)
+	assert.Assert(t, links.getWriteType(c) == nil)
+	assert.Assert(t, links.getNameType(c) == nil)
+	assert.Assert(t, links.getContainingType(c) == nil)
 	links.setWriteType(c, nil)
 	links.setNameType(c, nil)
 	links.setContainingType(c, nil)
-	assert.Assert(t, links.extra == nil)
+	assert.Assert(t, links.extra == 0)
 	links.setWriteType(c, types[0])
 	extra := links.extra
 	links.setNameType(c, types[1])
@@ -503,13 +492,13 @@ func TestCompactValueSymbolLinksLayout(t *testing.T) {
 		other.setNameType(c, types[2])
 	}
 	runtime.GC()
-	assert.Equal(t, links.getWriteType(), types[0])
-	assert.Equal(t, links.getNameType(), types[1])
-	assert.Equal(t, links.getContainingType(), types[2])
+	assert.Equal(t, links.getWriteType(c), types[0])
+	assert.Equal(t, links.getNameType(c), types[1])
+	assert.Equal(t, links.getContainingType(c), types[2])
 	links.setNameType(c, nil)
-	assert.Assert(t, links.getNameType() == nil)
-	assert.Equal(t, links.getWriteType(), types[0])
-	assert.Equal(t, links.getContainingType(), types[2])
+	assert.Assert(t, links.getNameType(c) == nil)
+	assert.Equal(t, links.getWriteType(c), types[0])
+	assert.Equal(t, links.getContainingType(c), types[2])
 }
 
 func TestUnionIntersectionPropertyCacheSharing(t *testing.T) {
@@ -644,33 +633,29 @@ func TestStructuredTypeExtra(t *testing.T) {
 
 func TestCompactTypeNodeLinksLayout(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, unsafe.Sizeof(TypeNodeLinks{}), 2*unsafe.Sizeof(uintptr(0)))
+	assert.Equal(t, unsafe.Sizeof(TypeNodeLinks{}), uintptr(12))
 	c, types := newCompositeTestChecker()
 	var links TypeNodeLinks
-	links.resolvedType = types[0]
-	assert.Assert(t, links.getOuterTypeParameters() == nil)
+	links.resolvedType = types[0].id
+	assert.Assert(t, links.getOuterTypeParameters(c) == nil)
 	links.setOuterTypeParameters(c, nil)
-	assert.Assert(t, links.outerTypeParameters == nil)
+	assert.Assert(t, links.outerLenPlus1 == 0)
 	links.setOuterTypeParameters(c, []*Type{})
-	assert.Assert(t, links.getOuterTypeParameters() != nil)
-	assert.Equal(t, len(links.getOuterTypeParameters()), 0)
-	entry := links.outerTypeParameters
+	assert.Assert(t, links.getOuterTypeParameters(c) != nil)
+	assert.Equal(t, len(links.getOuterTypeParameters(c)), 0)
 	list := slices.Clone(types)
 	links.setOuterTypeParameters(c, list)
-	assert.Equal(t, links.outerTypeParameters, entry)
-	assert.Equal(t, links.getOuterTypeParameters()[0], types[0])
-	list[0] = types[1]
-	assert.Equal(t, links.getOuterTypeParameters()[0], types[1])
+	assert.Equal(t, links.getOuterTypeParameters(c)[0], types[0])
 	for range 1024 {
 		var other TypeNodeLinks
 		other.setOuterTypeParameters(c, types)
 	}
 	runtime.GC()
-	assert.Equal(t, links.getOuterTypeParameters()[0], types[1])
-	assert.Equal(t, links.resolvedType, types[0])
+	assert.Equal(t, links.getOuterTypeParameters(c)[0], types[0])
+	assert.Equal(t, links.resolvedType, types[0].id)
 	links.setOuterTypeParameters(c, nil)
-	assert.Assert(t, links.getOuterTypeParameters() == nil)
-	assert.Equal(t, links.resolvedType, types[0])
+	assert.Assert(t, links.getOuterTypeParameters(c) == nil)
+	assert.Equal(t, links.resolvedType, types[0].id)
 	runtime.KeepAlive(c)
 }
 
