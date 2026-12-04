@@ -674,7 +674,8 @@ func IsToken(node *Node) bool {
 type Identifier struct {
 	PrimaryExpressionBase
 	FlowNodeBase
-	Text string
+	Text     string
+	textAtom atomic.Uint32
 }
 
 func (f *NodeFactory) NewIdentifier(text string) *Node {

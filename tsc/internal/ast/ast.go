@@ -245,6 +245,37 @@ func (n *Node) Body() *Node {
 	return nil
 }
 
+func (n *Identifier) TextAtom() core.Atom {
+	if len(n.Text) == 0 {
+		return 0
+	}
+	if a := core.Atom(n.textAtom.Load()); a != 0 {
+		return a
+	}
+	a := core.InternAtom(n.Text)
+	n.textAtom.Store(uint32(a))
+	return a
+}
+
+func (n *Identifier) TextAtomCached(cache *core.AtomCache) core.Atom {
+	if len(n.Text) == 0 {
+		return 0
+	}
+	if a := core.Atom(n.textAtom.Load()); a != 0 {
+		return a
+	}
+	a := cache.Intern(n.Text)
+	n.textAtom.Store(uint32(a))
+	return a
+}
+
+func (n *Node) TextAtom() core.Atom {
+	if n.Kind == KindIdentifier {
+		return n.AsIdentifier().TextAtom()
+	}
+	return core.InternAtom(n.Text())
+}
+
 func (n *Node) Text() string {
 	switch n.Kind {
 	case KindIdentifier:

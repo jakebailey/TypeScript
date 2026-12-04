@@ -1,7 +1,6 @@
 package ast
 
 import (
-	"hash/maphash"
 	"iter"
 	"slices"
 	"strings"
@@ -24,11 +23,11 @@ type Symbol struct {
 
 // Every symbol references a symbolData structure that may be shared with other symbols.
 type symbolData struct {
-	name             string
 	declarations     []*Node
 	valueDeclaration *Node
 	parent           *Symbol
 	extra            *symbolExtra
+	name             core.Atom
 }
 
 type symbolExtra struct {
@@ -45,7 +44,8 @@ type SymbolExtraArena struct {
 
 func (s *Symbol) Flags() SymbolFlags      { return s.flags }
 func (s *Symbol) CheckFlags() CheckFlags  { return s.checkFlags }
-func (s *Symbol) Name() string            { return s.data.name }
+func (s *Symbol) Name() string            { return s.data.name.String() }
+func (s *Symbol) NameAtom() core.Atom     { return s.data.name }
 func (s *Symbol) Declarations() []*Node   { return s.data.declarations }
 func (s *Symbol) ValueDeclaration() *Node { return s.data.valueDeclaration }
 func (s *Symbol) Parent() *Symbol         { return s.data.parent }
@@ -73,7 +73,8 @@ func (s *Symbol) ExportSymbol() *Symbol {
 
 func (s *Symbol) SetFlags(value SymbolFlags)      { s.flags = value }
 func (s *Symbol) SetCheckFlags(value CheckFlags)  { s.checkFlags = value }
-func (s *Symbol) SetName(value string)            { s.data.name = value }
+func (s *Symbol) SetName(value string)            { s.data.name = core.InternAtom(value) }
+func (s *Symbol) SetNameAtom(value core.Atom)     { s.data.name = value }
 func (s *Symbol) SetDeclarations(value []*Node)   { s.data.declarations = value }
 func (s *Symbol) SetValueDeclaration(value *Node) { s.data.valueDeclaration = value }
 func (s *Symbol) SetParent(value *Symbol)         { s.data.parent = value }
@@ -168,26 +169,35 @@ func (s *Symbol) CombinedLocalAndExportSymbolFlags() SymbolFlags {
 
 // SymbolTable
 //
-// A SymbolTable maps names to symbols and iterates in insertion order, like Strada's Map, so that iterating a table
-// is deterministic and visits symbols in the order the binder and checker added them. A nil SymbolTable is an empty
-// table that can be read and iterated but not written, like a nil map.
+// A SymbolTable maps interned names (core.Atom) to symbols and iterates in insertion order,
+// like Strada's Map, so that iterating a table is deterministic and visits symbols in the order
+// the binder and checker added them. A nil SymbolTable is an empty table that can be read and
+// iterated but not written, like a nil map.
 //
-// The entries are kept in insertion order in one slice. Most tables are small, so a table is searched linearly until
-// it has more than symbolTableLinearMax entries, and only then gets a hash index of entry positions. An entry does not
-// store its key as the key is almost always the symbol's own name. In the rare cases when a symbol has a different name,
-// the table stores a proxy symbol with the new name and a reference to the original symbol in the parent field.
+// Entries are kept in insertion order in one slice of (key, sym) pairs. Linear scan compares
+// 4-byte atoms directly without dereferencing symbols or strings; past symbolTableLinearMax
+// entries, an open-addressing int32 index hashed by atom is maintained.
 //
 // A table must not be changed with Set or Delete while it is being iterated.
 type SymbolTable = *SymbolMap
 
-const symbolTableLinearMax = 16
+const symbolTableLinearMax = 8
 
-type SymbolMap struct {
-	entries []*Symbol
-	index   []int32 // open addressing table of entry positions plus one (0 is empty), only past symbolTableLinearMax
+const (
+	symbolIndexPosMask  = uint32(0xfffff)
+	symbolIndexHashMul  = 0x9e3779b9
+	symbolIndexTagShift = 20
+)
+
+type symbolEntry struct {
+	key core.Atom
+	sym *Symbol
 }
 
-var symbolTableSeed = maphash.MakeSeed()
+type SymbolMap struct {
+	entries []symbolEntry
+	index   []uint32 // open addressing table of (tag12<<20)|(pos+1); 0 is empty, only past symbolTableLinearMax
+}
 
 func NewSymbolTable() SymbolTable {
 	return NewSymbolTableWithCapacity(0)
@@ -196,9 +206,9 @@ func NewSymbolTable() SymbolTable {
 func NewSymbolTableWithCapacity(capacity int) SymbolTable {
 	m := &SymbolMap{}
 	if capacity > 0 {
-		m.entries = make([]*Symbol, 0, capacity)
-		if capacity > symbolTableLinearMax {
-			m.index = make([]int32, indexSizeFor(capacity))
+		m.entries = make([]symbolEntry, 0, capacity)
+		if capacity > symbolTableLinearMax && capacity < int(symbolIndexPosMask) {
+			m.index = make([]uint32, indexSizeFor(capacity))
 		}
 	}
 	return m
@@ -212,39 +222,56 @@ func SymbolTableOf(name string, symbol *Symbol) SymbolTable {
 }
 
 func (m *SymbolMap) KeyAt(i int) string {
-	return m.entries[i].Name()
+	return m.entries[i].key.String()
+}
+
+func (m *SymbolMap) KeyAtomAt(i int) core.Atom {
+	return m.entries[i].key
 }
 
 func (m *SymbolMap) SymbolAt(i int) *Symbol {
-	symbol := m.entries[i]
-	if symbol.flags == SymbolFlagsNameProxy {
-		symbol = symbol.data.parent
-	}
-	return symbol
+	return m.entries[i].sym
 }
 
-func (m *SymbolMap) Find(key string) int {
+func (m *SymbolMap) FindAtom(key core.Atom) int {
 	if m == nil {
 		return -1
 	}
+	entries := m.entries
 	if len(m.index) != 0 {
-		mask := uint64(len(m.index) - 1)
-		for slot := maphash.String(symbolTableSeed, key) & mask; ; slot = (slot + 1) & mask {
-			p := m.index[slot]
+		index := m.index
+		mask := uint32(len(index) - 1)
+		h := uint32(key) * symbolIndexHashMul
+		tag := h >> symbolIndexTagShift
+		for slot := (h ^ (h >> 16)) & mask; ; slot = (slot + 1) & mask {
+			p := index[slot]
 			if p == 0 {
 				return -1
 			}
-			if i := int(p - 1); m.KeyAt(i) == key {
-				return i
+			if p>>symbolIndexTagShift == tag {
+				if i := int(p&symbolIndexPosMask) - 1; entries[i].key == key {
+					return i
+				}
 			}
 		}
 	}
-	for i := range m.entries {
-		if m.KeyAt(i) == key {
+	for i := range entries {
+		if entries[i].key == key {
 			return i
 		}
 	}
 	return -1
+}
+
+func (m *SymbolMap) Find(key string) int {
+	if m == nil || len(m.entries) == 0 {
+		return -1
+	}
+	atom, ok := core.LookupAtom(key)
+	if !ok {
+		return -1
+	}
+	return m.FindAtom(atom)
 }
 
 func (m *SymbolMap) Len() int {
@@ -256,41 +283,65 @@ func (m *SymbolMap) Len() int {
 
 func (m *SymbolMap) Get(key string) *Symbol {
 	if i := m.Find(key); i >= 0 {
-		return m.SymbolAt(i)
+		return m.entries[i].sym
+	}
+	return nil
+}
+
+func (m *SymbolMap) GetAtom(key core.Atom) *Symbol {
+	if i := m.FindAtom(key); i >= 0 {
+		return m.entries[i].sym
 	}
 	return nil
 }
 
 func (m *SymbolMap) Lookup(key string) (*Symbol, bool) {
 	if i := m.Find(key); i >= 0 {
-		return m.SymbolAt(i), true
+		return m.entries[i].sym, true
+	}
+	return nil, false
+}
+
+func (m *SymbolMap) LookupAtom(key core.Atom) (*Symbol, bool) {
+	if i := m.FindAtom(key); i >= 0 {
+		return m.entries[i].sym, true
 	}
 	return nil, false
 }
 
 // Set replaces the symbol of an existing key in place, keeping its position, or adds the key at the end.
 func (m *SymbolMap) Set(key string, symbol *Symbol) {
-	m.setOrAdd(key, symbol, true)
+	m.setOrAddAtom(core.InternAtom(key), symbol, true)
+}
+
+// SetAtom replaces or adds the symbol under an already-interned key.
+func (m *SymbolMap) SetAtom(key core.Atom, symbol *Symbol) {
+	m.setOrAddAtom(key, symbol, true)
 }
 
 // AddIfAbsent adds the symbol only if the key is not already present and returns true if the symbol was added.
 func (m *SymbolMap) AddIfAbsent(key string, symbol *Symbol) bool {
-	return m.setOrAdd(key, symbol, false)
+	return m.setOrAddAtom(core.InternAtom(key), symbol, false)
 }
 
-func (m *SymbolMap) setOrAdd(key string, symbol *Symbol, replace bool) bool {
-	if i := m.Find(key); i >= 0 {
+// AddIfAbsentAtom adds the symbol under an already-interned key if absent.
+func (m *SymbolMap) AddIfAbsentAtom(key core.Atom, symbol *Symbol) bool {
+	return m.setOrAddAtom(key, symbol, false)
+}
+
+func (m *SymbolMap) setOrAddAtom(key core.Atom, symbol *Symbol, replace bool) bool {
+	if i := m.FindAtom(key); i >= 0 {
 		if replace {
-			m.entries[i] = makeEntry(key, symbol)
+			m.entries[i].sym = symbol
 		}
 		return replace
 	}
 	i := len(m.entries)
 	if cap(m.entries) == 0 {
 		// Most tables hold one or two entries, so start with room for two rather than growing from one.
-		m.entries = make([]*Symbol, 0, 2)
+		m.entries = make([]symbolEntry, 0, 2)
 	}
-	m.entries = append(m.entries, makeEntry(key, symbol))
+	m.entries = append(m.entries, symbolEntry{key: key, sym: symbol})
 	if len(m.index) != 0 && len(m.entries)*4 <= len(m.index)*3 {
 		m.insertIndex(key, i)
 	} else if len(m.entries) > symbolTableLinearMax {
@@ -299,41 +350,35 @@ func (m *SymbolMap) setOrAdd(key string, symbol *Symbol, replace bool) bool {
 	return true
 }
 
-func makeEntry(key string, symbol *Symbol) *Symbol {
-	if key == symbol.Name() {
-		return symbol
-	}
-	proxy := NewSymbol()
-	proxy.flags = SymbolFlagsNameProxy
-	proxy.data.name = key
-	proxy.data.parent = symbol
-	return proxy
-}
-
 func indexSizeFor(n int) int {
-	size := 32
+	size := 16
 	for size*3 < n*4 {
 		size *= 2
 	}
 	return size
 }
 
-func (m *SymbolMap) insertIndex(key string, i int) {
-	mask := uint64(len(m.index) - 1)
-	slot := maphash.String(symbolTableSeed, key) & mask
+func (m *SymbolMap) insertIndex(key core.Atom, i int) {
+	mask := uint32(len(m.index) - 1)
+	h := uint32(key) * symbolIndexHashMul
+	slot := (h ^ (h >> 16)) & mask
 	for m.index[slot] != 0 {
 		slot = (slot + 1) & mask
 	}
-	m.index[slot] = int32(i + 1)
+	m.index[slot] = ((h >> symbolIndexTagShift) << symbolIndexTagShift) | uint32(i+1)
 }
 
 func (m *SymbolMap) buildIndex() {
+	if len(m.entries) >= int(symbolIndexPosMask) {
+		m.index = nil
+		return
+	}
 	indexLen := indexSizeFor(len(m.entries))
 	if len(m.index) < indexLen {
-		m.index = make([]int32, indexLen)
+		m.index = make([]uint32, indexLen)
 	}
 	for i := range m.entries {
-		m.insertIndex(m.KeyAt(i), i)
+		m.insertIndex(m.entries[i].key, i)
 	}
 }
 
@@ -357,7 +402,22 @@ func (m *SymbolMap) All() iter.Seq2[string, *Symbol] {
 		}
 		entries := m.entries
 		for i := range entries {
-			if !yield(m.KeyAt(i), m.SymbolAt(i)) {
+			if !yield(entries[i].key.String(), entries[i].sym) {
+				return
+			}
+		}
+	}
+}
+
+// AllAtoms iterates over the interned keys and symbols of the table in insertion order.
+func (m *SymbolMap) AllAtoms() iter.Seq2[core.Atom, *Symbol] {
+	return func(yield func(core.Atom, *Symbol) bool) {
+		if m == nil {
+			return
+		}
+		entries := m.entries
+		for i := range entries {
+			if !yield(entries[i].key, entries[i].sym) {
 				return
 			}
 		}
@@ -371,7 +431,7 @@ func (m *SymbolMap) Keys() iter.Seq[string] {
 		}
 		entries := m.entries
 		for i := range entries {
-			if !yield(m.KeyAt(i)) {
+			if !yield(entries[i].key.String()) {
 				return
 			}
 		}
@@ -385,7 +445,7 @@ func (m *SymbolMap) Values() iter.Seq[*Symbol] {
 		}
 		entries := m.entries
 		for i := range entries {
-			if !yield(m.SymbolAt(i)) {
+			if !yield(entries[i].sym) {
 				return
 			}
 		}
