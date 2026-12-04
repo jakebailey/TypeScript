@@ -1507,10 +1507,10 @@ func (t *StructuredType) getMember(c *Checker, name string) *ast.Symbol {
 		return nil
 	}
 	layout := c.memberLayoutArena.get(lazy.layout)
-	if layout.members == 0 {
+	if len(layout.members.entries) == 0 {
 		return nil
 	}
-	index := c.checkerSymTableAt(layout.members).Find(name)
+	index := layout.members.Find(name)
 	if index < 0 {
 		return nil
 	}
@@ -1526,10 +1526,10 @@ func (t *StructuredType) getMemberAtom(c *Checker, name core.Atom) *ast.Symbol {
 		return nil
 	}
 	layout := c.memberLayoutArena.get(lazy.layout)
-	if layout.members == 0 {
+	if len(layout.members.entries) == 0 {
 		return nil
 	}
-	index := c.checkerSymTableAt(layout.members).FindAtom(name)
+	index := layout.members.FindAtom(name)
 	if index < 0 {
 		return nil
 	}
@@ -1545,10 +1545,10 @@ func (t *StructuredType) getMemberAtomId(c *Checker, name core.Atom) SymId {
 		return NoSym
 	}
 	layout := c.memberLayoutArena.get(lazy.layout)
-	if layout.members == 0 {
+	if len(layout.members.entries) == 0 {
 		return NoSym
 	}
-	index := c.checkerSymTableAt(layout.members).FindAtom(name)
+	index := layout.members.FindAtom(name)
 	if index < 0 {
 		return NoSym
 	}
@@ -1570,7 +1570,7 @@ func (t *StructuredType) ensureMembersId(c *Checker) symTableId {
 
 func (t *StructuredType) getLazyPropertyAt(c *Checker, lazy *LazyState, layout *MemberLayout, index int) *ast.Symbol {
 	if t.propsLenPlus1 == 0 {
-		n := len(c.checkerSymTableAt(layout.members).entries)
+		n := len(layout.members.entries)
 		if n == 0 {
 			t.propsLenPlus1 = 1
 			return nil
@@ -1582,7 +1582,7 @@ func (t *StructuredType) getLazyPropertyAt(c *Checker, lazy *LazyState, layout *
 	props := c.symIdPool.get(sliceRef{off: t.propsOff, len: t.propsLenPlus1 - 1})
 	memberId := props[index]
 	if memberId == NoSym {
-		entry := c.checkerSymTableAt(layout.members).entries[index]
+		entry := layout.members.entries[index]
 		baseIndex := c.int32Pool.get(layout.baseIndices)[index]
 		var member *ast.Symbol
 		if baseIndex < 0 {
@@ -1599,7 +1599,7 @@ func (t *StructuredType) getLazyPropertyAt(c *Checker, lazy *LazyState, layout *
 
 func (t *StructuredType) getLazyPropertyIdAt(c *Checker, lazy *LazyState, layout *MemberLayout, index int) SymId {
 	if t.propsLenPlus1 == 0 {
-		n := len(c.checkerSymTableAt(layout.members).entries)
+		n := len(layout.members.entries)
 		if n == 0 {
 			t.propsLenPlus1 = 1
 			return NoSym
@@ -1611,7 +1611,7 @@ func (t *StructuredType) getLazyPropertyIdAt(c *Checker, lazy *LazyState, layout
 	props := c.symIdPool.get(sliceRef{off: t.propsOff, len: t.propsLenPlus1 - 1})
 	memberId := props[index]
 	if memberId == NoSym {
-		entry := c.checkerSymTableAt(layout.members).entries[index]
+		entry := layout.members.entries[index]
 		baseIndex := c.int32Pool.get(layout.baseIndices)[index]
 		var member *ast.Symbol
 		if baseIndex < 0 {
@@ -1638,8 +1638,7 @@ func (t *StructuredType) getPropertyAt(c *Checker, index int) *ast.Symbol {
 func (t *StructuredType) PropertyIds(c *Checker) []SymId {
 	if lazy := t.getLazyState(c); lazy != nil && !lazy.propertiesResolved {
 		layout := c.memberLayoutArena.get(lazy.layout)
-		if layout.members != 0 {
-			n := len(c.checkerSymTableAt(layout.members).entries)
+		if n := len(layout.members.entries); n != 0 {
 			for i := range n {
 				t.getLazyPropertyIdAt(c, lazy, layout, i)
 			}
@@ -1691,7 +1690,7 @@ func (t *StructuredType) hasProperties(c *Checker) bool {
 	if lazy == nil {
 		return false
 	}
-	return c.symTableLen(c.memberLayoutArena.get(lazy.layout).members) != 0
+	return len(c.memberLayoutArena.get(lazy.layout).members.entries) != 0
 }
 
 func (t *StructuredType) getLazyState(c *Checker) *LazyState {
@@ -1863,10 +1862,10 @@ type LazyState struct {
 }
 
 type MemberLayout struct {
-	id               uint32     // Unique identifier for the member layout (1-based index in memberLayoutArena)
-	members          symTableId // MemberInfos keyed by property name
-	baseIndices      sliceRef   // into Checker.int32Pool (-1 if locally declared)
-	layoutProperties sliceRef   // into Checker.symIdPool (lazily created list of layout properties)
+	id               uint32          // Unique identifier for the member layout (1-based index in memberLayoutArena)
+	members          checkerSymTable // Inline MemberInfos keyed by property name (backing slices are noscan)
+	baseIndices      sliceRef        // into Checker.int32Pool (-1 if locally declared)
+	layoutProperties sliceRef        // into Checker.symIdPool (lazily created list of layout properties)
 }
 
 func (t *TypeReference) AsTypeReference() *TypeReference { return t }

@@ -826,7 +826,7 @@ func (c *Checker) isWeakType(t *Type) bool {
 
 func (c *Checker) hasCommonProperties(source *Type, target *Type, isComparingJsxAttributes bool) bool {
 	for _, pid := range c.getPropertyIdsOfType(source) {
-		if c.isKnownProperty(target, c.symOf(pid).Name(), isComparingJsxAttributes) {
+		if c.isKnownPropertyAtom(target, c.symOf(pid).NameAtom(), isComparingJsxAttributes) {
 			return true
 		}
 	}
@@ -847,24 +847,27 @@ func (c *Checker) hasCommonProperties(source *Type, target *Type, isComparingJsx
  * @param isComparingJsxAttributes a boolean flag indicating whether we are searching in JsxAttributesType
  */
 func (c *Checker) isKnownProperty(targetType *Type, name string, isComparingJsxAttributes bool) bool {
+	return c.isKnownPropertyAtom(targetType, core.InternAtom(name), isComparingJsxAttributes)
+}
+
+func (c *Checker) isKnownPropertyAtom(targetType *Type, nameAtom core.Atom, isComparingJsxAttributes bool) bool {
 	if targetType.flags&TypeFlagsObject != 0 {
-		// For backwards compatibility a symbol-named property is satisfied by a string index signature. This
-		// is incorrect and inconsistent with element access expressions, where it is an error, so eventually
-		// we should remove this exception.
-		if c.getPropertyOfObjectType(targetType, name) != nil ||
-			c.getApplicableIndexInfoForName(targetType, name) != nil ||
+		if c.getPropertyOfObjectTypeAtom(targetType, nameAtom) != nil {
+			return true
+		}
+		name := nameAtom.String()
+		if c.getApplicableIndexInfoForName(targetType, name) != nil ||
 			isLateBoundName(name) && c.getIndexInfoOfType(targetType, c.stringType) != nil ||
 			isComparingJsxAttributes && isHyphenatedJsxName(name) {
-			// For JSXAttributes, if the attribute has a hyphenated name, consider that the attribute to be known.
 			return true
 		}
 	}
 	if targetType.flags&TypeFlagsSubstitution != 0 {
-		return c.isKnownProperty(c.typeOf(targetType.AsSubstitutionType().baseType), name, isComparingJsxAttributes)
+		return c.isKnownPropertyAtom(c.typeOf(targetType.AsSubstitutionType().baseType), nameAtom, isComparingJsxAttributes)
 	}
 	if targetType.flags&TypeFlagsUnionOrIntersection != 0 && c.isExcessPropertyCheckTarget(targetType) {
 		for _, id := range targetType.TypeIds(c) {
-			if c.isKnownProperty(c.typeOf(id), name, isComparingJsxAttributes) {
+			if c.isKnownPropertyAtom(c.typeOf(id), nameAtom, isComparingJsxAttributes) {
 				return true
 			}
 		}

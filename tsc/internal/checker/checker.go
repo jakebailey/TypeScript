@@ -19589,8 +19589,8 @@ func (c *Checker) getLayoutPropertyIdsOfType(t *Type) []SymId {
 		return c.getPropertyIdsOfType(t)
 	}
 	layout := c.memberLayoutArena.get(lazy.layout)
-	if layout.layoutProperties.len == 0 && layout.members != 0 {
-		entries := c.checkerSymTableAt(layout.members).entries
+	if layout.layoutProperties.len == 0 && len(layout.members.entries) != 0 {
+		entries := layout.members.entries
 		if n := len(entries); n != 0 {
 			ref, dst := c.symIdPool.alloc(n)
 			for i := range entries {
@@ -19632,7 +19632,7 @@ func (c *Checker) getLayoutPropertiesOfType(t *Type) []*ast.Symbol {
 func (c *Checker) getPropertyCountOfType(t *Type) int {
 	t = c.getReducedApparentType(t)
 	if lazy := c.getLazyStateOfType(t); lazy != nil {
-		return c.symTableLen(c.memberLayoutArena.get(lazy.layout).members)
+		return len(c.memberLayoutArena.get(lazy.layout).members.entries)
 	}
 	if t.flags&TypeFlagsUnionOrIntersection != 0 {
 		return len(c.getPropertyIdsOfUnionOrIntersectionType(t))
@@ -20178,9 +20178,8 @@ func (c *Checker) propagateResolvedDeclaredMembers() {
 		return
 	}
 	s := r.t.AsTypeReference()
-	layoutMembersId := c.memberLayoutArena.get(c.lazyStateArena.get(s.lazy).layout).members
-	if layoutMembersId != 0 {
-		layoutMembers := c.checkerSymTableAt(layoutMembersId)
+	layoutMembers := &c.memberLayoutArena.get(c.lazyStateArena.get(s.lazy).layout).members
+	if len(layoutMembers.entries) != 0 {
 		for _, entry := range r.resolvedMembers.entries {
 			if index := layoutMembers.FindAtom(entry.key); index >= 0 {
 				if s.propsLenPlus1 == 0 {
@@ -20266,8 +20265,8 @@ func (c *Checker) createMemberLayout(t *Type, baseTypes []*Type) uint32 {
 		if baseType.objectFlags&(ObjectFlagsReference|ObjectFlagsClassOrInterface) != 0 {
 			c.resolveStructuredTypeMembers(baseType)
 			baseLayout := c.memberLayoutArena.get(c.lazyStateArena.get(baseType.AsTypeReference().lazy).layout)
-			if baseLayout.members != 0 {
-				entries := c.checkerSymTableAt(baseLayout.members).entries
+			if len(baseLayout.members.entries) != 0 {
+				entries := baseLayout.members.entries
 				for i := range entries {
 					e := entries[i]
 					if !isStaticPrivateIdentifierProperty(c.symOf(e.sym)) {
@@ -20286,7 +20285,7 @@ func (c *Checker) createMemberLayout(t *Type, baseTypes []*Type) uint32 {
 	}
 	layoutId, layout := c.memberLayoutArena.alloc()
 	layout.id = layoutId
-	layout.members = c.addCheckerSymTable(layoutMembers.Clone())
+	layout.members = layoutMembers.Clone()
 	layout.baseIndices = c.allocInt32Slice(layoutBaseIndices)
 	c.memberLayoutCount++
 	layoutMembers.Clear()
@@ -23320,8 +23319,8 @@ func (c *Checker) forEachLayoutProperty(t *Type, fn func(*ast.Symbol)) {
 			}
 			return
 		}
-		if layout.members != 0 {
-			entries := c.checkerSymTableAt(layout.members).entries
+		if len(layout.members.entries) != 0 {
+			entries := layout.members.entries
 			for i := range entries {
 				fn(c.symOf(entries[i].sym))
 			}
