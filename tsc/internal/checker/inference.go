@@ -24,6 +24,7 @@ type InferenceState struct {
 	inferencePriority InferencePriority
 	contravariant     bool
 	bivariant         bool
+	cleared           bool
 	expandingFlags    ExpandingFlags
 	propagationType   *Type
 	visited           clearableMap[InferencePriority]
@@ -61,11 +62,12 @@ func (c *Checker) inferTypes(inferences []*InferenceInfo, originalSource *Type, 
 	n.priority = priority
 	n.inferencePriority = InferencePriorityMaxValue
 	n.contravariant = contravariant
-	c.inferFromTypes(n, originalSource, originalTarget)
+	c.inferFromTypesMemo(n, originalSource, originalTarget)
 	c.putInferenceState(n)
 }
 
 func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) {
+	c.inferMemo.steps++
 	if !c.couldContainTypeVariables(target) || c.isNoInferType(target) {
 		return
 	}
@@ -198,15 +200,18 @@ func (c *Checker) inferFromTypes(n *InferenceState, source *Type, target *Type) 
 					if n.contravariant && !n.bivariant {
 						if !slices.Contains(inference.contraCandidates, candidate) {
 							inference.contraCandidates = append(inference.contraCandidates, candidate)
+							n.cleared = true
 							clearCachedInferences(n.inferences)
 						}
 					} else if !slices.Contains(inference.candidates, candidate) {
 						inference.candidates = append(inference.candidates, candidate)
+						n.cleared = true
 						clearCachedInferences(n.inferences)
 					}
 				}
 				if n.priority&InferencePriorityReturnType == 0 && target.flags&TypeFlagsTypeParameter != 0 && inference.topLevel && !c.isTypeParameterAtTopLevel(n.originalTarget, target, 0) {
 					inference.topLevel = false
+					n.cleared = true
 					clearCachedInferences(n.inferences)
 				}
 			}

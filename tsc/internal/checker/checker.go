@@ -654,6 +654,7 @@ type Checker struct {
 	unionImpureReductions                       uint32
 	transientReads                              uint32
 	unionCache                                  unionCache
+	inferMemo                                   inferMemo
 	templateBuf                                 []byte
 	memberLayoutCount                           uint32
 	instantiationStack                          []*Type
