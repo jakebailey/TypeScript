@@ -583,7 +583,7 @@ func (b *NodeBuilderImpl) getResolvedTypeWithoutAbstractConstructSignatures(t *S
 		extra.objectTypeWithoutAbstractConstructSignatures = t.id
 		return t.AsType()
 	}
-	typeCopy := b.ch.newAnonymousType(t.getSymbol(b.ch), t.getMembers(b.ch), t.callSignatures(b.ch), core.IfElse(len(constructSignatures) > 0, constructSignatures, []*Signature{}), t.getIndexInfos(b.ch))
+	typeCopy := b.ch.newAnonymousTypeFromId(t.getSymbol(b.ch), t.ensureMembersId(b.ch), t.callSignatures(b.ch), core.IfElse(len(constructSignatures) > 0, constructSignatures, []*Signature{}), t.getIndexInfos(b.ch))
 	extra.objectTypeWithoutAbstractConstructSignatures = typeCopy.id
 	typeCopy.AsStructuredType().ensureExtra(b.ch).objectTypeWithoutAbstractConstructSignatures = typeCopy.id
 	return typeCopy
@@ -2690,7 +2690,7 @@ func (b *NodeBuilderImpl) addPropertyToElementList(propertySymbol *ast.Symbol, t
 	} else {
 		optionalToken = nil
 	}
-	if propertySymbol.Flags()&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 && len(b.ch.getPropertiesOfObjectType(propertyType)) == 0 && !b.ch.isReadonlySymbol(propertySymbol) {
+	if propertySymbol.Flags()&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 && len(b.ch.getPropertyIdsOfObjectType(propertyType)) == 0 && !b.ch.isReadonlySymbol(propertySymbol) {
 		signatures := b.ch.getSignaturesOfType(b.ch.filterType(propertyType, func(t *Type) bool {
 			return t.flags&TypeFlagsUndefined == 0
 		}), SignatureKindCall)
@@ -2762,13 +2762,14 @@ func (b *NodeBuilderImpl) createTypeNodesFromResolvedType(resolvedType *Structur
 		typeElements = slices.Concat(typeElements, b.indexInfoToObjectComputedNamesOrSignatureDeclaration(info, typeNode))
 	}
 
-	properties := resolvedType.getProperties(b.ch)
-	if len(properties) == 0 {
+	propIds := resolvedType.PropertyIds(b.ch)
+	if len(propIds) == 0 {
 		return b.f.NewNodeList(typeElements)
 	}
 
 	i := 0
-	for _, propertySymbol := range properties {
+	for _, pid := range propIds {
+		propertySymbol := b.ch.symOf(pid)
 		if isExpanding(b.ctx) && propertySymbol.Flags()&ast.SymbolFlagsPrototype != 0 {
 			continue
 		}
@@ -2784,14 +2785,14 @@ func (b *NodeBuilderImpl) createTypeNodesFromResolvedType(resolvedType *Structur
 				b.ctx.tracker.ReportPrivateInBaseOfClassExpression(ast.SymbolName(propertySymbol))
 			}
 		}
-		if b.checkTruncationLength() && (i+2 < len(properties)-1) {
+		if b.checkTruncationLength() && (i+2 < len(propIds)-1) {
 			if b.ctx.flags&nodebuilder.FlagsNoTruncation != 0 {
-				typeElements[len(typeElements)-1] = b.e.AddSyntheticTrailingComment(typeElements[len(typeElements)-1], ast.KindMultiLineCommentTrivia, fmt.Sprintf("... %d more elided ...", len(properties)-i), false /*hasTrailingNewLine*/)
+				typeElements[len(typeElements)-1] = b.e.AddSyntheticTrailingComment(typeElements[len(typeElements)-1], ast.KindMultiLineCommentTrivia, fmt.Sprintf("... %d more elided ...", len(propIds)-i), false /*hasTrailingNewLine*/)
 			} else {
-				text := fmt.Sprintf("... %d more ...", len(properties)-i)
+				text := fmt.Sprintf("... %d more ...", len(propIds)-i)
 				typeElements = append(typeElements, b.f.NewPropertySignatureDeclaration(nil, b.f.NewIdentifier(text), nil, nil, nil))
 			}
-			typeElements = b.addPropertyToElementList(properties[len(properties)-1], typeElements)
+			typeElements = b.addPropertyToElementList(b.ch.symOf(propIds[len(propIds)-1]), typeElements)
 			break
 		}
 		typeElements = b.addPropertyToElementList(propertySymbol, typeElements)
@@ -2840,10 +2841,17 @@ func (b *NodeBuilderImpl) createTypeNodeFromObjectType(t *Type) *ast.TypeNode {
 			return b.ch.getOrCreateTypeFromSignature(s)
 		})
 		// count the number of type elements excluding abstract constructors
-		resolvedProps := resolved.getProperties(b.ch)
-		typeElementCount := len(callSigs) + (len(ctorSigs) - len(abstractSignatures)) + len(resolved.IndexInfoIds(b.ch)) + core.IfElse(b.ctx.flags&nodebuilder.FlagsWriteClassExpressionAsTypeLiteral != 0, core.CountWhere(resolvedProps, func(p *ast.Symbol) bool {
-			return p.Flags()&ast.SymbolFlagsPrototype == 0
-		}), len(resolvedProps))
+		resolvedPropIds := resolved.PropertyIds(b.ch)
+		propCount := len(resolvedPropIds)
+		if b.ctx.flags&nodebuilder.FlagsWriteClassExpressionAsTypeLiteral != 0 {
+			propCount = 0
+			for _, pid := range resolvedPropIds {
+				if b.ch.symOf(pid).Flags()&ast.SymbolFlagsPrototype == 0 {
+					propCount++
+				}
+			}
+		}
+		typeElementCount := len(callSigs) + (len(ctorSigs) - len(abstractSignatures)) + len(resolved.IndexInfoIds(b.ch)) + propCount
 		// don't include an empty object literal if there were no other static-side
 		// properties to write, i.e. `abstract class C { }` becomes `abstract new () => {}`
 		// and not `(abstract new () => {}) & {}`

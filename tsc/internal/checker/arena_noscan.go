@@ -208,9 +208,6 @@ func (p *litStringPool) get(ref strRef) string {
 // nodeIdx is a compact 4-byte checker-local handle to an *ast.Node (0 = nil).
 type nodeIdx uint32
 
-// symTableId is a compact 4-byte checker-local handle to an ast.SymbolTable (0 = nil).
-type symTableId uint32
-
 // IndexInfoId is a 1-based index into Checker.indexInfoArena (0 = nil).
 type IndexInfoId uint32
 
@@ -281,7 +278,10 @@ func (c *Checker) symOf(id SymId) *ast.Symbol {
 }
 
 func (c *Checker) sigOf(id SignatureId) *Signature {
-	return c.sigArena.get(uint32(id))
+	if id == 0 {
+		return nil
+	}
+	return &c.sigArena.chunks[id>>arenaChunkShift][id&arenaChunkMask]
 }
 
 func sigIdOf(s *Signature) SignatureId {
@@ -295,7 +295,7 @@ func (c *Checker) typeOf(id TypeId) *Type {
 	if id == 0 {
 		return nil
 	}
-	return &c.typeArena.get(uint32(id)).Type
+	return &c.typeArena.chunks[id>>arenaChunkShift][id&arenaChunkMask].Type
 }
 
 func typeIdOf(t *Type) TypeId {
@@ -306,7 +306,10 @@ func typeIdOf(t *Type) TypeId {
 }
 
 func (c *Checker) indexInfoOf(id IndexInfoId) *IndexInfo {
-	return c.indexInfoArena.get(uint32(id))
+	if id == 0 {
+		return nil
+	}
+	return &c.indexInfoArena.chunks[id>>arenaChunkShift][id&arenaChunkMask]
 }
 
 func indexInfoIdOf(info *IndexInfo) IndexInfoId {
@@ -345,25 +348,6 @@ func (c *Checker) nodeOf(idx nodeIdx) *ast.Node {
 		return nil
 	}
 	return c.astNodes[idx]
-}
-
-func (c *Checker) symTableOf(id symTableId) ast.SymbolTable {
-	if id == 0 {
-		return nil
-	}
-	return c.symTables[id]
-}
-
-func (c *Checker) newSymTableId(tbl ast.SymbolTable) symTableId {
-	if tbl == nil {
-		return 0
-	}
-	if len(c.symTables) == 0 {
-		c.symTables = append(c.symTables, nil)
-	}
-	id := symTableId(len(c.symTables))
-	c.symTables = append(c.symTables, tbl)
-	return id
 }
 
 func (c *Checker) instantiationMapIsInit(id uint32) bool {
@@ -463,6 +447,15 @@ func (c *Checker) allocSymIdSlice(syms []*ast.Symbol) sliceRef {
 	for i, s := range syms {
 		dst[i] = c.symToId(s)
 	}
+	return ref
+}
+
+func (c *Checker) allocSymIdSliceFromIds(ids []SymId) sliceRef {
+	if len(ids) == 0 {
+		return sliceRef{}
+	}
+	ref, dst := c.symIdPool.alloc(len(ids))
+	copy(dst, ids)
 	return ref
 }
 

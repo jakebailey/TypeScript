@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
 	"github.com/microsoft/TypeScript/tsc/internal/testutil/race"
 	"github.com/zeebo/xxh3"
 	"gotest.tools/v3/assert"
@@ -176,6 +177,7 @@ func TestNoscanStructsHaveZeroPointers(t *testing.T) {
 		reflect.TypeFor[unionExtra](),
 		reflect.TypeFor[TypePredicate](),
 		reflect.TypeFor[CompositeSignature](),
+		reflect.TypeFor[checkerSymEntry](),
 	}
 	for _, rt := range typesToCheck {
 		assertZeroPointers(t, rt, rt.Name())
@@ -252,6 +254,7 @@ func newCompositeTestChecker() (*Checker, []*Type) {
 	}
 	c.checkerSlot = registerCheckerSlot(c)
 	c.compareSymbols = c.compareSymbolsWorker
+	c.compareSymIds = c.compareSymIdsWorker
 	c.neverType = c.newIntrinsicType(TypeFlagsNever, "never")
 	c.unknownType = c.newIntrinsicType(TypeFlagsUnknown, "unknown")
 	types := []*Type{
@@ -434,7 +437,7 @@ func TestIntersectionReductionReentrancy(t *testing.T) {
 	assert.Assert(t, c.freePropertyCounts.next != nil)
 	workspace := c.freePropertyCounts
 	conflicting := c.newSymbolEx(ast.SymbolFlagsProperty, "value", ast.CheckFlagsContainsPrivate)
-	c.symTableOf(outer.AsUnionOrIntersectionType().propertyCacheWithoutFunctionPropertyAugment).Set("value", conflicting)
+	c.symTableSet(outer.AsUnionOrIntersectionType().propertyCacheWithoutFunctionPropertyAugment, "value", conflicting)
 	assert.Assert(t, c.somePropertyReducesToNever(outer))
 	assert.Equal(t, c.freePropertyCounts, workspace)
 	for counts := c.freePropertyCounts; counts != nil; counts = counts.next {
@@ -596,7 +599,7 @@ func TestUnionIntersectionPropertyCacheSharing(t *testing.T) {
 					assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, !augmentedFirst), symbol)
 					assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, augmentedFirst), symbol)
 				}
-				assert.Equal(t, c.symTableOf(data.propertyCacheWithoutFunctionPropertyAugment).Len(), members.Len())
+				assert.Equal(t, c.symTableLen(data.propertyCacheWithoutFunctionPropertyAugment), members.Len())
 				if !augmentedFirst {
 					assert.Assert(t, data.propertyCache == 0)
 				}
@@ -628,25 +631,23 @@ func TestUnionIntersectionPropertyCacheModes(t *testing.T) {
 			assert.Assert(t, c.getUnionOrIntersectionProperty(typ, "missing", false) == nil)
 			assert.Assert(t, data.propertyCache == 0)
 			assert.Assert(t, data.propertyCacheWithoutFunctionPropertyAugment == 0)
-			noAugTbl := ast.NewSymbolTable()
-			augTbl := ast.NewSymbolTable()
-			data.propertyCacheWithoutFunctionPropertyAugment = c.newSymTableId(noAugTbl)
-			data.propertyCache = c.newSymTableId(augTbl)
+			data.propertyCacheWithoutFunctionPropertyAugment = c.newCheckerSymTable(0)
+			data.propertyCache = c.newCheckerSymTable(0)
 			for _, flags := range []ast.CheckFlags{ast.CheckFlagsReadPartial, ast.CheckFlagsWritePartial} {
 				name := strconv.Itoa(int(flags))
 				partial := c.newSymbolEx(ast.SymbolFlagsProperty, name, flags)
 				complete := c.newSymbol(ast.SymbolFlagsProperty, name)
-				noAugTbl.Set(name, partial)
+				c.symTableSet(data.propertyCacheWithoutFunctionPropertyAugment, name, partial)
 				assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, true), partial)
 				assert.Assert(t, c.getUnionOrIntersectionProperty(typ, name, false) == nil)
 				assert.Equal(t, c.getPropertyOfUnionOrIntersectionType(typ, name, true) == nil, flags&ast.CheckFlagsReadPartial != 0)
-				augTbl.Set(name, complete)
+				c.symTableSet(data.propertyCache, name, complete)
 				assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, false), complete)
 			}
 			nonAugmented := c.newSymbol(ast.SymbolFlagsProperty, "different")
 			augmented := c.newSymbol(ast.SymbolFlagsProperty, "different")
-			noAugTbl.Set("different", nonAugmented)
-			augTbl.Set("different", augmented)
+			c.symTableSet(data.propertyCacheWithoutFunctionPropertyAugment, "different", nonAugmented)
+			c.symTableSet(data.propertyCache, "different", augmented)
 			assert.Equal(t, c.getUnionOrIntersectionProperty(typ, "different", true), nonAugmented)
 			assert.Equal(t, c.getUnionOrIntersectionProperty(typ, "different", false), augmented)
 		})
@@ -807,6 +808,72 @@ func TestSignatureExtra(t *testing.T) {
 	assert.Equal(t, sig.minArgumentCount, int32(1))
 	assert.Equal(t, sig.getResolvedTypePredicate(c), predicate)
 	runtime.KeepAlive(c)
+}
+
+func TestCheckerSymTable(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, unsafe.Sizeof(checkerSymEntry{}), uintptr(8))
+
+	var tbl checkerSymTable
+	for i := range 32 {
+		k := core.InternAtom("k" + strconv.Itoa(i))
+		assert.Assert(t, tbl.AddIfAbsentAtom(k, SymId(i+1)))
+		assert.Assert(t, !tbl.AddIfAbsentAtom(k, SymId(i+100)))
+		assert.Equal(t, tbl.FindAtom(k), i)
+		assert.Equal(t, tbl.GetAtom(k), SymId(i+1))
+	}
+	assert.Equal(t, tbl.Len(), 32)
+	k0 := core.InternAtom("k0")
+	tbl.SetAtom(k0, SymId(999))
+	assert.Equal(t, tbl.GetAtom(k0), SymId(999))
+	assert.Equal(t, tbl.FindAtom(k0), 0)
+
+	clone := tbl.Clone()
+	assert.Equal(t, clone.Len(), 32)
+	assert.Equal(t, clone.GetAtom(k0), SymId(999))
+	tbl.SetAtom(k0, SymId(1))
+	assert.Equal(t, clone.GetAtom(k0), SymId(999))
+
+	// Clear and reuse across linear and indexed sizes.
+	tbl.Clear()
+	assert.Equal(t, tbl.Len(), 0)
+	assert.Equal(t, tbl.FindAtom(k0), -1)
+	for i := range 4 {
+		k := core.InternAtom("small" + strconv.Itoa(i))
+		tbl.SetAtom(k, SymId(i+10))
+		assert.Equal(t, tbl.GetAtom(k), SymId(i+10))
+	}
+	smallClone := tbl.Clone()
+	assert.Equal(t, smallClone.Len(), 4)
+	assert.Equal(t, len(smallClone.index), 0)
+	for i := range 20 {
+		k := core.InternAtom("med" + strconv.Itoa(i))
+		tbl.SetAtom(k, SymId(i+50))
+		assert.Equal(t, tbl.GetAtom(k), SymId(i+50))
+	}
+
+	// Verify bit-31 dispatch between borrowed ast.SymbolTable and checkerSymTable.
+	c, _ := newCompositeTestChecker()
+	s1 := c.newSymbol(ast.SymbolFlagsProperty, "alpha")
+	s2 := c.newSymbol(ast.SymbolFlagsProperty, "beta")
+	astTbl := ast.SymbolTableOf("alpha", s1)
+	astId := c.newSymTableId(astTbl)
+	assert.Assert(t, astId != 0 && astId&checkerSymTableBit == 0)
+	assert.Equal(t, c.symTableLen(astId), 1)
+	assert.Equal(t, c.symTableGetAtom(astId, s1.NameAtom()), s1)
+	assert.Assert(t, c.symTableGetAtom(astId, s2.NameAtom()) == nil)
+
+	chkId := c.newCheckerSymTable(2)
+	assert.Assert(t, chkId&checkerSymTableBit != 0)
+	c.symTableSetAtom(chkId, s2.NameAtom(), s2)
+	assert.Equal(t, c.symTableLen(chkId), 1)
+	assert.Equal(t, c.symTableGetAtom(chkId, s2.NameAtom()), s2)
+	assert.Equal(t, c.symTableGetAtomId(chkId, s2.NameAtom()), c.symToId(s2))
+
+	// Regression check: setting symbol on a string literal preserves litKind in subKind.
+	lit := c.newLiteralType(TypeFlagsStringLiteral|TypeFlagsEnumLiteral, "hello", nil)
+	lit.setSymbol(c, s1)
+	assert.Equal(t, lit.AsLiteralType().valueWith(c), any("hello"))
 }
 
 func TestClearableU32SetAndPool(t *testing.T) {

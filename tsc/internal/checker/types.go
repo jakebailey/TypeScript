@@ -1169,14 +1169,16 @@ func (t *Type) getSymbol(c *Checker) *ast.Symbol {
 	return c.symOf(t.symbol)
 }
 
-const typeSubKindValueModule uint8 = 1 << 0
+const typeSubKindValueModule uint8 = 1 << 7
 
 func (t *Type) setSymbol(c *Checker, sym *ast.Symbol) {
 	t.symbol = c.symToId(sym)
-	if sym != nil && sym.Flags()&ast.SymbolFlagsValueModule != 0 {
-		t.subKind |= typeSubKindValueModule
-	} else {
-		t.subKind &^= typeSubKindValueModule
+	if t.kind != typeKindLiteral {
+		if sym != nil && sym.Flags()&ast.SymbolFlagsValueModule != 0 {
+			t.subKind |= typeSubKindValueModule
+		} else {
+			t.subKind &^= typeSubKindValueModule
+		}
 	}
 }
 
@@ -1489,53 +1491,77 @@ func (t *StructuredType) ConstructSignatures() []*Signature {
 
 func (t *StructuredType) getMember(c *Checker, name string) *ast.Symbol {
 	if t.members != 0 {
-		return c.symTableOf(t.members).Get(name)
-	}
-	lazy := t.getLazyState(c)
-	if lazy == nil {
-		return nil
-	}
-	index := c.symTableOf(c.memberLayoutArena.get(lazy.layout).members).Find(name)
-	if index < 0 {
-		return nil
-	}
-	return t.getPropertyAt(c, index)
-}
-
-func (t *StructuredType) getMemberAtom(c *Checker, name core.Atom) *ast.Symbol {
-	if t.members != 0 {
-		return c.symTableOf(t.members).GetAtom(name)
+		return c.symTableGet(t.members, name)
 	}
 	lazy := t.getLazyState(c)
 	if lazy == nil {
 		return nil
 	}
 	layout := c.memberLayoutArena.get(lazy.layout)
-	layoutMembers := c.symTableOf(layout.members)
-	index := layoutMembers.FindAtom(name)
+	if layout.members == 0 {
+		return nil
+	}
+	index := c.checkerSymTableAt(layout.members).Find(name)
 	if index < 0 {
 		return nil
 	}
-	return t.getLazyPropertyAt(c, lazy, layout, layoutMembers, index)
+	return t.getLazyPropertyAt(c, lazy, layout, index)
 }
 
-func (t *StructuredType) getMembers(c *Checker) ast.SymbolTable {
+func (t *StructuredType) getMemberAtom(c *Checker, name core.Atom) *ast.Symbol {
+	if t.members != 0 {
+		return c.symTableGetAtom(t.members, name)
+	}
+	lazy := t.getLazyState(c)
+	if lazy == nil {
+		return nil
+	}
+	layout := c.memberLayoutArena.get(lazy.layout)
+	if layout.members == 0 {
+		return nil
+	}
+	index := c.checkerSymTableAt(layout.members).FindAtom(name)
+	if index < 0 {
+		return nil
+	}
+	return t.getLazyPropertyAt(c, lazy, layout, index)
+}
+
+func (t *StructuredType) getMemberAtomId(c *Checker, name core.Atom) SymId {
+	if t.members != 0 {
+		return c.symTableGetAtomId(t.members, name)
+	}
+	lazy := t.getLazyState(c)
+	if lazy == nil {
+		return NoSym
+	}
+	layout := c.memberLayoutArena.get(lazy.layout)
+	if layout.members == 0 {
+		return NoSym
+	}
+	index := c.checkerSymTableAt(layout.members).FindAtom(name)
+	if index < 0 {
+		return NoSym
+	}
+	return t.getLazyPropertyIdAt(c, lazy, layout, index)
+}
+
+func (t *StructuredType) ensureMembersId(c *Checker) symTableId {
 	if t.members == 0 {
 		if propIds := t.PropertyIds(c); len(propIds) != 0 {
-			tbl := ast.NewSymbolTableWithCapacity(len(propIds))
+			tbl := newCheckerSymTableWithCapacity(len(propIds))
 			for _, id := range propIds {
-				member := c.symOf(id)
-				tbl.SetAtom(member.NameAtom(), member)
+				tbl.SetAtom(c.symOf(id).NameAtom(), id)
 			}
-			t.members = c.newSymTableId(tbl)
+			t.members = c.addCheckerSymTable(tbl)
 		}
 	}
-	return c.symTableOf(t.members)
+	return t.members
 }
 
-func (t *StructuredType) getLazyPropertyAt(c *Checker, lazy *LazyState, layout *MemberLayout, layoutMembers ast.SymbolTable, index int) *ast.Symbol {
+func (t *StructuredType) getLazyPropertyAt(c *Checker, lazy *LazyState, layout *MemberLayout, index int) *ast.Symbol {
 	if t.propsLenPlus1 == 0 {
-		n := layoutMembers.Len()
+		n := len(c.checkerSymTableAt(layout.members).entries)
 		if n == 0 {
 			t.propsLenPlus1 = 1
 			return nil
@@ -1547,19 +1573,48 @@ func (t *StructuredType) getLazyPropertyAt(c *Checker, lazy *LazyState, layout *
 	props := c.symIdPool.get(sliceRef{off: t.propsOff, len: t.propsLenPlus1 - 1})
 	memberId := props[index]
 	if memberId == NoSym {
-		symbol := layoutMembers.SymbolAt(index)
+		entry := c.checkerSymTableAt(layout.members).entries[index]
 		baseIndex := c.int32Pool.get(layout.baseIndices)[index]
 		var member *ast.Symbol
 		if baseIndex < 0 {
-			member = c.instantiateSymbol(symbol, lazy.mapper)
+			member = c.instantiateSymbol(c.symOf(entry.sym), lazy.mapper)
 		} else {
 			baseType := c.typeOf(c.typeIdPool.get(lazy.baseTypes)[baseIndex])
-			member = c.getPropertyOfTypeAtom(baseType, symbol.NameAtom())
+			member = c.getPropertyOfTypeAtom(baseType, entry.key)
 		}
 		props[index] = c.symToId(member)
 		return member
 	}
 	return c.symOf(memberId)
+}
+
+func (t *StructuredType) getLazyPropertyIdAt(c *Checker, lazy *LazyState, layout *MemberLayout, index int) SymId {
+	if t.propsLenPlus1 == 0 {
+		n := len(c.checkerSymTableAt(layout.members).entries)
+		if n == 0 {
+			t.propsLenPlus1 = 1
+			return NoSym
+		}
+		ref, _ := c.symIdPool.alloc(n)
+		t.propsOff = ref.off
+		t.propsLenPlus1 = ref.len + 1
+	}
+	props := c.symIdPool.get(sliceRef{off: t.propsOff, len: t.propsLenPlus1 - 1})
+	memberId := props[index]
+	if memberId == NoSym {
+		entry := c.checkerSymTableAt(layout.members).entries[index]
+		baseIndex := c.int32Pool.get(layout.baseIndices)[index]
+		var member *ast.Symbol
+		if baseIndex < 0 {
+			member = c.instantiateSymbol(c.symOf(entry.sym), lazy.mapper)
+		} else {
+			baseType := c.typeOf(c.typeIdPool.get(lazy.baseTypes)[baseIndex])
+			member = c.getPropertyOfTypeAtom(baseType, entry.key)
+		}
+		memberId = c.symToId(member)
+		props[index] = memberId
+	}
+	return memberId
 }
 
 func (t *StructuredType) getPropertyAt(c *Checker, index int) *ast.Symbol {
@@ -1568,15 +1623,17 @@ func (t *StructuredType) getPropertyAt(c *Checker, index int) *ast.Symbol {
 		return c.symOf(c.symIdPool.get(sliceRef{off: t.propsOff, len: t.propsLenPlus1 - 1})[index])
 	}
 	layout := c.memberLayoutArena.get(lazy.layout)
-	return t.getLazyPropertyAt(c, lazy, layout, c.symTableOf(layout.members), index)
+	return t.getLazyPropertyAt(c, lazy, layout, index)
 }
 
 func (t *StructuredType) PropertyIds(c *Checker) []SymId {
 	if lazy := t.getLazyState(c); lazy != nil && !lazy.propertiesResolved {
 		layout := c.memberLayoutArena.get(lazy.layout)
-		n := c.symTableOf(layout.members).Len()
-		for i := range n {
-			t.getPropertyAt(c, i)
+		if layout.members != 0 {
+			n := len(c.checkerSymTableAt(layout.members).entries)
+			for i := range n {
+				t.getLazyPropertyIdAt(c, lazy, layout, i)
+			}
 		}
 		lazy.propertiesResolved = true
 	}
@@ -1625,7 +1682,7 @@ func (t *StructuredType) hasProperties(c *Checker) bool {
 	if lazy == nil {
 		return false
 	}
-	return c.symTableOf(c.memberLayoutArena.get(lazy.layout).members).Len() != 0
+	return c.symTableLen(c.memberLayoutArena.get(lazy.layout).members) != 0
 }
 
 func (t *StructuredType) getLazyState(c *Checker) *LazyState {
@@ -2128,6 +2185,17 @@ func (t *UnionOrIntersectionType) setResolvedProperties(c *Checker, props []*ast
 		return
 	}
 	ref := c.allocSymIdSlice(props)
+	t.resolvedPropsOff = ref.off
+	t.resolvedPropsLenP1 = ref.len + 1
+}
+
+func (t *UnionOrIntersectionType) setResolvedPropertyIds(c *Checker, ids []SymId) {
+	if len(ids) == 0 {
+		t.resolvedPropsOff = 0
+		t.resolvedPropsLenP1 = 1
+		return
+	}
+	ref := c.allocSymIdSliceFromIds(ids)
 	t.resolvedPropsOff = ref.off
 	t.resolvedPropsLenP1 = ref.len + 1
 }

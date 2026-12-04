@@ -557,7 +557,7 @@ type ResolvingObjectType struct {
 	t               *Type           // Type being resolved
 	mapper          MapperId        // Instantiation mapper
 	baseTypes       []*Type         // Instantiated base types
-	resolvedMembers ast.SymbolTable // Members resolved by getDeclaredPropertyOfResolvingType
+	resolvedMembers checkerSymTable // Members resolved by getDeclaredPropertyOfResolvingType
 }
 
 const maxSerializationLevel = 2
@@ -627,6 +627,7 @@ type Checker struct {
 	astNodes                                    []*ast.Node
 	astNodeMap                                  map[*ast.Node]nodeIdx
 	symTables                                   []ast.SymbolTable
+	checkerSymTables                            chunkedArena[checkerSymTable]
 	instantiationMaps                           []flatTypeMap
 	constituentMaps                             []map[TypeId]TypeId
 	bigInts                                     []jsnum.PseudoBigInt
@@ -640,6 +641,7 @@ type Checker struct {
 	files                                       []*ast.SourceFile
 	fileIndexMap                                map[*ast.SourceFile]int
 	compareSymbols                              func(*ast.Symbol, *ast.Symbol) int
+	compareSymIds                               func(SymId, SymId) int
 	compareSymbolChains                         func([]*ast.Symbol, []*ast.Symbol) int
 	TypeCount                                   uint32
 	SymbolCount                                 uint32
@@ -725,7 +727,7 @@ type Checker struct {
 	symbolArena                                 core.LargeArena[ast.Symbol]
 	symbolWithDataArena                         core.LargeArena[ast.SymbolWithData]
 	symbolExtraArena                            ast.SymbolExtraArena
-	layoutMembers                               ast.SymbolTable
+	layoutMembers                               checkerSymTable
 	layoutBaseIndices                           []int32
 	freeTypeSets                                *temporaryTypeSet
 	freePropertyCounts                          *temporaryPropertyCounts
@@ -733,7 +735,7 @@ type Checker struct {
 	mergedSymbols                               symbolLinkStore[SymId]
 	mergedExportsChecked                        collections.Set[*ast.Symbol]
 	factory                                     ast.NodeFactory
-	nodeLinks                                   core.LinkStore[*ast.Node, NodeLinks]
+	nodeLinks                                   nodeLinkStore[NodeLinks]
 	signatureLinks                              nodeLinkStore[SignatureLinks]
 	symbolNodeLinks                             nodeLinkStore[SymbolNodeLinks]
 	typeNodeLinks                               nodeLinkStore[TypeNodeLinks]
@@ -743,10 +745,11 @@ type Checker struct {
 	switchStatementLinks                        core.LinkStore[*ast.Node, SwitchStatementLinks]
 	jsxElementLinks                             core.LinkStore[*ast.Node, JsxElementLinks]
 	computedNameLinks                           core.LinkStore[*ast.Node, ComputedNameNodeLinks]
-	symbolReferenceLinks                        core.LinkStore[*ast.Symbol, SymbolReferenceLinks]
+	symbolReferenceLinks                        symbolLinkStore[SymbolReferenceLinks]
 	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]
 	atomCache                                   *core.AtomCache
 	mappedSymbolLinks                           map[SymId]MappedSymbolLinks
+	symSortBuf                                  []symSortEntry
 	deferredSymbolLinks                         core.LinkStore[*ast.Symbol, DeferredSymbolLinks]
 	aliasSymbolLinks                            core.LinkStore[*ast.Symbol, AliasSymbolLinks]
 	moduleSymbolLinks                           core.LinkStore[*ast.Symbol, ModuleSymbolLinks]
@@ -987,6 +990,7 @@ func NewChecker(program Program, tracer *Tracer) (*Checker, *sync.Mutex) {
 	c.files = program.SourceFiles()
 	c.fileIndexMap = createFileIndexMap(c.files)
 	c.compareSymbols = c.compareSymbolsWorker           // Closure optimization
+	c.compareSymIds = c.compareSymIdsWorker             // Closure optimization
 	c.compareSymbolChains = c.compareSymbolChainsWorker // Closure optimization
 	c.languageVersion = c.compilerOptions.GetEmitScriptTarget()
 	c.moduleKind = c.compilerOptions.GetEmitModuleKind()
@@ -4406,7 +4410,8 @@ func (c *Checker) checkConstructorDeclaredProperties(node *ast.Node) {
 		return
 	}
 	classType := c.getDeclaredTypeOfSymbol(c.getSymbolOfDeclaration(node))
-	for _, property := range c.getPropertiesOfType(classType) {
+	for _, pid := range c.getPropertyIdsOfType(classType) {
+		property := c.symOf(pid)
 		if kind, constructor := c.isConstructorDeclaredThisProperty(property); kind == thisAssignmentDeclarationConstructor && constructor.Parent == node {
 			c.getTypeOfSymbol(property)
 		}
@@ -4643,7 +4648,7 @@ func (c *Checker) getTypeWithoutSignatures(t *Type) *Type {
 			result := c.newObjectType(ObjectFlagsAnonymous, t.getSymbol(c))
 			result.objectFlags |= ObjectFlagsMembersResolved
 			ro := result.AsObjectType()
-			ro.members = c.newSymTableId(resolved.getMembers(c))
+			ro.members = resolved.ensureMembersId(c)
 			resolved.PropertyIds(c)
 			ro.propsOff = resolved.propsOff
 			ro.propsLenPlus1 = resolved.propsLenPlus1
@@ -4682,7 +4687,8 @@ func (c *Checker) checkKindsOfPropertyMemberOverrides(t *Type, baseType *Type) {
 	}
 	var notImplementedInfo map[*ast.Node]MemberInfo
 basePropertyCheck:
-	for _, baseProperty := range c.getPropertiesOfType(baseType) {
+	for _, pid := range c.getPropertyIdsOfType(baseType) {
+		baseProperty := c.symOf(pid)
 		base := c.getTargetSymbol(baseProperty)
 		if base.Flags()&ast.SymbolFlagsPrototype != 0 {
 			continue
@@ -4954,7 +4960,8 @@ func (c *Checker) checkIndexConstraints(t *Type, symbol *ast.Symbol, isStaticInd
 	if len(indexInfos) == 0 {
 		return
 	}
-	for _, prop := range c.getPropertiesOfObjectType(t) {
+	for _, pid := range c.getPropertyIdsOfObjectType(t) {
+		prop := c.symOf(pid)
 		if !(isStaticIndex && prop.Flags()&ast.SymbolFlagsPrototype != 0) {
 			c.checkIndexConstraintForProperty(t, prop, c.getLiteralTypeFromProperty(prop, TypeFlagsStringOrNumberLiteralOrUnique, true /*includeNonPublic*/), c.getNonMissingTypeOfSymbol(prop))
 		}
@@ -5213,15 +5220,18 @@ func (c *Checker) checkInheritedPropertiesAreIdentical(t *Type, typeNode *ast.No
 		return true
 	}
 	seen := make(map[string]InheritanceInfo)
-	for id, p := range c.symTableOf(c.resolveDeclaredMembers(t).data(c).declaredMembers).All() {
+	declaredId := c.resolveDeclaredMembers(t).data(c).declaredMembers
+	for i := range c.symTableLen(declaredId) {
+		id := c.symTableKeyAtomAt(declaredId, i).String()
+		p := c.symTableSymAt(declaredId, i)
 		if c.isNamedMember(p, id) {
 			seen[p.Name()] = InheritanceInfo{prop: p, containingType: t}
 		}
 	}
 	identical := true
 	for _, base := range baseTypes {
-		properties := c.getPropertiesOfType(c.getTypeWithThisArgument(base, t.AsInterfaceType().thisTypeOf(c), false))
-		for _, prop := range properties {
+		for _, pid := range c.getPropertyIdsOfType(c.getTypeWithThisArgument(base, t.AsInterfaceType().thisTypeOf(c), false)) {
+			prop := c.symOf(pid)
 			if existing, ok := seen[prop.Name()]; !ok {
 				seen[prop.Name()] = InheritanceInfo{prop: prop, containingType: base}
 			} else {
@@ -5667,13 +5677,13 @@ func (c *Checker) checkImportAttributesExpression(node *ast.Node) *Type {
 	links := c.typeNodeLinks.Get(node)
 	if links.resolvedType == 0 {
 		symbol := c.newSymbol(ast.SymbolFlagsObjectLiteral, ast.InternalSymbolNameImportAttributes)
-		members := ast.NewSymbolTable()
+		var members checkerSymTable
 		for _, attribute := range node.AsImportAttributes().Attributes.Nodes {
 			member := c.newSymbol(ast.SymbolFlagsProperty, attribute.Name().Text())
 			c.valueSymbolLinks.Get(member).resolvedType = typeIdOf(c.getRegularTypeOfLiteralType(c.checkExpressionCached(attribute.AsImportAttribute().Value)))
-			members.SetAtom(member.NameAtom(), member)
+			members.SetAtom(member.NameAtom(), c.symToId(member))
 		}
-		t := c.newAnonymousType(symbol, members, nil, nil, nil)
+		t := c.newAnonymousTypeFromId(symbol, c.addCheckerSymTable(members), nil, nil, nil)
 		t.objectFlags |= ObjectFlagsObjectLiteral | ObjectFlagsNonInferrableType
 		links.resolvedType = typeIdOf(t)
 	}
@@ -11044,7 +11054,7 @@ func (c *Checker) getInstantiationExpressionType(exprType *Type, node *ast.Node)
 					debug.Assert(tsym != nil, "Instantiation expression source type must have a symbol")
 					symbol.SetDeclarations(tsym.Declarations())
 					result := c.newObjectType(ObjectFlagsAnonymous|ObjectFlagsInstantiationExpressionType, symbol)
-					c.setStructuredTypeMembers(result, resolved.getMembers(c), callSignatures, constructSignatures, resolved.getIndexInfos(c))
+					c.setStructuredTypeMembersFromId(result, resolved.ensureMembersId(c), callSignatures, constructSignatures, resolved.getIndexInfos(c))
 					result.AsInstantiationExpressionType().node = c.nodeToIdx(node)
 					return result
 				}
@@ -11848,9 +11858,9 @@ func (c *Checker) getPrivateIdentifierPropertyOfType(leftType *Type, lexicallySc
 func (c *Checker) checkPrivateIdentifierPropertyAccess(leftType *Type, right *ast.Node, lexicallyScopedIdentifier *ast.Symbol) bool {
 	// Either the identifier could not be looked up in the lexical scope OR the lexically scoped identifier did not exist on the type.
 	// Find a private identifier with the same description on the type.
-	properties := c.getPropertiesOfType(leftType)
 	var propertyOnType *ast.Symbol
-	for _, symbol := range properties {
+	for _, pid := range c.getPropertyIdsOfType(leftType) {
+		symbol := c.symOf(pid)
 		decl := symbol.ValueDeclaration()
 		if decl != nil && decl.Name() != nil && ast.IsPrivateIdentifier(decl.Name()) && decl.Name().Text() == right.Text() {
 			propertyOnType = symbol
@@ -13480,9 +13490,14 @@ func (c *Checker) getExactOptionalUnassignableProperties(source *Type, target *T
 	if isTupleType(source) && isTupleType(target) {
 		return nil
 	}
-	return core.Filter(c.getPropertiesOfType(target), func(targetProp *ast.Symbol) bool {
-		return c.isExactOptionalPropertyMismatch(c.getTypeOfPropertyOfType(source, targetProp.Name()), c.getTypeOfSymbol(targetProp))
-	})
+	var result []*ast.Symbol
+	for _, pid := range c.getPropertyIdsOfType(target) {
+		targetProp := c.symOf(pid)
+		if c.isExactOptionalPropertyMismatch(c.getTypeOfPropertyOfTypeAtom(source, targetProp.NameAtom()), c.getTypeOfSymbol(targetProp)) {
+			result = append(result, targetProp)
+		}
+	}
+	return result
 }
 
 func (c *Checker) isExactOptionalPropertyMismatch(source *Type, target *Type) bool {
@@ -13518,11 +13533,9 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 	inDestructuringPattern := ast.IsAssignmentTarget(node)
 	// Grammar checking
 	c.checkGrammarObjectLiteralExpression(node.AsObjectLiteralExpression(), inDestructuringPattern)
-	var allPropertiesTable ast.SymbolTable
-	if c.strictNullChecks {
-		allPropertiesTable = ast.NewSymbolTable()
-	}
-	propertiesTable := ast.NewSymbolTable()
+	var allPropertiesTable checkerSymTable
+	checkAllProperties := c.strictNullChecks
+	propertiesTable := newCheckerSymTableWithCapacity(len(node.Properties()))
 	var propertiesArray []*ast.Symbol
 	spread := c.emptyObjectType
 	c.pushCachedContextualType(node)
@@ -13564,7 +13577,7 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 		if hasComputedSymbolProperty {
 			indexInfos = append(indexInfos, c.getObjectLiteralIndexInfo(isReadonly, propertiesArray[offset:], c.esSymbolType))
 		}
-		result := c.newAnonymousType(node.Symbol(), propertiesTable, nil, nil, indexInfos)
+		result := c.newAnonymousTypeFromId(node.Symbol(), c.addCheckerSymTable(propertiesTable), nil, nil, indexInfos)
 		result.objectFlags |= objectFlags | ObjectFlagsObjectLiteral | ObjectFlagsContainsObjectOrArrayLiteral
 		if contextualType == nil && ast.IsInJSFile(node) && !ast.IsInJsonFile(node) {
 			result.objectFlags |= ObjectFlagsJSLiteral
@@ -13628,8 +13641,8 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 			links.resolvedType = typeIdOf(t)
 			links.target = c.symToId(member)
 			member = prop
-			if allPropertiesTable != nil {
-				allPropertiesTable.SetAtom(prop.NameAtom(), prop)
+			if checkAllProperties {
+				allPropertiesTable.SetAtom(prop.NameAtom(), c.symToId(prop))
 			}
 			if contextualType != nil && checkMode&CheckModeInferential != 0 && checkMode&CheckModeSkipContextSensitive == 0 && (ast.IsPropertyAssignment(memberDecl) || ast.IsMethodDeclaration(memberDecl)) && c.isContextSensitive(memberDecl) {
 				inferenceContext := c.getInferenceContext(node)
@@ -13644,7 +13657,7 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 			if len(propertiesArray) > 0 {
 				spread = c.getSpreadType(spread, createObjectLiteralType(), node.Symbol(), objectFlags, inConstContext)
 				propertiesArray = nil
-				propertiesTable = ast.NewSymbolTable()
+				propertiesTable = checkerSymTable{}
 				hasComputedStringProperty = false
 				hasComputedNumberProperty = false
 				hasComputedSymbolProperty = false
@@ -13652,8 +13665,8 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 			t := c.getReducedType(c.checkExpressionEx(memberDecl.Expression(), checkMode&CheckModeInferential))
 			if c.isValidSpreadType(t) {
 				mergedType := c.tryMergeUnionOfObjectTypeAndEmptyObject(t, inConstContext)
-				if allPropertiesTable != nil {
-					c.checkSpreadPropOverrides(mergedType, allPropertiesTable, memberDecl)
+				if checkAllProperties {
+					c.checkSpreadPropOverrides(mergedType, &allPropertiesTable, memberDecl)
 				}
 				offset = len(propertiesArray)
 				if c.isErrorType(spread) {
@@ -13688,7 +13701,7 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 				}
 			}
 		} else {
-			propertiesTable.SetAtom(member.NameAtom(), member)
+			propertiesTable.SetAtom(member.NameAtom(), c.symToId(member))
 		}
 		propertiesArray = append(propertiesArray, member)
 	}
@@ -13700,7 +13713,7 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 		if len(propertiesArray) > 0 {
 			spread = c.getSpreadType(spread, createObjectLiteralType(), node.Symbol(), objectFlags, inConstContext)
 			propertiesArray = nil
-			propertiesTable = ast.NewSymbolTable()
+			propertiesTable = checkerSymTable{}
 			hasComputedStringProperty = false
 			hasComputedNumberProperty = false
 		}
@@ -13740,10 +13753,12 @@ func (c *Checker) checkDeprecatedProperty(name *ast.Node, contextualType *Type) 
 	}
 }
 
-func (c *Checker) checkSpreadPropOverrides(t *Type, props ast.SymbolTable, spread *ast.Node) {
-	for _, right := range c.getPropertiesOfType(t) {
+func (c *Checker) checkSpreadPropOverrides(t *Type, props *checkerSymTable, spread *ast.Node) {
+	for _, pid := range c.getPropertyIdsOfType(t) {
+		right := c.symOf(pid)
 		if right.Flags()&ast.SymbolFlagsOptional == 0 && right.CheckFlags()&ast.CheckFlagsPartial == 0 {
-			if left := props.GetAtom(right.NameAtom()); left != nil {
+			if leftId := props.GetAtom(right.NameAtom()); leftId != NoSym {
+				left := c.symOf(leftId)
 				diagnostic := c.error(left.ValueDeclaration(), diagnostics.X_0_is_specified_more_than_once_so_this_usage_will_be_overwritten, left.Name())
 				diagnostic.AddRelatedInfo(NewDiagnosticForNode(spread, diagnostics.This_spread_always_overwrites_this_property))
 			}
@@ -13808,7 +13823,9 @@ func (c *Checker) getSpreadType(left *Type, right *Type, symbol *ast.Symbol, obj
 		}
 		return c.getIntersectionType([]*Type{left, right})
 	}
-	members := ast.NewSymbolTable()
+	rightPropIds := c.getPropertyIdsOfType(right)
+	leftPropIds := c.getPropertyIdsOfType(left)
+	members := newCheckerSymTableWithCapacity(len(rightPropIds) + len(leftPropIds))
 	var skippedPrivateMembers collections.Set[string]
 	var indexInfos []*IndexInfo
 	if left == c.emptyObjectType {
@@ -13816,20 +13833,28 @@ func (c *Checker) getSpreadType(left *Type, right *Type, symbol *ast.Symbol, obj
 	} else {
 		indexInfos = c.getUnionIndexInfos([]*Type{left, right})
 	}
-	for _, rightProp := range c.getPropertiesOfType(right) {
+	for _, pid := range rightPropIds {
+		rightProp := c.symOf(pid)
 		if getDeclarationModifierFlagsFromSymbol(rightProp)&(ast.ModifierFlagsPrivate|ast.ModifierFlagsProtected) != 0 {
 			skippedPrivateMembers.Add(rightProp.Name())
 		} else if c.isSpreadableProperty(rightProp) {
-			members.SetAtom(rightProp.NameAtom(), c.getSpreadSymbol(rightProp, readonly))
+			spreadSym := c.getSpreadSymbol(rightProp, readonly)
+			spreadId := pid
+			if spreadSym != rightProp {
+				spreadId = c.symToId(spreadSym)
+			}
+			members.SetAtom(rightProp.NameAtom(), spreadId)
 		}
 	}
 
-	for _, leftProp := range c.getPropertiesOfType(left) {
+	for _, pid := range leftPropIds {
+		leftProp := c.symOf(pid)
 		if skippedPrivateMembers.Has(leftProp.Name()) || !c.isSpreadableProperty(leftProp) {
 			continue
 		}
-		if members.GetAtom(leftProp.NameAtom()) != nil {
-			rightProp := members.GetAtom(leftProp.NameAtom())
+		nameAtom := leftProp.NameAtom()
+		if rightPropId := members.GetAtom(nameAtom); rightPropId != NoSym {
+			rightProp := c.symOf(rightPropId)
 			rightType := c.getTypeOfSymbol(rightProp)
 			if rightProp.Flags()&ast.SymbolFlagsOptional != 0 {
 				declarations := core.Concatenate(leftProp.Declarations(), rightProp.Declarations())
@@ -13852,16 +13877,16 @@ func (c *Checker) getSpreadType(left *Type, right *Type, symbol *ast.Symbol, obj
 				c.spreadLinks.Get(result).rightSpread = rightProp
 				result.SetDeclarations(declarations)
 				links.setNameType(c, c.valueSymbolLinks.Get(leftProp).getNameType(c))
-				members.SetAtom(leftProp.NameAtom(), result)
+				members.SetAtom(nameAtom, c.symToId(result))
 			}
 		} else {
-			members.SetAtom(leftProp.NameAtom(), c.getSpreadSymbol(leftProp, readonly))
+			members.SetAtom(nameAtom, c.symToId(c.getSpreadSymbol(leftProp, readonly)))
 		}
 	}
 	spreadIndexInfos := core.SameMap(indexInfos, func(info *IndexInfo) *IndexInfo {
 		return c.getIndexInfoWithReadonly(info, readonly)
 	})
-	spread := c.newAnonymousType(symbol, members, nil, nil, spreadIndexInfos)
+	spread := c.newAnonymousTypeFromId(symbol, c.addCheckerSymTable(members), nil, nil, spreadIndexInfos)
 	spread.objectFlags |= ObjectFlagsObjectLiteral | ObjectFlagsContainsObjectOrArrayLiteral | ObjectFlagsContainsSpread | objectFlags
 	return spread
 }
@@ -13923,8 +13948,10 @@ func (c *Checker) tryMergeUnionOfObjectTypeAndEmptyObject(t *Type, readonly bool
 		return t
 	}
 	// gets the type as if it had been spread, but where everything in the spread is made optional
-	members := ast.NewSymbolTable()
-	for _, prop := range c.getPropertiesOfType(firstType) {
+	firstPropIds := c.getPropertyIdsOfType(firstType)
+	members := newCheckerSymTableWithCapacity(len(firstPropIds))
+	for _, pid := range firstPropIds {
+		prop := c.symOf(pid)
 		if getDeclarationModifierFlagsFromSymbol(prop)&(ast.ModifierFlagsPrivate|ast.ModifierFlagsProtected) != 0 {
 			// do nothing, skip privates
 		} else if c.isSpreadableProperty(prop) {
@@ -13939,11 +13966,11 @@ func (c *Checker) tryMergeUnionOfObjectTypeAndEmptyObject(t *Type, readonly bool
 			}
 			result.SetDeclarations(prop.Declarations())
 			links.setNameType(c, c.valueSymbolLinks.Get(prop).getNameType(c))
-			c.setMappedSymbolLinks(result, MappedSymbolLinks{syntheticOrigin: c.symToId(prop)})
-			members.SetAtom(prop.NameAtom(), result)
+			c.setMappedSymbolLinks(result, MappedSymbolLinks{syntheticOrigin: pid})
+			members.SetAtom(prop.NameAtom(), c.symToId(result))
 		}
 	}
-	spread := c.newAnonymousType(firstType.getSymbol(c), members, nil, nil, c.getIndexInfosOfType(firstType))
+	spread := c.newAnonymousTypeFromId(firstType.getSymbol(c), c.addCheckerSymTable(members), nil, nil, c.getIndexInfosOfType(firstType))
 	spread.objectFlags |= ObjectFlagsObjectLiteral | ObjectFlagsContainsObjectOrArrayLiteral
 	return spread
 }
@@ -16326,17 +16353,17 @@ func (c *Checker) isCommonJSRequire(node *ast.Node) bool {
 }
 
 func (c *Checker) createDefaultPropertyWrapperForModule(symbol *ast.Symbol, originalSymbol *ast.Symbol, anonymousSymbol *ast.Symbol) *Type {
-	memberTable := ast.NewSymbolTable()
+	memberTable := newCheckerSymTableWithCapacity(1)
 	newSymbol := c.newSymbol(ast.SymbolFlagsAlias, ast.InternalSymbolNameDefault)
 	newSymbol.SetParent(originalSymbol)
 	c.valueSymbolLinks.Get(newSymbol).setNameType(c, c.getStringLiteralType("default"))
 	c.aliasSymbolLinks.Get(newSymbol).aliasTarget = c.resolveSymbol(symbol)
-	memberTable.Set(ast.InternalSymbolNameDefault, newSymbol)
+	memberTable.Set(ast.InternalSymbolNameDefault, c.symToId(newSymbol))
 	if anonymousSymbol == nil && originalSymbol != nil {
 		anonymousSymbol = c.newSymbol(ast.SymbolFlagsObjectLiteral, ast.InternalSymbolNameObject)
 		anonymousSymbol.SetDeclarations(originalSymbol.Declarations())
 	}
-	return c.newAnonymousType(anonymousSymbol, memberTable, nil, nil, nil)
+	return c.newAnonymousTypeFromId(anonymousSymbol, c.addCheckerSymTable(memberTable), nil, nil, nil)
 }
 
 // isModuleWrapperSymbol reports whether symbol is that of the object type
@@ -16358,7 +16385,7 @@ func (c *Checker) cloneTypeAsModuleType(symbol *ast.Symbol, moduleType *Type, re
 	links.target = symbol
 	links.originatingImport = referenceParent
 	resolvedModuleType := c.resolveStructuredTypeMembers(moduleType)
-	c.valueSymbolLinks.Get(result).resolvedType = typeIdOf(c.newAnonymousType(result, resolvedModuleType.getMembers(c), nil, nil, resolvedModuleType.getIndexInfos(c)))
+	c.valueSymbolLinks.Get(result).resolvedType = typeIdOf(c.newAnonymousTypeFromId(result, resolvedModuleType.ensureMembersId(c), nil, nil, resolvedModuleType.getIndexInfos(c)))
 	return result
 }
 
@@ -17463,16 +17490,17 @@ func (c *Checker) padObjectLiteralType(t *Type, pattern *ast.Node) *Type {
 	if len(missingElements) == 0 {
 		return t
 	}
-	members := ast.NewSymbolTable()
-	for _, prop := range c.getPropertiesOfObjectType(t) {
-		members.SetAtom(prop.NameAtom(), prop)
+	propIds := c.getPropertyIdsOfObjectType(t)
+	members := newCheckerSymTableWithCapacity(len(propIds) + len(missingElements))
+	for _, pid := range propIds {
+		members.SetAtom(c.symOf(pid).NameAtom(), pid)
 	}
 	for _, e := range missingElements {
 		symbol := c.newSymbol(ast.SymbolFlagsProperty|ast.SymbolFlagsOptional, c.getPropertyNameFromBindingElement(e))
 		c.valueSymbolLinks.Get(symbol).resolvedType = typeIdOf(c.getTypeFromBindingElement(e, false /*includePatternInType*/, false /*reportErrors*/))
-		members.SetAtom(symbol.NameAtom(), symbol)
+		members.SetAtom(symbol.NameAtom(), c.symToId(symbol))
 	}
-	result := c.newAnonymousType(t.getSymbol(c), members, nil, nil, c.getIndexInfosOfType(t))
+	result := c.newAnonymousTypeFromId(t.getSymbol(c), c.addCheckerSymTable(members), nil, nil, c.getIndexInfosOfType(t))
 	result.objectFlags = t.objectFlags
 	return result
 }
@@ -18483,7 +18511,8 @@ func (c *Checker) getRestType(source *Type, properties []*ast.Node, symbol *ast.
 	omitKeyType := c.getUnionType(core.Map(properties, c.getLiteralTypeFromPropertyName))
 	var spreadableProperties []*ast.Symbol
 	var unspreadableToRestKeys []*Type
-	for _, prop := range c.getPropertiesOfType(source) {
+	for _, pid := range c.getPropertyIdsOfType(source) {
+		prop := c.symOf(pid)
 		literalTypeFromProperty := c.getLiteralTypeFromProperty(prop, TypeFlagsStringOrNumberLiteralOrUnique, false)
 		if !c.isTypeAssignableTo(literalTypeFromProperty, omitKeyType) && getDeclarationModifierFlagsFromSymbol(prop)&(ast.ModifierFlagsPrivate|ast.ModifierFlagsProtected) == 0 && c.isSpreadableProperty(prop) {
 			spreadableProperties = append(spreadableProperties, prop)
@@ -18507,11 +18536,11 @@ func (c *Checker) getRestType(source *Type, properties []*ast.Node, symbol *ast.
 		}
 		return c.getTypeAliasInstantiation(omitTypeAlias, []*Type{source, omitKeyType}, nil)
 	}
-	members := ast.NewSymbolTable()
+	members := newCheckerSymTableWithCapacity(len(spreadableProperties))
 	for _, prop := range spreadableProperties {
-		members.SetAtom(prop.NameAtom(), c.getSpreadSymbol(prop, false /*readonly*/))
+		members.SetAtom(prop.NameAtom(), c.symToId(c.getSpreadSymbol(prop, false /*readonly*/)))
 	}
-	result := c.newAnonymousType(symbol, members, nil, nil, c.getIndexInfosOfType(source))
+	result := c.newAnonymousTypeFromId(symbol, c.addCheckerSymTable(members), nil, nil, c.getIndexInfosOfType(source))
 	result.objectFlags |= ObjectFlagsObjectRestType
 	return result
 }
@@ -18600,7 +18629,7 @@ func (c *Checker) getTypeFromBindingPattern(pattern *ast.Node, includePatternInT
 
 // Return the type implied by an object binding pattern
 func (c *Checker) getTypeFromObjectBindingPattern(pattern *ast.Node, includePatternInType bool, reportErrors bool) *Type {
-	members := ast.NewSymbolTable()
+	members := newCheckerSymTableWithCapacity(len(pattern.Elements()))
 	var stringIndexInfo *IndexInfo
 	objectFlags := ObjectFlagsObjectLiteral | ObjectFlagsContainsObjectOrArrayLiteral
 	for _, e := range pattern.Elements() {
@@ -18619,13 +18648,13 @@ func (c *Checker) getTypeFromObjectBindingPattern(pattern *ast.Node, includePatt
 		flags := ast.SymbolFlagsProperty | core.IfElse(e.Initializer() != nil, ast.SymbolFlagsOptional, 0)
 		symbol := c.newSymbol(flags, text)
 		c.valueSymbolLinks.Get(symbol).resolvedType = typeIdOf(c.getTypeFromBindingElement(e, includePatternInType, reportErrors))
-		members.SetAtom(symbol.NameAtom(), symbol)
+		members.SetAtom(symbol.NameAtom(), c.symToId(symbol))
 	}
 	var indexInfos []*IndexInfo
 	if stringIndexInfo != nil {
 		indexInfos = []*IndexInfo{stringIndexInfo}
 	}
-	result := c.newAnonymousType(nil, members, nil, nil, indexInfos)
+	result := c.newAnonymousTypeFromId(nil, c.addCheckerSymTable(members), nil, nil, indexInfos)
 	result.objectFlags |= objectFlags
 	if includePatternInType {
 		c.patternForType[result] = pattern
@@ -19088,18 +19117,25 @@ func (c *Checker) getWidenedTypeOfObjectLiteral(t *Type, context *WideningContex
 			return cached
 		}
 	}
-	members := ast.NewSymbolTable()
-	for _, prop := range c.getPropertiesOfObjectType(t) {
-		members.SetAtom(prop.NameAtom(), c.getWidenedProperty(prop, context))
+	propIds := c.getPropertyIdsOfObjectType(t)
+	members := newCheckerSymTableWithCapacity(len(propIds))
+	for _, pid := range propIds {
+		prop := c.symOf(pid)
+		widened := c.getWidenedProperty(prop, context)
+		widenedId := pid
+		if widened != prop {
+			widenedId = c.symToId(widened)
+		}
+		members.SetAtom(prop.NameAtom(), widenedId)
 	}
 	if context != nil {
 		for _, prop := range c.getPropertiesOfContext(context) {
-			if _, ok := members.Lookup(prop.Name()); !ok {
-				members.SetAtom(prop.NameAtom(), c.getUndefinedProperty(prop))
+			if _, ok := members.LookupAtom(prop.NameAtom()); !ok {
+				members.SetAtom(prop.NameAtom(), c.symToId(c.getUndefinedProperty(prop)))
 			}
 		}
 	}
-	result := c.newAnonymousType(t.getSymbol(c), members, nil, nil, core.SameMap(c.getIndexInfosOfType(t), func(info *IndexInfo) *IndexInfo {
+	result := c.newAnonymousTypeFromId(t.getSymbol(c), c.addCheckerSymTable(members), nil, nil, core.SameMap(c.getIndexInfosOfType(t), func(info *IndexInfo) *IndexInfo {
 		return c.newIndexInfo(c.typeOf(info.keyType), c.getWidenedType(c.typeOf(info.valueType)), info.isReadonly, info.getDeclaration(c), info.getComponents(c))
 	}))
 	// Retain js literal flag through widening
@@ -19149,7 +19185,8 @@ func (c *Checker) getPropertiesOfContext(context *WideningContext) []*ast.Symbol
 		var names collections.OrderedMap[string, *ast.Symbol]
 		for _, t := range c.getSiblingsOfContext(context) {
 			if isObjectLiteralType(t) && t.objectFlags&ObjectFlagsContainsSpread == 0 {
-				for _, prop := range c.getPropertiesOfType(t) {
+				for _, pid := range c.getPropertyIdsOfType(t) {
+					prop := c.symOf(pid)
 					names.Set(prop.Name(), prop)
 				}
 			}
@@ -19531,11 +19568,7 @@ func (c *Checker) reportCircularityError(symbol *ast.Symbol) *Type {
 func (c *Checker) getPropertyIdsOfType(t *Type) []SymId {
 	t = c.getReducedApparentType(t)
 	if t.flags&TypeFlagsUnionOrIntersection != 0 {
-		d := t.AsUnionOrIntersectionType()
-		if !d.hasResolvedProperties() {
-			c.getPropertiesOfUnionOrIntersectionType(t)
-		}
-		return d.resolvedPropIds(c)
+		return c.getPropertyIdsOfUnionOrIntersectionType(t)
 	}
 	return c.getPropertyIdsOfObjectType(t)
 }
@@ -19554,14 +19587,12 @@ func (c *Checker) getLayoutPropertyIdsOfType(t *Type) []SymId {
 		return c.getPropertyIdsOfType(t)
 	}
 	layout := c.memberLayoutArena.get(lazy.layout)
-	if layout.layoutProperties.len == 0 {
-		members := c.symTableOf(layout.members)
-		if n := members.Len(); n != 0 {
+	if layout.layoutProperties.len == 0 && layout.members != 0 {
+		entries := c.checkerSymTableAt(layout.members).entries
+		if n := len(entries); n != 0 {
 			ref, dst := c.symIdPool.alloc(n)
-			i := 0
-			for sym := range members.Values() {
-				dst[i] = c.symToId(sym)
-				i++
+			for i := range entries {
+				dst[i] = entries[i].sym
 			}
 			layout.layoutProperties = ref
 		}
@@ -19585,41 +19616,24 @@ func (c *Checker) getPropertiesOfObjectType(t *Type) []*ast.Symbol {
 }
 
 func (c *Checker) getLayoutPropertiesOfType(t *Type) []*ast.Symbol {
-	t = c.getReducedApparentType(t)
-	lazy := c.getLazyStateOfType(t)
-	if lazy == nil {
-		return c.getPropertiesOfType(t)
+	ids := c.getLayoutPropertyIdsOfType(t)
+	if len(ids) == 0 {
+		return nil
 	}
-	layout := c.memberLayoutArena.get(lazy.layout)
-	if layout.layoutProperties.len == 0 {
-		members := c.symTableOf(layout.members)
-		if n := members.Len(); n != 0 {
-			ref, dst := c.symIdPool.alloc(n)
-			i := 0
-			for sym := range members.Values() {
-				dst[i] = c.symToId(sym)
-				i++
-			}
-			layout.layoutProperties = ref
-		}
+	res := make([]*ast.Symbol, len(ids))
+	for i, id := range ids {
+		res[i] = c.symOf(id)
 	}
-	return c.symIdSliceToSyms(layout.layoutProperties)
+	return res
 }
 
 func (c *Checker) getPropertyCountOfType(t *Type) int {
 	t = c.getReducedApparentType(t)
 	if lazy := c.getLazyStateOfType(t); lazy != nil {
-		return c.symTableOf(c.memberLayoutArena.get(lazy.layout).members).Len()
+		return c.symTableLen(c.memberLayoutArena.get(lazy.layout).members)
 	}
 	if t.flags&TypeFlagsUnionOrIntersection != 0 {
-		d := t.AsUnionOrIntersectionType()
-		if !d.hasResolvedProperties() {
-			c.getPropertiesOfUnionOrIntersectionType(t)
-		}
-		if d.resolvedPropsLenP1 <= 1 {
-			return 0
-		}
-		return int(d.resolvedPropsLenP1 - 1)
+		return len(c.getPropertyIdsOfUnionOrIntersectionType(t))
 	}
 	if t.flags&TypeFlagsObject != 0 {
 		return len(c.resolveStructuredTypeMembers(t).PropertyIds(c))
@@ -19634,10 +19648,11 @@ func (c *Checker) getLazyStateOfType(t *Type) *LazyState {
 	return nil
 }
 
-func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol {
+func (c *Checker) getPropertyIdsOfUnionOrIntersectionType(t *Type) []SymId {
 	d := t.AsUnionOrIntersectionType()
 	if !d.hasResolvedProperties() {
-		props := []*ast.Symbol{}
+		var propBuf [64]SymId
+		props := propBuf[:0]
 		typeIds := d.TypeIds(c)
 		skipAugment := t.flags&TypeFlagsIntersection != 0
 		if t.flags&TypeFlagsUnion != 0 {
@@ -19656,14 +19671,17 @@ func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol 
 				}
 			}
 			if smallestType != nil {
+				if smallestPropertyCount > len(propBuf) {
+					props = make([]SymId, 0, smallestPropertyCount)
+				}
 				for _, pid := range c.getPropertyIdsOfType(smallestType) {
 					combinedProp := c.getPropertyOfUnionOrIntersectionTypeAtom(t, c.symOf(pid).NameAtom(), skipAugment)
 					if combinedProp != nil {
-						props = append(props, combinedProp)
+						props = append(props, c.symToId(combinedProp))
 					}
 				}
-				d.setResolvedProperties(c, props)
-				return props
+				d.setResolvedPropertyIds(c, props)
+				return d.resolvedPropIds(c)
 			}
 		}
 		checked := c.getTempU32Set()
@@ -19677,14 +19695,18 @@ func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol 
 				}
 				combinedProp := c.getPropertyOfUnionOrIntersectionTypeAtom(t, nameAtom, skipAugment)
 				if combinedProp != nil {
-					props = append(props, combinedProp)
+					props = append(props, c.symToId(combinedProp))
 				}
 			}
 		}
-		d.setResolvedProperties(c, props)
-		return props
+		d.setResolvedPropertyIds(c, props)
 	}
-	return d.getResolvedProperties(c)
+	return d.resolvedPropIds(c)
+}
+
+func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol {
+	c.getPropertyIdsOfUnionOrIntersectionType(t)
+	return t.AsUnionOrIntersectionType().getResolvedProperties(c)
 }
 
 func (c *Checker) hasIndexInfosOfType(t *Type) bool {
@@ -19694,6 +19716,13 @@ func (c *Checker) hasIndexInfosOfType(t *Type) bool {
 	}
 	return len(c.resolveStructuredTypeMembers(t).IndexInfoIds(c)) != 0
 }
+
+var (
+	atomZero      = core.InternAtom("0")
+	atomLength    = core.InternAtom("length")
+	atomThen      = core.InternAtom("then")
+	atomPrototype = core.InternAtom("prototype")
+)
 
 func (c *Checker) internAtom(s string) core.Atom {
 	if c.atomCache != nil {
@@ -19782,9 +19811,9 @@ func (c *Checker) getPropertyOfTypeExAtom(t *Type, name core.Atom, skipObjectFun
 func (c *Checker) getDeclaredPropertyOfResolvingTypeAtom(t *Type, name core.Atom) *ast.Symbol {
 	for i := len(c.resolvingObjectTypeStack) - 1; i >= 0; i-- {
 		if c.resolvingObjectTypeStack[i].t == t {
-			resolved := c.resolvingObjectTypeStack[i].resolvedMembers.GetAtom(name)
+			resolved := c.symOf(c.resolvingObjectTypeStack[i].resolvedMembers.GetAtom(name))
 			if resolved == nil {
-				if symbol := c.symTableOf(c.resolveDeclaredMembers(c.getTargetType(t)).data(c).declaredMembers).GetAtom(name); symbol != nil && c.isNamedMember(symbol, name.String()) {
+				if symbol := c.symTableGetAtom(c.resolveDeclaredMembers(c.getTargetType(t)).data(c).declaredMembers, name); symbol != nil && c.isNamedMember(symbol, name.String()) {
 					resolved = c.instantiateSymbol(symbol, c.resolvingObjectTypeStack[i].mapper)
 				} else {
 					for _, baseType := range c.resolvingObjectTypeStack[i].baseTypes {
@@ -19795,10 +19824,7 @@ func (c *Checker) getDeclaredPropertyOfResolvingTypeAtom(t *Type, name core.Atom
 					}
 				}
 				if resolved != nil {
-					if c.resolvingObjectTypeStack[i].resolvedMembers == nil {
-						c.resolvingObjectTypeStack[i].resolvedMembers = ast.NewSymbolTableWithCapacity(1)
-					}
-					c.resolvingObjectTypeStack[i].resolvedMembers.SetAtom(name, resolved)
+					c.resolvingObjectTypeStack[i].resolvedMembers.SetAtom(name, c.symToId(resolved))
 				}
 			}
 			return resolved
@@ -19822,6 +19848,14 @@ func (c *Checker) getValueMemberOfResolvedObjectTypeAtom(t *Type, name core.Atom
 // Return the type of the given property in the given type, or nil if no such property exists
 func (c *Checker) getTypeOfPropertyOfType(t *Type, name string) *Type {
 	prop := c.getPropertyOfType(t, name)
+	if prop != nil {
+		return c.getTypeOfSymbol(prop)
+	}
+	return nil
+}
+
+func (c *Checker) getTypeOfPropertyOfTypeAtom(t *Type, name core.Atom) *Type {
+	prop := c.getPropertyOfTypeAtom(t, name)
 	if prop != nil {
 		return c.getTypeOfSymbol(prop)
 	}
@@ -20138,20 +20172,26 @@ func (c *Checker) resolveObjectTypeMembers(t *Type) {
 // Propagate members resolved by getDeclaredPropertyOfResolvingType
 func (c *Checker) propagateResolvedDeclaredMembers() {
 	r := &c.resolvingObjectTypeStack[len(c.resolvingObjectTypeStack)-1]
+	if len(r.resolvedMembers.entries) == 0 {
+		return
+	}
 	s := r.t.AsTypeReference()
-	layoutMembers := c.symTableOf(c.memberLayoutArena.get(c.lazyStateArena.get(s.lazy).layout).members)
-	for symbol := range r.resolvedMembers.Values() {
-		if index := layoutMembers.Find(symbol.Name()); index >= 0 {
-			if s.propsLenPlus1 == 0 {
-				n := layoutMembers.Len()
-				ref, _ := c.symIdPool.alloc(n)
-				s.propsOff = ref.off
-				s.propsLenPlus1 = ref.len + 1
+	layoutMembersId := c.memberLayoutArena.get(c.lazyStateArena.get(s.lazy).layout).members
+	if layoutMembersId != 0 {
+		layoutMembers := c.checkerSymTableAt(layoutMembersId)
+		for _, entry := range r.resolvedMembers.entries {
+			if index := layoutMembers.FindAtom(entry.key); index >= 0 {
+				if s.propsLenPlus1 == 0 {
+					n := len(layoutMembers.entries)
+					ref, _ := c.symIdPool.alloc(n)
+					s.propsOff = ref.off
+					s.propsLenPlus1 = ref.len + 1
+				}
+				c.symIdPool.get(sliceRef{off: s.propsOff, len: s.propsLenPlus1 - 1})[index] = entry.sym
 			}
-			c.symIdPool.get(sliceRef{off: s.propsOff, len: s.propsLenPlus1 - 1})[index] = c.symToId(symbol)
 		}
 	}
-	r.resolvedMembers = nil
+	r.resolvedMembers = checkerSymTable{}
 }
 
 func (c *Checker) getMemberLayout(t *Type, baseTypes []*Type) uint32 {
@@ -20175,7 +20215,7 @@ func (c *Checker) getMemberLayoutKey(t *Type, baseTypes []*Type) CacheHashKey {
 	var b keyBuilder
 	b.reserve(20 + 5*len(baseTypes))
 	b.writeType(t)
-	b.writeInt(c.symTableOf(t.AsInterfaceType().data(c).declaredMembers).Len())
+	b.writeInt(c.symTableLen(t.AsInterfaceType().data(c).declaredMembers))
 	b.writeInt(len(baseTypes))
 	for _, baseType := range baseTypes {
 		if baseType.objectFlags&ObjectFlagsReference != 0 {
@@ -20192,41 +20232,59 @@ func (c *Checker) getMemberLayoutKey(t *Type, baseTypes []*Type) CacheHashKey {
 
 func (c *Checker) createMemberLayout(t *Type, baseTypes []*Type) uint32 {
 	layoutMembers, layoutBaseIndices := c.layoutMembers, c.layoutBaseIndices
-	c.layoutMembers, c.layoutBaseIndices = nil, nil
-	addMember := func(symbol *ast.Symbol, baseIndex int) {
-		if layoutMembers == nil {
-			layoutMembers = ast.NewSymbolTable()
-		}
-		if layoutMembers.AddIfAbsent(symbol.Name(), symbol) {
+	c.layoutMembers, c.layoutBaseIndices = checkerSymTable{}, nil
+	addMember := func(key core.Atom, symId SymId, baseIndex int) {
+		if layoutMembers.AddIfAbsentAtom(key, symId) {
 			layoutBaseIndices = append(layoutBaseIndices, int32(baseIndex))
 		}
 	}
-	for id, symbol := range c.symTableOf(t.AsInterfaceType().data(c).declaredMembers).All() {
-		if c.isNamedMember(symbol, id) {
-			addMember(symbol, -1)
+	declaredId := t.AsInterfaceType().data(c).declaredMembers
+	if declaredId != 0 {
+		if declaredId&checkerSymTableBit != 0 {
+			entries := c.checkerSymTableAt(declaredId).entries
+			for i := range entries {
+				e := entries[i]
+				if c.isNamedMember(c.symOf(e.sym), e.key.String()) {
+					addMember(e.key, e.sym, -1)
+				}
+			}
+		} else {
+			tbl := c.symTables[declaredId]
+			n := tbl.Len()
+			for i := range n {
+				key := tbl.KeyAtomAt(i)
+				symbol := tbl.SymbolAt(i)
+				if c.isNamedMember(symbol, key.String()) {
+					addMember(key, c.symToId(symbol), -1)
+				}
+			}
 		}
 	}
 	for baseIndex, baseType := range baseTypes {
 		if baseType.objectFlags&(ObjectFlagsReference|ObjectFlagsClassOrInterface) != 0 {
 			c.resolveStructuredTypeMembers(baseType)
 			baseLayout := c.memberLayoutArena.get(c.lazyStateArena.get(baseType.AsTypeReference().lazy).layout)
-			for symbol := range c.symTableOf(baseLayout.members).Values() {
-				if !isStaticPrivateIdentifierProperty(symbol) {
-					addMember(symbol, baseIndex)
+			if baseLayout.members != 0 {
+				entries := c.checkerSymTableAt(baseLayout.members).entries
+				for i := range entries {
+					e := entries[i]
+					if !isStaticPrivateIdentifierProperty(c.symOf(e.sym)) {
+						addMember(e.key, e.sym, baseIndex)
+					}
 				}
 			}
 		} else {
 			for _, pid := range c.getPropertyIdsOfType(baseType) {
 				symbol := c.symOf(pid)
 				if !isStaticPrivateIdentifierProperty(symbol) {
-					addMember(symbol, baseIndex)
+					addMember(symbol.NameAtom(), pid, baseIndex)
 				}
 			}
 		}
 	}
 	layoutId, layout := c.memberLayoutArena.alloc()
 	layout.id = layoutId
-	layout.members = c.newSymTableId(layoutMembers.Clone())
+	layout.members = c.addCheckerSymTable(layoutMembers.Clone())
 	layout.baseIndices = c.allocInt32Slice(layoutBaseIndices)
 	c.memberLayoutCount++
 	layoutMembers.Clear()
@@ -20812,19 +20870,7 @@ func (c *Checker) getTypeWithThisArgument(t *Type, thisArgument *Type, needAppar
 	return t
 }
 
-func (c *Checker) addInheritedMembers(symbols ast.SymbolTable, baseSymbols []*ast.Symbol) ast.SymbolTable {
-	for _, base := range baseSymbols {
-		if isInheritedMember(symbols, base) {
-			if symbols == nil {
-				symbols = ast.NewSymbolTable()
-			}
-			symbols.SetAtom(base.NameAtom(), base)
-		}
-	}
-	return symbols
-}
-
-// Reports whether addInheritedMembers would add the base symbol to the given symbols.
+// Reports whether a base symbol should be inherited into the given symbols table.
 func isInheritedMember(symbols ast.SymbolTable, base *ast.Symbol) bool {
 	if isStaticPrivateIdentifierProperty(base) {
 		return false
@@ -21745,7 +21791,8 @@ func (c *Checker) reportWideningErrorsInType(t *Type) bool {
 				errorReported = errorReported || c.reportWideningErrorsInType(s)
 			}
 		} else if isObjectLiteralType(t) {
-			for _, p := range c.getPropertiesOfObjectType(t) {
+			for _, pid := range c.getPropertyIdsOfObjectType(t) {
+				p := c.symOf(pid)
 				s := c.getTypeOfSymbol(p)
 				if s.objectFlags&ObjectFlagsContainsWideningType != 0 {
 					errorReported = c.reportWideningErrorsInType(s)
@@ -21902,11 +21949,11 @@ func (c *Checker) resolveAnonymousTypeMembers(t *Type) {
 	if d.target != 0 {
 		target := c.typeOf(d.target)
 		c.setStructuredTypeMembers(t, nil, nil, nil, nil)
-		members := c.createInstantiatedSymbolTable(c.getPropertiesOfObjectType(target), d.mapper)
+		members := c.createInstantiatedCheckerSymTable(c.getPropertyIdsOfObjectType(target), d.mapper)
 		callSignatures := c.instantiateSignatures(c.getSignaturesOfType(target, SignatureKindCall), d.mapper)
 		constructSignatures := c.instantiateSignatures(c.getSignaturesOfType(target, SignatureKindConstruct), d.mapper)
 		indexInfos := c.instantiateIndexInfos(c.getIndexInfosOfType(target), d.mapper)
-		c.setStructuredTypeMembers(t, members, callSignatures, constructSignatures, indexInfos)
+		c.setStructuredTypeMembersFromId(t, c.addCheckerSymTable(members), callSignatures, constructSignatures, indexInfos)
 		return
 	}
 	symbol := c.getMergedSymbol(t.getSymbol(c))
@@ -21921,14 +21968,15 @@ func (c *Checker) resolveAnonymousTypeMembers(t *Type) {
 	}
 	// Combinations of function, class, enum and module
 	members := c.getExportsOfSymbol(symbol)
+	var membersId symTableId
 	if symbol == c.globalThisSymbol {
-		varsOnly := ast.NewSymbolTable()
+		var varsOnly checkerSymTable
 		for _, p := range members.All() {
 			if p.Flags()&ast.SymbolFlagsBlockScoped == 0 && !(p.Flags()&ast.SymbolFlagsValueModule != 0 && len(p.Declarations()) != 0 && core.Every(p.Declarations(), ast.IsAmbientModule)) {
-				varsOnly.SetAtom(p.NameAtom(), p)
+				varsOnly.SetAtom(p.NameAtom(), c.symToId(p))
 			}
 		}
-		members = varsOnly
+		membersId = c.addCheckerSymTable(varsOnly)
 	}
 	var baseConstructorIndexInfo *IndexInfo
 	if symbol.Flags()&ast.SymbolFlagsClass != 0 {
@@ -21937,27 +21985,65 @@ func (c *Checker) resolveAnonymousTypeMembers(t *Type) {
 		if baseConstructorType.flags&(TypeFlagsObject|TypeFlagsIntersection|TypeFlagsTypeVariable) != 0 {
 			// Base static members are usually all shadowed (e.g. 'prototype'), in which case
 			// the exports table can be used as is.
-			baseProps := c.getPropertiesOfType(baseConstructorType)
-			if i := slices.IndexFunc(baseProps, func(base *ast.Symbol) bool { return isInheritedMember(members, base) }); i >= 0 {
-				members = members.Clone()
-				c.addInheritedMembers(members, baseProps[i:])
+			basePropIds := c.getPropertyIdsOfType(baseConstructorType)
+			firstInherited := -1
+			for i, pid := range basePropIds {
+				if isInheritedMember(members, c.symOf(pid)) {
+					firstInherited = i
+					break
+				}
+			}
+			if firstInherited >= 0 {
+				var merged checkerSymTable
+				n := members.Len()
+				merged = newCheckerSymTableWithCapacity(n + len(basePropIds) - firstInherited)
+				for i := range n {
+					merged.appendUniqueAtom(members.KeyAtomAt(i), c.symToId(members.SymbolAt(i)))
+				}
+				for _, pid := range basePropIds[firstInherited:] {
+					base := c.symOf(pid)
+					if isStaticPrivateIdentifierProperty(base) {
+						continue
+					}
+					if existingId, ok := merged.LookupAtom(base.NameAtom()); !ok || c.symOf(existingId).Flags()&ast.SymbolFlagsValue == 0 {
+						merged.SetAtom(base.NameAtom(), pid)
+					}
+				}
+				membersId = c.addCheckerSymTable(merged)
 			}
 		} else if baseConstructorType == c.anyType {
 			baseConstructorIndexInfo = c.anyBaseTypeIndexInfo
 		}
 	}
-	c.setStructuredTypeMembers(t, members, nil, nil, nil)
+	if membersId == 0 && symbol != c.globalThisSymbol {
+		membersId = c.newSymTableId(members)
+	}
+	c.setStructuredTypeMembersFromId(t, membersId, nil, nil, nil)
 	var indexInfos []*IndexInfo
-	if indexSymbol := members.Get(ast.InternalSymbolNameIndex); indexSymbol != nil {
-		indexInfos = c.getIndexInfosOfIndexSymbol(indexSymbol, slices.Collect(members.Values()))
+	if indexSymbol := c.symTableGet(membersId, ast.InternalSymbolNameIndex); indexSymbol != nil {
+		n := c.symTableLen(membersId)
+		siblings := make([]*ast.Symbol, n)
+		for i := range n {
+			siblings[i] = c.symTableSymAt(membersId, i)
+		}
+		indexInfos = c.getIndexInfosOfIndexSymbol(indexSymbol, siblings)
 	} else {
 		if baseConstructorIndexInfo != nil {
 			indexInfos = append(indexInfos, baseConstructorIndexInfo)
 		}
-		if symbol.Flags()&ast.SymbolFlagsEnum != 0 && (c.getDeclaredTypeOfSymbol(symbol).flags&TypeFlagsEnum != 0 || core.Some(d.getProperties(c), func(prop *ast.Symbol) bool {
-			return c.getTypeOfSymbol(prop).flags&TypeFlagsNumberLike != 0
-		})) {
-			indexInfos = append(indexInfos, c.enumNumberIndexInfo)
+		if symbol.Flags()&ast.SymbolFlagsEnum != 0 {
+			isEnum := c.getDeclaredTypeOfSymbol(symbol).flags&TypeFlagsEnum != 0
+			if !isEnum {
+				for _, pid := range d.PropertyIds(c) {
+					if c.getTypeOfSymbol(c.symOf(pid)).flags&TypeFlagsNumberLike != 0 {
+						isEnum = true
+						break
+					}
+				}
+			}
+			if isEnum {
+				indexInfos = append(indexInfos, c.enumNumberIndexInfo)
+			}
 		}
 	}
 	if len(indexInfos) != 0 {
@@ -21998,13 +22084,19 @@ func (c *Checker) resolveAnonymousTypeMembers(t *Type) {
 	}
 }
 
-func (c *Checker) createInstantiatedSymbolTable(symbols []*ast.Symbol, m MapperId) ast.SymbolTable {
-	if len(symbols) == 0 {
-		return nil
+func (c *Checker) createInstantiatedCheckerSymTable(symbolIds []SymId, m MapperId) checkerSymTable {
+	if len(symbolIds) == 0 {
+		return checkerSymTable{}
 	}
-	result := ast.NewSymbolTableWithCapacity(len(symbols))
-	for _, symbol := range symbols {
-		result.SetAtom(symbol.NameAtom(), c.instantiateSymbol(symbol, m))
+	result := newCheckerSymTableWithCapacity(len(symbolIds))
+	for _, pid := range symbolIds {
+		symbol := c.symOf(pid)
+		inst := c.instantiateSymbol(symbol, m)
+		instId := pid
+		if inst != symbol {
+			instId = c.symToId(inst)
+		}
+		result.SetAtom(symbol.NameAtom(), instId)
 	}
 	return result
 }
@@ -22149,7 +22241,7 @@ func (c *Checker) getDefaultConstructSignatures(classType *Type) []*Signature {
 }
 
 func (c *Checker) resolveMappedTypeMembers(t *Type) {
-	members := ast.NewSymbolTable()
+	var members checkerSymTable
 	var indexInfos []*IndexInfo
 	c.setStructuredTypeMembers(t, nil, nil, nil, nil)
 	typeParameter := c.getTypeParameterFromMappedType(t)
@@ -22167,10 +22259,12 @@ func (c *Checker) resolveMappedTypeMembers(t *Type) {
 		// Otherwise, for type string create a string index signature.
 		if isTypeUsableAsPropertyName(propNameType) {
 			propName := getPropertyNameFromType(propNameType)
+			propNameAtom := core.InternAtom(propName)
 			// String enum members from separate enums with identical values
 			// are distinct types with the same property name. Make the resulting
 			// property symbol's name type be the union of those enum member types.
-			if existingProp := members.Get(propName); existingProp != nil {
+			if existingPropId := members.GetAtom(propNameAtom); existingPropId != NoSym {
+				existingProp := c.symOf(existingPropId)
 				valueLinks := c.valueSymbolLinks.Get(existingProp)
 				valueLinks.setNameType(c, c.getUnionType([]*Type{valueLinks.getNameType(c), propNameType}))
 				mappedLinks := c.getMappedSymbolLinks(existingProp)
@@ -22179,7 +22273,11 @@ func (c *Checker) resolveMappedTypeMembers(t *Type) {
 			} else {
 				var modifiersProp *ast.Symbol
 				if isTypeUsableAsPropertyName(keyType) {
-					modifiersProp = c.getPropertyOfType(modifiersType, getPropertyNameFromType(keyType))
+					keyAtom := propNameAtom
+					if keyType != propNameType {
+						keyAtom = core.InternAtom(getPropertyNameFromType(keyType))
+					}
+					modifiersProp = c.getPropertyOfTypeAtom(modifiersType, keyAtom)
 				}
 				isOptional := templateModifiers&MappedTypeModifiersIncludeOptional != 0 || templateModifiers&MappedTypeModifiersExcludeOptional == 0 && modifiersProp != nil && modifiersProp.Flags()&ast.SymbolFlagsOptional != 0
 				isReadonly := templateModifiers&MappedTypeModifiersIncludeReadonly != 0 || templateModifiers&MappedTypeModifiersExcludeReadonly == 0 && modifiersProp != nil && c.isReadonlySymbol(modifiersProp)
@@ -22188,7 +22286,7 @@ func (c *Checker) resolveMappedTypeMembers(t *Type) {
 				if modifiersProp != nil {
 					lateFlag = modifiersProp.CheckFlags() & ast.CheckFlagsLate
 				}
-				prop := c.newSymbol(ast.SymbolFlagsProperty|core.IfElse(isOptional, ast.SymbolFlagsOptional, 0), propName)
+				prop := c.newSymbolAtom(ast.SymbolFlagsProperty|core.IfElse(isOptional, ast.SymbolFlagsOptional, 0), propNameAtom)
 				prop.SetCheckFlags(lateFlag | ast.CheckFlagsMapped | core.IfElse(isReadonly, ast.CheckFlagsReadonly, 0) | core.IfElse(stripOptional, ast.CheckFlagsStripOptional, 0))
 				valueLinks := c.valueSymbolLinks.Get(prop)
 				valueLinks.setContainingType(c, t)
@@ -22201,7 +22299,7 @@ func (c *Checker) resolveMappedTypeMembers(t *Type) {
 						prop.SetDeclarations(modifiersProp.Declarations())
 					}
 				}
-				members.Set(propName, prop)
+				members.SetAtom(propNameAtom, c.symToId(prop))
 			}
 		} else if c.isValidIndexKeyType(propNameType) || propNameType.flags&(TypeFlagsAny|TypeFlagsEnum) != 0 {
 			indexKeyType := propNameType
@@ -22233,7 +22331,7 @@ func (c *Checker) resolveMappedTypeMembers(t *Type) {
 	} else {
 		forEachType(c.getLowerBoundOfKeyType(constraintType), addMemberForKeyType)
 	}
-	c.setStructuredTypeMembers(t, members, nil, nil, indexInfos)
+	c.setStructuredTypeMembersFromId(t, c.addCheckerSymTable(members), nil, nil, indexInfos)
 }
 
 func (c *Checker) getTypeOfMappedSymbol(symbol *ast.Symbol) *Type {
@@ -22698,34 +22796,37 @@ func (c *Checker) getUnionOrIntersectionPropertyAtom(t *Type, name core.Atom, sk
 	data := t.AsUnionOrIntersectionType()
 	if skipObjectFunctionPropertyAugment {
 		if data.propertyCacheWithoutFunctionPropertyAugment != 0 {
-			if prop := c.symTableOf(data.propertyCacheWithoutFunctionPropertyAugment).GetAtom(name); prop != nil {
-				return prop
+			if id := c.checkerSymTableAt(data.propertyCacheWithoutFunctionPropertyAugment).GetAtom(name); id != NoSym {
+				return c.symOf(id)
 			}
 		}
 	} else {
 		if data.propertyCache != 0 {
-			if prop := c.symTableOf(data.propertyCache).GetAtom(name); prop != nil {
-				return prop
+			if id := c.checkerSymTableAt(data.propertyCache).GetAtom(name); id != NoSym {
+				return c.symOf(id)
 			}
 		}
 		if data.propertyCacheWithoutFunctionPropertyAugment != 0 {
-			if prop := c.symTableOf(data.propertyCacheWithoutFunctionPropertyAugment).GetAtom(name); prop != nil && prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
-				return prop
+			if id := c.checkerSymTableAt(data.propertyCacheWithoutFunctionPropertyAugment).GetAtom(name); id != NoSym {
+				if prop := c.symOf(id); prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
+					return prop
+				}
 			}
 		}
 	}
 	prop := c.createUnionOrIntersectionPropertyAtom(t, name, skipObjectFunctionPropertyAugment)
 	if prop != nil {
+		propId := c.symToId(prop)
 		if skipObjectFunctionPropertyAugment {
 			if data.propertyCacheWithoutFunctionPropertyAugment == 0 {
-				data.propertyCacheWithoutFunctionPropertyAugment = c.newSymTableId(ast.NewSymbolTable())
+				data.propertyCacheWithoutFunctionPropertyAugment = c.newCheckerSymTable(0)
 			}
-			c.symTableOf(data.propertyCacheWithoutFunctionPropertyAugment).SetAtom(name, prop)
+			c.checkerSymTableAt(data.propertyCacheWithoutFunctionPropertyAugment).SetAtom(name, propId)
 		} else {
 			if data.propertyCache == 0 {
-				data.propertyCache = c.newSymTableId(ast.NewSymbolTable())
+				data.propertyCache = c.newCheckerSymTable(0)
 			}
-			c.symTableOf(data.propertyCache).SetAtom(name, prop)
+			c.checkerSymTableAt(data.propertyCache).SetAtom(name, propId)
 		}
 	}
 	return prop
@@ -23216,17 +23317,16 @@ func (c *Checker) forEachLayoutProperty(t *Type, fn func(*ast.Symbol)) {
 			}
 			return
 		}
-		for sym := range c.symTableOf(layout.members).Values() {
-			fn(sym)
+		if layout.members != 0 {
+			entries := c.checkerSymTableAt(layout.members).entries
+			for i := range entries {
+				fn(c.symOf(entries[i].sym))
+			}
 		}
 		return
 	}
 	if t.flags&TypeFlagsUnionOrIntersection != 0 {
-		d := t.AsUnionOrIntersectionType()
-		if !d.hasResolvedProperties() {
-			c.getPropertiesOfUnionOrIntersectionType(t)
-		}
-		for _, id := range d.resolvedPropIds(c) {
+		for _, id := range c.getPropertyIdsOfUnionOrIntersectionType(t) {
 			fn(c.symOf(id))
 		}
 		return
@@ -23306,13 +23406,18 @@ func (c *Checker) getReducedApparentType(t *Type) *Type {
 
 func (c *Checker) elaborateNeverIntersection(chain *ast.Diagnostic, node *ast.Node, t *Type) *ast.Diagnostic {
 	if t.flags&TypeFlagsIntersection != 0 && t.objectFlags&ObjectFlagsIsNeverIntersection != 0 {
-		neverProp := core.Find(c.getPropertiesOfUnionOrIntersectionType(t), c.isDiscriminantWithNeverType)
-		if neverProp != nil {
-			return NewDiagnosticChainForNode(chain, node, diagnostics.The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents, c.typeToStringEx(t, nil, TypeFormatFlagsNoTypeReduction, nil), c.symbolToString(neverProp))
+		propIds := c.getPropertyIdsOfUnionOrIntersectionType(t)
+		for _, pid := range propIds {
+			prop := c.symOf(pid)
+			if c.isDiscriminantWithNeverType(prop) {
+				return NewDiagnosticChainForNode(chain, node, diagnostics.The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents, c.typeToStringEx(t, nil, TypeFormatFlagsNoTypeReduction, nil), c.symbolToString(prop))
+			}
 		}
-		privateProp := core.Find(c.getPropertiesOfUnionOrIntersectionType(t), isConflictingPrivateProperty)
-		if privateProp != nil {
-			return NewDiagnosticChainForNode(chain, node, diagnostics.The_intersection_0_was_reduced_to_never_because_property_1_exists_in_multiple_constituents_and_is_private_in_some, c.typeToStringEx(t, nil, TypeFormatFlagsNoTypeReduction, nil), c.symbolToString(privateProp))
+		for _, pid := range propIds {
+			prop := c.symOf(pid)
+			if isConflictingPrivateProperty(prop) {
+				return NewDiagnosticChainForNode(chain, node, diagnostics.The_intersection_0_was_reduced_to_never_because_property_1_exists_in_multiple_constituents_and_is_private_in_some, c.typeToStringEx(t, nil, TypeFormatFlagsNoTypeReduction, nil), c.symbolToString(prop))
+			}
 		}
 	}
 	return chain
@@ -25132,11 +25237,11 @@ func (c *Checker) isEmptyLiteralType(t *Type) bool {
 }
 
 func (c *Checker) isTupleLikeType(t *Type) bool {
-	if isTupleType(t) || c.getPropertyOfType(t, "0") != nil {
+	if isTupleType(t) || c.getPropertyOfTypeAtom(t, atomZero) != nil {
 		return true
 	}
 	if c.isArrayLikeType(t) {
-		if lengthType := c.getTypeOfPropertyOfType(t, "length"); lengthType != nil {
+		if lengthType := c.getTypeOfPropertyOfTypeAtom(t, atomLength); lengthType != nil {
 			return everyType(lengthType, func(t *Type) bool { return t.flags&TypeFlagsNumberLiteral != 0 })
 		}
 	}
@@ -26330,7 +26435,7 @@ func (c *Checker) createTupleTargetType(elementInfos []TupleElementInfo, readonl
 		return e.flags&(ElementFlagsRequired|ElementFlagsVariadic) != 0
 	})
 	var typeParameters []*Type
-	members := ast.NewSymbolTable()
+	members := newCheckerSymTableWithCapacity(arity + 1)
 	combinedFlags := ElementFlagsNone
 	if arity != 0 {
 		typeParameters = make([]*Type, 0, arity)
@@ -26343,7 +26448,7 @@ func (c *Checker) createTupleTargetType(elementInfos []TupleElementInfo, readonl
 				property := c.newSymbolEx(ast.SymbolFlagsProperty|core.IfElse(flags&ElementFlagsOptional != 0, ast.SymbolFlagsOptional, 0), strconv.Itoa(i), core.IfElse(readonly, ast.CheckFlagsReadonly, 0))
 				c.valueSymbolLinks.Get(property).resolvedType = typeIdOf(typeParameter)
 				// c.valueSymbolLinks.get(property).tupleLabelDeclaration = elementInfos[i].labeledDeclaration
-				members.SetAtom(property.NameAtom(), property)
+				members.SetAtom(property.NameAtom(), c.symToId(property))
 			}
 		}
 	}
@@ -26358,7 +26463,7 @@ func (c *Checker) createTupleTargetType(elementInfos []TupleElementInfo, readonl
 		}
 		c.valueSymbolLinks.Get(lengthSymbol).resolvedType = typeIdOf(c.getUnionType(literalTypes))
 	}
-	members.SetAtom(lengthSymbol.NameAtom(), lengthSymbol)
+	members.SetAtom(lengthSymbol.NameAtom(), c.symToId(lengthSymbol))
 	t := c.newObjectType(ObjectFlagsTuple|ObjectFlagsReference, nil)
 	d := t.AsTupleType()
 	id := d.data(c)
@@ -26374,7 +26479,7 @@ func (c *Checker) createTupleTargetType(elementInfos []TupleElementInfo, readonl
 	d.target = t.id
 	d.setResolvedTypeArguments(c, typeParamsOnly)
 	id.declaredMembersResolved = true
-	id.declaredMembers = c.newSymTableId(members)
+	id.declaredMembers = c.addCheckerSymTable(members)
 	td.elementInfos = c.allocTupleElemSlice(elementInfos)
 	td.minLength = int32(minLength)
 	td.fixedLength = int32(fixedLength)
@@ -26676,6 +26781,12 @@ func (c *Checker) newAnonymousType(symbol *ast.Symbol, members ast.SymbolTable, 
 	return t
 }
 
+func (c *Checker) newAnonymousTypeFromId(symbol *ast.Symbol, members symTableId, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) *Type {
+	t := c.newObjectType(ObjectFlagsAnonymous, symbol)
+	c.setStructuredTypeMembersFromId(t, members, callSignatures, constructSignatures, indexInfos)
+	return t
+}
+
 func (c *Checker) tryCreateTypeReference(target *Type, typeArguments []*Type) *Type {
 	if len(typeArguments) != 0 && target == c.emptyGenericType {
 		return c.unknownType
@@ -26730,11 +26841,64 @@ func (c *Checker) cloneTypeReference(source *Type) *Type {
 }
 
 func (c *Checker) setStructuredTypeMembers(t *Type, members ast.SymbolTable, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
+	c.setStructuredTypeMembersFromId(t, c.newSymTableId(members), callSignatures, constructSignatures, indexInfos)
+}
+
+func (c *Checker) setStructuredTypeMembersFromId(t *Type, members symTableId, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
 	t.objectFlags |= ObjectFlagsMembersResolved
 	data := t.AsStructuredType()
-	data.members = c.newSymTableId(members)
-	data.setProperties(c, c.getNamedMembers(members))
+	data.members = members
+	c.setStructuredTypeNamedMembers(data, members)
 	c.setStructuredTypeSignatures(data, callSignatures, constructSignatures, indexInfos)
+}
+
+func (c *Checker) setStructuredTypeNamedMembers(data *StructuredType, members symTableId) {
+	n := c.symTableLen(members)
+	if n == 0 {
+		data.propsOff = 0
+		data.propsLenPlus1 = 0
+		return
+	}
+	var buf [16]SymId
+	var result []SymId
+	if n <= len(buf) {
+		result = buf[:0]
+	} else {
+		result = make([]SymId, 0, n)
+	}
+	if members&checkerSymTableBit != 0 {
+		entries := c.checkerSymTableAt(members).entries
+		for i := range entries {
+			e := entries[i]
+			if c.isNamedMember(c.symOf(e.sym), e.key.String()) {
+				result = append(result, e.sym)
+			}
+		}
+	} else {
+		tbl := c.symTables[members]
+		for i := range n {
+			sym := tbl.SymbolAt(i)
+			if c.isNamedMember(sym, tbl.KeyAtomAt(i).String()) {
+				result = append(result, c.symToId(sym))
+			}
+		}
+	}
+	if len(result) == 0 {
+		data.propsOff = 0
+		data.propsLenPlus1 = 1
+		return
+	}
+	if len(result) == 2 {
+		if c.compareSymbols(c.symOf(result[0]), c.symOf(result[1])) > 0 {
+			result[0], result[1] = result[1], result[0]
+		}
+	} else if len(result) > 2 {
+		c.sortSymIds(result)
+	}
+	ref, dst := c.symIdPool.alloc(len(result))
+	copy(dst, result)
+	data.propsOff = ref.off
+	data.propsLenPlus1 = ref.len + 1
 }
 
 func (c *Checker) setStructuredTypeSignatures(data *StructuredType, callSignatures []*Signature, constructSignatures []*Signature, indexInfos []*IndexInfo) {
@@ -27762,7 +27926,7 @@ func (c *Checker) removeSubtypes(types []*Type, hasObjectTypes bool) []*Type {
 					}
 					count++
 					if keyProperty != nil && target.flags&(TypeFlagsObject|TypeFlagsIntersection|TypeFlagsInstantiableNonPrimitive) != 0 {
-						t := c.getTypeOfPropertyOfType(target, keyProperty.Name())
+						t := c.getTypeOfPropertyOfTypeAtom(target, keyProperty.NameAtom())
 						if t != nil && isUnitType(t) && c.getRegularTypeOfLiteralType(t) != keyPropertyType {
 							continue
 						}
@@ -30029,22 +30193,26 @@ func (c *Checker) getRegularTypeOfObjectLiteral(t *Type) *Type {
 	}
 	resolved := c.resolveStructuredTypeMembers(t)
 	members := c.transformTypeOfMembers(t, c.getRegularTypeOfObjectLiteral)
-	regular := c.newAnonymousType(t.getSymbol(c), members, resolved.callSignatures(c), resolved.constructSignatures(c), resolved.getIndexInfos(c))
+	regular := c.newAnonymousTypeFromId(t.getSymbol(c), c.addCheckerSymTable(members), resolved.callSignatures(c), resolved.constructSignatures(c), resolved.getIndexInfos(c))
 	regular.flags = resolved.flags
 	regular.objectFlags |= resolved.objectFlags & ^ObjectFlagsFreshLiteral
 	c.cachedTypes.set(key, typeIdOf(regular))
 	return regular
 }
 
-func (c *Checker) transformTypeOfMembers(t *Type, f func(propertyType *Type) *Type) ast.SymbolTable {
-	members := ast.NewSymbolTable()
-	for _, property := range c.getPropertiesOfObjectType(t) {
+func (c *Checker) transformTypeOfMembers(t *Type, f func(propertyType *Type) *Type) checkerSymTable {
+	propIds := c.getPropertyIdsOfObjectType(t)
+	members := newCheckerSymTableWithCapacity(len(propIds))
+	for _, pid := range propIds {
+		property := c.symOf(pid)
 		original := c.getTypeOfSymbol(property)
 		updated := f(original)
+		propId := pid
 		if updated != original {
 			property = c.createSymbolWithType(property, updated)
+			propId = c.symToId(property)
 		}
-		members.SetAtom(property.NameAtom(), property)
+		members.SetAtom(property.NameAtom(), propId)
 	}
 	return members
 }
@@ -31207,9 +31375,16 @@ func (c *Checker) substituteIndexedMappedType(objectType *Type, index *Type) *Ty
 
 func (c *Checker) couldAccessOptionalProperty(objectType *Type, indexType *Type) bool {
 	indexConstraint := c.getBaseConstraintOfType(indexType)
-	return indexConstraint != nil && core.Some(c.getPropertiesOfType(objectType), func(p *ast.Symbol) bool {
-		return p.Flags()&ast.SymbolFlagsOptional != 0 && c.isTypeAssignableTo(c.getLiteralTypeFromProperty(p, TypeFlagsStringOrNumberLiteralOrUnique, false), indexConstraint)
-	})
+	if indexConstraint == nil {
+		return false
+	}
+	for _, pid := range c.getPropertyIdsOfType(objectType) {
+		p := c.symOf(pid)
+		if p.Flags()&ast.SymbolFlagsOptional != 0 && c.isTypeAssignableTo(c.getLiteralTypeFromProperty(p, TypeFlagsStringOrNumberLiteralOrUnique, false), indexConstraint) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Checker) getTypeOfPropertyOrIndexSignatureOfType(t *Type, name string) *Type {
@@ -32339,11 +32514,11 @@ func (c *Checker) getClassMemberDecoratorContextOverrideType(nameType *Type, isP
 	if overrideType := c.typeOf(c.cachedTypes.get(key)); overrideType != nil {
 		return overrideType
 	}
-	members := ast.NewSymbolTable()
-	members.Set("name", c.newProperty("name", nameType))
-	members.Set("private", c.newProperty("private", core.IfElse(isPrivate, c.trueType, c.falseType)))
-	members.Set("static", c.newProperty("static", core.IfElse(isStatic, c.trueType, c.falseType)))
-	overrideType := c.newAnonymousType(nil, members, nil, nil, nil)
+	members := newCheckerSymTableWithCapacity(3)
+	members.Set("name", c.symToId(c.newProperty("name", nameType)))
+	members.Set("private", c.symToId(c.newProperty("private", core.IfElse(isPrivate, c.trueType, c.falseType))))
+	members.Set("static", c.symToId(c.newProperty("static", core.IfElse(isStatic, c.trueType, c.falseType))))
+	overrideType := c.newAnonymousTypeFromId(nil, c.addCheckerSymTable(members), nil, nil, nil)
 	c.cachedTypes.set(key, typeIdOf(overrideType))
 	return overrideType
 }
@@ -32452,19 +32627,20 @@ func (c *Checker) getTypeOfPropertyOfContextualType(t *Type, name string) *Type 
 }
 
 func (c *Checker) getTypeOfPropertyOfContextualTypeEx(t *Type, name string, nameType *Type) *Type {
+	nameAtom := core.InternAtom(name)
 	if t.flags&TypeFlagsUnion == 0 {
 		// Handle non-union types directly to avoid allocating a closure for mapTypeEx.
 		if t.flags&TypeFlagsNever != 0 {
 			return t
 		}
-		return c.getTypeOfPropertyOfContextualTypeWorker(t, name, nameType)
+		return c.getTypeOfPropertyOfContextualTypeWorker(t, name, nameAtom, nameType)
 	}
 	return c.mapTypeEx(t, func(t *Type) *Type {
-		return c.getTypeOfPropertyOfContextualTypeWorker(t, name, nameType)
+		return c.getTypeOfPropertyOfContextualTypeWorker(t, name, nameAtom, nameType)
 	}, true /*noReductions*/)
 }
 
-func (c *Checker) getTypeOfPropertyOfContextualTypeWorker(t *Type, name string, nameType *Type) *Type {
+func (c *Checker) getTypeOfPropertyOfContextualTypeWorker(t *Type, name string, nameAtom core.Atom, nameType *Type) *Type {
 	if t.flags&TypeFlagsIntersection != 0 {
 		var types []*Type
 		var indexInfoCandidates []*Type
@@ -32479,7 +32655,7 @@ func (c *Checker) getTypeOfPropertyOfContextualTypeWorker(t *Type, name string, 
 				types = c.appendContextualPropertyTypeConstituent(types, substitutedType)
 				continue
 			}
-			propertyType := c.getTypeOfConcretePropertyOfContextualType(constituentType, name)
+			propertyType := c.getTypeOfConcretePropertyOfContextualTypeAtom(constituentType, nameAtom)
 			if propertyType == nil {
 				if !ignoreIndexInfos {
 					indexInfoCandidates = append(indexInfoCandidates, constituentType)
@@ -32508,7 +32684,7 @@ func (c *Checker) getTypeOfPropertyOfContextualTypeWorker(t *Type, name string, 
 	if c.isGenericMappedType(t) && c.getMappedTypeNameTypeKind(t) != MappedTypeNameTypeKindRemapping {
 		return c.getIndexedMappedTypeSubstitutedTypeOfContextualType(t, name, nameType)
 	}
-	result := c.getTypeOfConcretePropertyOfContextualType(t, name)
+	result := c.getTypeOfConcretePropertyOfContextualTypeAtom(t, nameAtom)
 	if result != nil {
 		return result
 	}
@@ -32546,8 +32722,8 @@ func (c *Checker) isExcludedMappedPropertyName(t *Type, propertyNameType *Type) 
 	return false
 }
 
-func (c *Checker) getTypeOfConcretePropertyOfContextualType(t *Type, name string) *Type {
-	prop := c.getPropertyOfType(t, name)
+func (c *Checker) getTypeOfConcretePropertyOfContextualTypeAtom(t *Type, name core.Atom) *Type {
+	prop := c.getPropertyOfTypeAtom(t, name)
 	if prop == nil || c.isCircularMappedProperty(prop) {
 		return nil
 	}
@@ -32692,9 +32868,13 @@ func (c *Checker) discriminateContextualTypeByObjectMembers(node *ast.Node, cont
 			}
 			return false
 		})
-		discriminantMembers := core.Filter(c.getLayoutPropertiesOfType(contextualType), func(s *ast.Symbol) bool {
-			return s.Flags()&ast.SymbolFlagsOptional != 0 && node.Symbol().Members().Get(s.Name()) == nil && c.isDiscriminantProperty(contextualType, s.Name())
-		})
+		var discriminantMembers []*ast.Symbol
+		for _, pid := range c.getLayoutPropertyIdsOfType(contextualType) {
+			s := c.symOf(pid)
+			if s.Flags()&ast.SymbolFlagsOptional != 0 && node.Symbol().Members().GetAtom(s.NameAtom()) == nil && c.isDiscriminantProperty(contextualType, s.Name()) {
+				discriminantMembers = append(discriminantMembers, s)
+			}
+		}
 		discriminator := &ObjectLiteralDiscriminator{c: c, props: discriminantProperties, members: discriminantMembers}
 		discriminated = c.discriminateTypeByDiscriminableItems(contextualType, discriminator)
 	}

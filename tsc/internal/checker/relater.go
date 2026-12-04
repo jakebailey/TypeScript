@@ -410,7 +410,8 @@ func (c *Checker) isEnumTypeRelatedTo(source *ast.Symbol, target *ast.Symbol, er
 		return entry&RelationComparisonResultSucceeded != 0
 	}
 	targetEnumType := c.getTypeOfSymbol(targetSymbol)
-	for _, sourceProperty := range c.getPropertiesOfType(c.getTypeOfSymbol(sourceSymbol)) {
+	for _, pid := range c.getPropertyIdsOfType(c.getTypeOfSymbol(sourceSymbol)) {
+		sourceProperty := c.symOf(pid)
 		if sourceProperty.Flags()&ast.SymbolFlagsEnumMember != 0 {
 			targetProperty := c.getPropertyOfTypeAtom(targetEnumType, sourceProperty.NameAtom())
 			if targetProperty == nil || targetProperty.Flags()&ast.SymbolFlagsEnumMember == 0 {
@@ -1079,12 +1080,11 @@ func (c *Checker) findBestTypeForObjectLiteral(source *Type, unionTarget *Type) 
 }
 
 func (c *Checker) shouldReportUnmatchedPropertyError(source *Type, target *Type) bool {
-	typeCallSignatures := c.getSignaturesOfStructuredType(source, SignatureKindCall)
-	typeConstructSignatures := c.getSignaturesOfStructuredType(source, SignatureKindConstruct)
-	typeProperties := c.getPropertiesOfObjectType(source)
-	if (len(typeCallSignatures) != 0 || len(typeConstructSignatures) != 0) && len(typeProperties) == 0 {
-		if (len(c.getSignaturesOfType(target, SignatureKindCall)) != 0 && len(typeCallSignatures) != 0) ||
-			len(c.getSignaturesOfType(target, SignatureKindConstruct)) != 0 && len(typeConstructSignatures) != 0 {
+	typeCallSignatures := c.getSignatureIdsOfStructuredType(source, SignatureKindCall)
+	typeConstructSignatures := c.getSignatureIdsOfStructuredType(source, SignatureKindConstruct)
+	if (len(typeCallSignatures) != 0 || len(typeConstructSignatures) != 0) && len(c.getPropertyIdsOfObjectType(source)) == 0 {
+		if (len(c.getSignatureIdsOfType(target, SignatureKindCall)) != 0 && len(typeCallSignatures) != 0) ||
+			len(c.getSignatureIdsOfType(target, SignatureKindConstruct)) != 0 && len(typeConstructSignatures) != 0 {
 			// target has similar signature kinds to source, still focus on the unmatched property
 			return true
 		}
@@ -1138,28 +1138,6 @@ func (c *Checker) getUnmatchedPropertiesWorker(source *Type, target *Type, requi
 	return nil
 }
 
-func excludeProperties(properties []*ast.Symbol, excludedProperties collections.Set[string]) []*ast.Symbol {
-	if excludedProperties.Len() == 0 || len(properties) == 0 {
-		return properties
-	}
-	var reduced []*ast.Symbol
-	var excluded bool
-	for i, prop := range properties {
-		if !excludedProperties.Has(prop.Name()) {
-			if excluded {
-				reduced = append(reduced, prop)
-			}
-		} else if !excluded {
-			reduced = slices.Clip(properties[:i])
-			excluded = true
-		}
-	}
-	if excluded {
-		return reduced
-	}
-	return properties
-}
-
 type TypeDiscriminator struct {
 	c           *Checker
 	props       []*ast.Symbol
@@ -1190,7 +1168,7 @@ func (c *Checker) findMatchingDiscriminantType(source *Type, target *Type, isRel
 		if match := c.getMatchingUnionConstituentForType(target, source); match != nil {
 			return match
 		}
-		if discriminantProperties := c.findDiscriminantProperties(c.getPropertiesOfType(source), target); len(discriminantProperties) != 0 {
+		if discriminantProperties := c.findDiscriminantProperties(c.getPropertyIdsOfType(source), target); len(discriminantProperties) != 0 {
 			discriminator := &TypeDiscriminator{c: c, props: discriminantProperties, isRelatedTo: isRelatedTo}
 			if discriminated := c.discriminateTypeByDiscriminableItems(target, discriminator); discriminated != target {
 				return discriminated
@@ -1200,9 +1178,10 @@ func (c *Checker) findMatchingDiscriminantType(source *Type, target *Type, isRel
 	return nil
 }
 
-func (c *Checker) findDiscriminantProperties(sourceProperties []*ast.Symbol, target *Type) []*ast.Symbol {
+func (c *Checker) findDiscriminantProperties(sourcePropertyIds []SymId, target *Type) []*ast.Symbol {
 	var result []*ast.Symbol
-	for _, sourceProperty := range sourceProperties {
+	for _, pid := range sourcePropertyIds {
+		sourceProperty := c.symOf(pid)
 		if c.isDiscriminantProperty(target, sourceProperty.Name()) {
 			result = append(result, sourceProperty)
 		}
@@ -1227,11 +1206,11 @@ func (c *Checker) isDiscriminantProperty(t *Type, name string) bool {
 }
 
 func (c *Checker) getMatchingUnionConstituentForType(unionType *Type, t *Type) *Type {
-	keyPropertyName := c.getKeyPropertyName(unionType)
-	if keyPropertyName == "" {
+	keyPropertyName := c.getKeyPropertyNameAtom(unionType)
+	if keyPropertyName == 0 {
 		return nil
 	}
-	propType := c.getTypeOfPropertyOfType(t, keyPropertyName)
+	propType := c.getTypeOfPropertyOfTypeAtom(t, keyPropertyName)
 	if propType == nil {
 		return nil
 	}
@@ -1243,20 +1222,28 @@ var missingKeyPropertyAtom = core.InternAtom(ast.InternalSymbolNameMissing)
 // Return the name of a discriminant property for which it was possible and feasible to construct a map of
 // constituent types keyed by the literal types of the property by that name in each constituent type. Return
 // an empty string if no such discriminant property exists.
-func (c *Checker) getKeyPropertyName(t *Type) string {
+func (c *Checker) getKeyPropertyNameAtom(t *Type) core.Atom {
 	u := t.AsUnionType()
 	keyName := u.getKeyPropertyName(c)
 	if keyName == 0 {
-		name, m := c.computeKeyPropertyNameAndMap(t)
+		atom, m := c.computeKeyPropertyNameAndMap(t)
 		extra := u.ensureUnionExtra(c)
-		extra.keyPropertyName = core.InternAtom(name)
+		extra.keyPropertyName = atom
 		extra.constituentMap = c.newConstituentMap(m)
 		keyName = extra.keyPropertyName
 	}
 	if keyName == missingKeyPropertyAtom {
+		return 0
+	}
+	return keyName
+}
+
+func (c *Checker) getKeyPropertyName(t *Type) string {
+	atom := c.getKeyPropertyNameAtom(t)
+	if atom == 0 {
 		return ""
 	}
-	return keyName.String()
+	return atom.String()
 }
 
 // Given a union type for which getKeyPropertyName returned a non-empty string, return the constituent
@@ -1269,10 +1256,10 @@ func (c *Checker) getConstituentTypeForKeyType(t *Type, keyType *Type) *Type {
 	return nil
 }
 
-func (c *Checker) computeKeyPropertyNameAndMap(t *Type) (string, map[TypeId]TypeId) {
+func (c *Checker) computeKeyPropertyNameAndMap(t *Type) (core.Atom, map[TypeId]TypeId) {
 	typeIds := t.AsUnionType().TypeIds(c)
 	if len(typeIds) < 10 || t.objectFlags&ObjectFlagsPrimitiveUnion != 0 {
-		return ast.InternalSymbolNameMissing, nil
+		return missingKeyPropertyAtom, nil
 	}
 	objCount := 0
 	for _, id := range typeIds {
@@ -1281,15 +1268,15 @@ func (c *Checker) computeKeyPropertyNameAndMap(t *Type) (string, map[TypeId]Type
 		}
 	}
 	if objCount < 10 {
-		return ast.InternalSymbolNameMissing, nil
+		return missingKeyPropertyAtom, nil
 	}
 	keyPropertyName := c.getKeyPropertyCandidateName(typeIds)
-	if keyPropertyName == "" {
-		return ast.InternalSymbolNameMissing, nil
+	if keyPropertyName == 0 {
+		return missingKeyPropertyAtom, nil
 	}
 	mapByKeyProperty := c.mapTypesByKeyProperty(typeIds, keyPropertyName)
 	if mapByKeyProperty == nil {
-		return ast.InternalSymbolNameMissing, nil
+		return missingKeyPropertyAtom, nil
 	}
 	return keyPropertyName, mapByKeyProperty
 }
@@ -1298,31 +1285,32 @@ func isObjectOrInstantiableNonPrimitive(t *Type) bool {
 	return t.flags&(TypeFlagsObject|TypeFlagsInstantiableNonPrimitive) != 0
 }
 
-func (c *Checker) getKeyPropertyCandidateName(typeIds []TypeId) string {
+func (c *Checker) getKeyPropertyCandidateName(typeIds []TypeId) core.Atom {
 	for _, id := range typeIds {
 		t := c.typeOf(id)
 		if t.flags&(TypeFlagsObject|TypeFlagsInstantiableNonPrimitive) != 0 {
-			for _, p := range c.getPropertiesOfType(t) {
+			for _, pid := range c.getPropertyIdsOfType(t) {
+				p := c.symOf(pid)
 				if isUnitType(c.getTypeOfSymbol(p)) {
-					return p.Name()
+					return p.NameAtom()
 				}
 			}
 		}
 	}
-	return ""
+	return 0
 }
 
 // Given a set of constituent types and a property name, create and return a map keyed by the literal
 // types of the property by that name in each constituent type. No map is returned if some key property
 // has a non-literal type or if less than 10 or less than 50% of the constituents have a unique key.
 // Entries with duplicate keys have unknownType as the value.
-func (c *Checker) mapTypesByKeyProperty(typeIds []TypeId, keyPropertyName string) map[TypeId]TypeId {
+func (c *Checker) mapTypesByKeyProperty(typeIds []TypeId, keyPropertyName core.Atom) map[TypeId]TypeId {
 	typesByKey := make(map[TypeId]TypeId)
 	count := 0
 	for _, id := range typeIds {
 		t := c.typeOf(id)
 		if t.flags&(TypeFlagsObject|TypeFlagsIntersection|TypeFlagsInstantiableNonPrimitive) != 0 {
-			discriminant := c.getTypeOfPropertyOfType(t, keyPropertyName)
+			discriminant := c.getTypeOfPropertyOfTypeAtom(t, keyPropertyName)
 			if discriminant == nil || !isLiteralType(discriminant) {
 				return nil
 			}
@@ -3031,7 +3019,7 @@ func (r *Relater) isRelatedToEx(originalSource *Type, originalTarget *Type, recu
 		isPerformingCommonPropertyChecks := (r.relation != r.c.comparableRelation || isUnitType(source)) &&
 			intersectionState&IntersectionStateTarget == 0 &&
 			source.flags&(TypeFlagsPrimitive|TypeFlagsObject|TypeFlagsIntersection) != 0 && source != r.c.globalObjectType &&
-			target.flags&(TypeFlagsObject|TypeFlagsIntersection) != 0 && r.c.isWeakType(target) && (len(r.c.getPropertiesOfType(source)) > 0 || r.c.typeHasCallOrConstructSignatures(source))
+			target.flags&(TypeFlagsObject|TypeFlagsIntersection) != 0 && r.c.isWeakType(target) && (r.c.getPropertyCountOfType(source) > 0 || r.c.typeHasCallOrConstructSignatures(source))
 		isComparingJsxAttributes := source.objectFlags&ObjectFlagsJsxAttributes != 0
 		if isPerformingCommonPropertyChecks && !r.c.hasCommonProperties(source, target, isComparingJsxAttributes) {
 			if reportErrors {
@@ -4396,8 +4384,7 @@ func (r *Relater) typeRelatedToDiscriminatedType(source *Type, target *Type) Ter
 	//
 	// NOTE: See ~/tests/cases/conformance/types/typeRelationships/assignmentCompatibility/assignmentCompatWithDiscriminatedUnion.ts
 	//       for examples.
-	sourceProperties := r.c.getPropertiesOfType(source)
-	sourcePropertiesFiltered := r.c.findDiscriminantProperties(sourceProperties, target)
+	sourcePropertiesFiltered := r.c.findDiscriminantProperties(r.c.getPropertyIdsOfType(source), target)
 	if len(sourcePropertiesFiltered) == 0 {
 		return TernaryFalse
 	}
@@ -4641,8 +4628,13 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 		}
 		return TernaryFalse
 	}
+	hasExcluded := excludedProperties.Len() != 0
 	if isObjectLiteralType(target) {
-		for _, sourceProp := range excludeProperties(r.c.getPropertiesOfType(source), excludedProperties) {
+		for _, pid := range r.c.getPropertyIdsOfType(source) {
+			sourceProp := r.c.symOf(pid)
+			if hasExcluded && excludedProperties.Has(sourceProp.Name()) {
+				continue
+			}
 			if r.c.getPropertyOfObjectTypeAtom(target, sourceProp.NameAtom()) == nil {
 				if reportErrors {
 					r.reportError(diagnostics.Property_0_does_not_exist_on_type_1, r.c.symbolToString(sourceProp), r.c.TypeToString(target))
@@ -4655,7 +4647,6 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 	// from the target union, across all members
 	propIds := r.c.getPropertyIdsOfType(target)
 	numericNamesOnly := isTupleType(source) && isTupleType(target)
-	hasExcluded := excludedProperties.Len() != 0
 	for _, pid := range propIds {
 		targetProp := r.c.symOf(pid)
 		if hasExcluded && excludedProperties.Has(targetProp.Name()) {
@@ -4855,13 +4846,36 @@ func (r *Relater) propertiesIdenticalTo(source *Type, target *Type, excludedProp
 		}
 		return result
 	}
-	sourceProperties := excludeProperties(r.c.getPropertiesOfObjectType(source), excludedProperties)
-	targetProperties := excludeProperties(r.c.getPropertiesOfObjectType(target), excludedProperties)
-	if len(sourceProperties) != len(targetProperties) {
-		return TernaryFalse
+	sourcePropIds := r.c.getPropertyIdsOfObjectType(source)
+	targetPropIds := r.c.getPropertyIdsOfObjectType(target)
+	hasExcluded := excludedProperties.Len() != 0
+	if !hasExcluded {
+		if len(sourcePropIds) != len(targetPropIds) {
+			return TernaryFalse
+		}
+	} else {
+		sourceCount := 0
+		for _, pid := range sourcePropIds {
+			if !excludedProperties.Has(r.c.symOf(pid).Name()) {
+				sourceCount++
+			}
+		}
+		targetCount := 0
+		for _, pid := range targetPropIds {
+			if !excludedProperties.Has(r.c.symOf(pid).Name()) {
+				targetCount++
+			}
+		}
+		if sourceCount != targetCount {
+			return TernaryFalse
+		}
 	}
 	result := TernaryTrue
-	for _, sourceProp := range sourceProperties {
+	for _, pid := range sourcePropIds {
+		sourceProp := r.c.symOf(pid)
+		if hasExcluded && excludedProperties.Has(sourceProp.Name()) {
+			continue
+		}
 		targetProp := r.c.getPropertyOfObjectTypeAtom(target, sourceProp.NameAtom())
 		if targetProp == nil {
 			return TernaryFalse
@@ -5060,13 +5074,14 @@ func (r *Relater) membersRelatedToIndexInfo(source *Type, targetInfo *IndexInfo,
 	result := TernaryTrue
 	keyType := r.c.typeOf(targetInfo.keyType)
 	targetValType := r.c.typeOf(targetInfo.valueType)
-	var props []*ast.Symbol
+	var propIds []SymId
 	if source.flags&TypeFlagsIntersection != 0 {
-		props = r.c.getPropertiesOfUnionOrIntersectionType(source)
+		propIds = r.c.getPropertyIdsOfUnionOrIntersectionType(source)
 	} else {
-		props = r.c.getPropertiesOfObjectType(source)
+		propIds = r.c.getPropertyIdsOfObjectType(source)
 	}
-	for _, prop := range props {
+	for _, pid := range propIds {
+		prop := r.c.symOf(pid)
 		if isIgnoredJsxProperty(source, prop) {
 			continue
 		}
@@ -5153,10 +5168,24 @@ func (r *Relater) reportErrorResults(originalSource *Type, originalTarget *Type,
 		}
 	case originalTarget.flags&TypeFlagsIntersection != 0 && originalTarget.objectFlags&ObjectFlagsIsNeverIntersection != 0:
 		message := diagnostics.The_intersection_0_was_reduced_to_never_because_property_1_has_conflicting_types_in_some_constituents
-		prop := core.Find(r.c.getPropertiesOfUnionOrIntersectionType(originalTarget), r.c.isDiscriminantWithNeverType)
+		propIds := r.c.getPropertyIdsOfUnionOrIntersectionType(originalTarget)
+		var prop *ast.Symbol
+		for _, pid := range propIds {
+			p := r.c.symOf(pid)
+			if r.c.isDiscriminantWithNeverType(p) {
+				prop = p
+				break
+			}
+		}
 		if prop == nil {
 			message = diagnostics.The_intersection_0_was_reduced_to_never_because_property_1_exists_in_multiple_constituents_and_is_private_in_some
-			prop = core.Find(r.c.getPropertiesOfUnionOrIntersectionType(originalTarget), isConflictingPrivateProperty)
+			for _, pid := range propIds {
+				p := r.c.symOf(pid)
+				if isConflictingPrivateProperty(p) {
+					prop = p
+					break
+				}
+			}
 		}
 		if prop != nil {
 			r.reportError(message, r.c.typeToStringEx(originalTarget, nil /*enclosingDeclaration*/, TypeFormatFlagsNoTypeReduction, nil), r.c.symbolToString(prop))

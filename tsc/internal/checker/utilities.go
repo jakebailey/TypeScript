@@ -360,7 +360,7 @@ func createSymbolTable(symbols []*ast.Symbol) ast.SymbolTable {
 
 type symSortEntry struct {
 	key uint64
-	sym *ast.Symbol
+	id  SymId
 }
 
 const (
@@ -393,30 +393,78 @@ func (c *Checker) symSortKey(s *ast.Symbol, lastSF **ast.SourceFile, lastIdx *ui
 	return (fileIdx << 32) | uint64(uint32(n.Pos())^(1<<31))
 }
 
-func (c *Checker) sortSymbols(symbols []*ast.Symbol) {
-	n := len(symbols)
+func (c *Checker) sortSymIds(ids []SymId) {
+	n := len(ids)
 	if n <= 1 {
 		return
 	}
 	if n == 2 {
-		if c.compareSymbolsWorker(symbols[0], symbols[1]) > 0 {
-			symbols[0], symbols[1] = symbols[1], symbols[0]
+		if c.compareSymIdsWorker(ids[0], ids[1]) > 0 {
+			ids[0], ids[1] = ids[1], ids[0]
 		}
 		return
 	}
 	var stackBuf [32]symSortEntry
 	var entries []symSortEntry
+	var saved []symSortEntry
 	if n <= len(stackBuf) {
 		entries = stackBuf[:n]
 	} else {
-		entries = make([]symSortEntry, n)
+		saved = c.symSortBuf
+		c.symSortBuf = nil
+		if cap(saved) >= n {
+			entries = saved[:n]
+		} else {
+			entries = make([]symSortEntry, n)
+		}
+	}
+	var lastSF *ast.SourceFile
+	var lastIdx uint64
+	for i, id := range ids {
+		entries[i] = symSortEntry{key: c.symSortKey(c.symOf(id), &lastSF, &lastIdx), id: id}
+	}
+	slices.SortFunc(entries, func(a, b symSortEntry) int {
+		if a.key != b.key {
+			if a.key < b.key {
+				return -1
+			}
+			return 1
+		}
+		return c.compareSymIdsWorker(a.id, b.id)
+	})
+	for i := range entries {
+		ids[i] = entries[i].id
+	}
+	if n > len(stackBuf) && cap(entries) <= 4096 {
+		c.symSortBuf = entries[:0]
+	} else if saved != nil {
+		c.symSortBuf = saved[:0]
+	}
+}
+
+func (c *Checker) sortSymbols(symbols []*ast.Symbol) {
+	n := len(symbols)
+	if n <= 3 {
+		slices.SortFunc(symbols, c.compareSymbols)
+		return
+	}
+	type symPtrSortEntry struct {
+		key uint64
+		sym *ast.Symbol
+	}
+	var stackBuf [32]symPtrSortEntry
+	var entries []symPtrSortEntry
+	if n <= len(stackBuf) {
+		entries = stackBuf[:n]
+	} else {
+		entries = make([]symPtrSortEntry, n)
 	}
 	var lastSF *ast.SourceFile
 	var lastIdx uint64
 	for i, s := range symbols {
-		entries[i] = symSortEntry{key: c.symSortKey(s, &lastSF, &lastIdx), sym: s}
+		entries[i] = symPtrSortEntry{key: c.symSortKey(s, &lastSF, &lastIdx), sym: s}
 	}
-	slices.SortFunc(entries, func(a, b symSortEntry) int {
+	slices.SortFunc(entries, func(a, b symPtrSortEntry) int {
 		if a.key != b.key {
 			if a.key < b.key {
 				return -1
@@ -428,6 +476,13 @@ func (c *Checker) sortSymbols(symbols []*ast.Symbol) {
 	for i := range entries {
 		symbols[i] = entries[i].sym
 	}
+}
+
+func (c *Checker) compareSymIdsWorker(s1, s2 SymId) int {
+	if s1 == s2 {
+		return 0
+	}
+	return c.compareSymbols(c.symOf(s1), c.symOf(s2))
 }
 
 func (c *Checker) compareSymbolsWorker(s1, s2 *ast.Symbol) int {

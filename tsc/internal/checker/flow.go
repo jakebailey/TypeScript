@@ -838,15 +838,15 @@ func (c *Checker) narrowTypeByTypeFacts(t *Type, impliedType *Type, facts TypeFa
 
 func (c *Checker) narrowTypeByDiscriminantProperty(t *Type, access *ast.Node, operator ast.Kind, value *ast.Node, assumeTrue bool) *Type {
 	if (operator == ast.KindEqualsEqualsEqualsToken || operator == ast.KindExclamationEqualsEqualsToken) && t.flags&TypeFlagsUnion != 0 {
-		keyPropertyName := c.getKeyPropertyName(t)
-		if keyPropertyName != "" {
-			if accessedName, ok := c.getAccessedPropertyName(access); ok && keyPropertyName == accessedName {
+		keyPropertyAtom := c.getKeyPropertyNameAtom(t)
+		if keyPropertyAtom != 0 {
+			if accessedName, ok := c.getAccessedPropertyName(access); ok && keyPropertyAtom.String() == accessedName {
 				candidate := c.getConstituentTypeForKeyType(t, c.getTypeOfExpression(value))
 				if candidate != nil {
 					if assumeTrue && operator == ast.KindEqualsEqualsEqualsToken || !assumeTrue && operator == ast.KindExclamationEqualsEqualsToken {
 						return candidate
 					}
-					if propType := c.getTypeOfPropertyOfType(candidate, keyPropertyName); propType != nil && isUnitType(propType) {
+					if propType := c.getTypeOfPropertyOfTypeAtom(candidate, keyPropertyAtom); propType != nil && isUnitType(propType) {
 						return c.removeType(t, candidate)
 					}
 					return t
@@ -1019,15 +1019,15 @@ func (c *Checker) getNarrowedTypeWorker(t *Type, candidate *Type, assumeTrue boo
 	}
 	// We first attempt to filter the current type, narrowing constituents as appropriate and removing
 	// constituents that are unrelated to the candidate.
-	var keyPropertyName string
+	var keyPropertyAtom core.Atom
 	if t.flags&TypeFlagsUnion != 0 {
-		keyPropertyName = c.getKeyPropertyName(t)
+		keyPropertyAtom = c.getKeyPropertyNameAtom(t)
 	}
 	narrowedType := c.mapType(candidate, func(n *Type) *Type {
 		// If a discriminant property is available, use that to reduce the type.
 		matching := t
-		if keyPropertyName != "" {
-			if discriminant := c.getTypeOfPropertyOfType(n, keyPropertyName); discriminant != nil {
+		if keyPropertyAtom != 0 {
+			if discriminant := c.getTypeOfPropertyOfTypeAtom(n, keyPropertyAtom); discriminant != nil {
 				if constituent := c.getConstituentTypeForKeyType(t, discriminant); constituent != nil {
 					matching = constituent
 				}

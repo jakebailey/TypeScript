@@ -712,11 +712,9 @@ func (c *Checker) checkApplicableSignatureForJsxCallLikeElement(node *ast.Node, 
 // @remarks Because this function calls getSpreadType, it needs to use the same checks as checkObjectLiteral,
 // which also calls getSpreadType.
 func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeElement *ast.Node, checkMode CheckMode) *Type {
-	var allAttributesTable ast.SymbolTable
-	if c.strictNullChecks {
-		allAttributesTable = ast.NewSymbolTable()
-	}
-	attributesTable := ast.NewSymbolTable()
+	var allAttributesTable checkerSymTable
+	checkAllAttributes := c.strictNullChecks
+	var attributesTable checkerSymTable
 	var attributesSymbol *ast.Symbol
 	attributeParent := openingLikeElement
 	spread := c.emptyJsxObjectType
@@ -726,7 +724,7 @@ func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeEleme
 	objectFlags := ObjectFlagsJsxAttributes
 	createJsxAttributesType := func() *Type {
 		objectFlags |= ObjectFlagsFreshLiteral
-		result := c.newAnonymousType(attributesSymbol, attributesTable, nil, nil, nil)
+		result := c.newAnonymousTypeFromId(attributesSymbol, c.addCheckerSymTable(attributesTable), nil, nil, nil)
 		result.objectFlags |= objectFlags | ObjectFlagsObjectLiteral | ObjectFlagsContainsObjectOrArrayLiteral
 		return result
 	}
@@ -754,9 +752,10 @@ func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeEleme
 				links := c.valueSymbolLinks.Get(attributeSymbol)
 				links.resolvedType = typeIdOf(exprType)
 				links.target = c.symToId(member)
-				attributesTable.SetAtom(attributeSymbol.NameAtom(), attributeSymbol)
-				if allAttributesTable != nil {
-					allAttributesTable.SetAtom(attributeSymbol.NameAtom(), attributeSymbol)
+				attrSymId := c.symToId(attributeSymbol)
+				attributesTable.SetAtom(attributeSymbol.NameAtom(), attrSymId)
+				if checkAllAttributes {
+					allAttributesTable.SetAtom(attributeSymbol.NameAtom(), attrSymId)
 				}
 				if attributeDecl.Name().Text() == jsxChildrenPropertyName {
 					explicitlySpecifyChildrenAttribute = true
@@ -772,7 +771,7 @@ func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeEleme
 				debug.Assert(attributeDecl.Kind == ast.KindJsxSpreadAttribute)
 				if attributesTable.Len() != 0 {
 					spread = c.getSpreadType(spread, createJsxAttributesType(), attributesSymbol, objectFlags, false /*readonly*/)
-					attributesTable = ast.NewSymbolTable()
+					attributesTable = checkerSymTable{}
 				}
 				exprType := c.getReducedType(c.checkExpressionEx(attributeDecl.Expression(), checkMode&CheckModeInferential))
 				if IsTypeAny(exprType) {
@@ -780,8 +779,8 @@ func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeEleme
 				}
 				if c.isValidSpreadType(exprType) {
 					spread = c.getSpreadType(spread, exprType, attributesSymbol, objectFlags, false /*readonly*/)
-					if allAttributesTable != nil {
-						c.checkSpreadPropOverrides(exprType, allAttributesTable, attributeDecl)
+					if checkAllAttributes {
+						c.checkSpreadPropOverrides(exprType, &allAttributesTable, attributeDecl)
 					}
 				} else {
 					c.error(attributeDecl.Expression(), diagnostics.Spread_types_may_only_be_created_from_object_types)
@@ -850,9 +849,9 @@ func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeEleme
 			childrenPropSymbol.SetValueDeclaration(c.factory.NewPropertySignatureDeclaration(nil, c.factory.NewIdentifier(jsxChildrenPropertyName), nil /*postfixToken*/, nil /*type*/, nil /*initializer*/))
 			childrenPropSymbol.ValueDeclaration().Parent = attributeParent
 			childrenPropSymbol.ValueDeclaration().AsPropertySignatureDeclaration().Symbol = childrenPropSymbol
-			childPropMap := ast.NewSymbolTable()
-			childPropMap.Set(jsxChildrenPropertyName, childrenPropSymbol)
-			spread = c.getSpreadType(spread, c.newAnonymousType(attributesSymbol, childPropMap, nil, nil, nil), attributesSymbol, objectFlags|c.getPropagatingFlagsOfTypes(childTypes, TypeFlagsNone), false /*readonly*/)
+			childPropMap := newCheckerSymTableWithCapacity(1)
+			childPropMap.SetAtom(childrenPropSymbol.NameAtom(), c.symToId(childrenPropSymbol))
+			spread = c.getSpreadType(spread, c.newAnonymousTypeFromId(attributesSymbol, c.addCheckerSymTable(childPropMap), nil, nil, nil), attributesSymbol, objectFlags|c.getPropagatingFlagsOfTypes(childTypes, TypeFlagsNone), false /*readonly*/)
 		}
 	}
 	if hasSpreadAnyType {
@@ -1099,15 +1098,15 @@ func (c *Checker) getNameFromJsxElementAttributesContainer(nameOfAttribPropConta
 		jsxElementAttribPropInterfaceSym := c.getSymbol(jsxNamespace.Exports(), nameOfAttribPropContainer, ast.SymbolFlagsType)
 		if jsxElementAttribPropInterfaceSym != nil {
 			jsxElementAttribPropInterfaceType := c.getDeclaredTypeOfSymbol(jsxElementAttribPropInterfaceSym)
-			propertiesOfJsxElementAttribPropInterface := c.getPropertiesOfType(jsxElementAttribPropInterfaceType)
+			propIds := c.getPropertyIdsOfType(jsxElementAttribPropInterfaceType)
 			// Element Attributes has zero properties, so the element attributes type will be the class instance type
-			if len(propertiesOfJsxElementAttribPropInterface) == 0 {
+			if len(propIds) == 0 {
 				return ""
 			}
-			if len(propertiesOfJsxElementAttribPropInterface) == 1 {
-				return propertiesOfJsxElementAttribPropInterface[0].Name()
+			if len(propIds) == 1 {
+				return c.symOf(propIds[0]).Name()
 			}
-			if len(propertiesOfJsxElementAttribPropInterface) > 1 && len(jsxElementAttribPropInterfaceSym.Declarations()) != 0 {
+			if len(propIds) > 1 && len(jsxElementAttribPropInterfaceSym.Declarations()) != 0 {
 				// More than one property on ElementAttributesProperty is an error
 				c.error(jsxElementAttribPropInterfaceSym.Declarations()[0], diagnostics.The_global_type_JSX_0_may_not_have_more_than_one_property, nameOfAttribPropContainer)
 			}

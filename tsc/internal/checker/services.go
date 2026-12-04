@@ -151,7 +151,11 @@ func (c *Checker) ForEachExportAndPropertyOfModule(moduleSymbol *ast.Symbol, cb 
 	if reducedType.flags&TypeFlagsStructuredType == 0 {
 		return
 	}
-	for name, symbol := range c.resolveStructuredTypeMembers(reducedType).getMembers(c).All() {
+	membersId := c.resolveStructuredTypeMembers(reducedType).ensureMembersId(c)
+	n := c.symTableLen(membersId)
+	for i := range n {
+		name := c.symTableKeyAtomAt(membersId, i).String()
+		symbol := c.symTableSymAt(membersId, i)
 		if c.isNamedMember(symbol, name) {
 			cb(symbol, name)
 		}

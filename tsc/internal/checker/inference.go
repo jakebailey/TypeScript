@@ -978,7 +978,8 @@ func (c *Checker) inferFromIndexTypes(n *InferenceState, source *Type, target *T
 		for _, targetInfo := range indexInfos {
 			targetKeyType := c.typeOf(targetInfo.keyType)
 			var propTypes []*Type
-			for _, prop := range c.getPropertiesOfType(source) {
+			for _, pid := range c.getPropertyIdsOfType(source) {
+				prop := c.symOf(pid)
 				if c.isApplicableIndexType(c.getLiteralTypeFromProperty(prop, TypeFlagsStringOrNumberLiteralOrUnique, false), targetKeyType) {
 					propType := c.getTypeOfSymbol(prop)
 					if prop.Flags()&ast.SymbolFlagsOptional != 0 {
@@ -1044,7 +1045,11 @@ func (c *Checker) inferToMappedType(n *InferenceState, source *Type, target *Typ
 		}
 		// If no inferences can be made to K's constraint, infer from a union of the property types
 		// in the source to the template type X.
-		propTypes := core.Map(c.getPropertiesOfType(source), c.getTypeOfSymbol)
+		propIds := c.getPropertyIdsOfType(source)
+		propTypes := make([]*Type, len(propIds))
+		for i, pid := range propIds {
+			propTypes[i] = c.getTypeOfSymbol(c.symOf(pid))
+		}
 		indexTypes := core.Map(c.getIndexInfosOfType(source), func(info *IndexInfo) *Type {
 			if info != c.enumNumberIndexInfo {
 				return c.typeOf(info.valueType)
@@ -1074,7 +1079,7 @@ func (c *Checker) inferTypeForHomomorphicMappedType(source *Type, target *Type, 
 func (c *Checker) createReverseMappedType(source *Type, target *Type, constraint *Type) *Type {
 	// We consider a source type reverse mappable if it has a string index signature or if
 	// it has one or more properties and is of a partially inferable type.
-	if !(c.getIndexInfoOfType(source, c.stringType) != nil || len(c.getPropertiesOfType(source)) != 0 && c.isPartiallyInferableType(source)) {
+	if !(c.getIndexInfoOfType(source, c.stringType) != nil || c.getPropertyCountOfType(source) != 0 && c.isPartiallyInferableType(source)) {
 		return nil
 	}
 	// For arrays and tuples we infer new arrays and tuples where the reverse mapping has been
@@ -1119,9 +1124,18 @@ func (c *Checker) createReverseMappedType(source *Type, target *Type, constraint
 // literal { a: 123, b: x => true } is marked non-inferable because it contains a context sensitive
 // arrow function, but is considered partially inferable because property 'a' has an inferable type.
 func (c *Checker) isPartiallyInferableType(t *Type) bool {
-	return t.objectFlags&ObjectFlagsNonInferrableType == 0 || isObjectLiteralType(t) && core.Some(c.getPropertiesOfType(t), func(prop *ast.Symbol) bool {
-		return c.isPartiallyInferableType(c.getTypeOfSymbol(prop))
-	}) || isTupleType(t) && core.Some(c.getElementTypes(t), c.isPartiallyInferableType)
+	if t.objectFlags&ObjectFlagsNonInferrableType == 0 {
+		return true
+	}
+	if isObjectLiteralType(t) {
+		for _, pid := range c.getPropertyIdsOfType(t) {
+			if c.isPartiallyInferableType(c.getTypeOfSymbol(c.symOf(pid))) {
+				return true
+			}
+		}
+		return false
+	}
+	return isTupleType(t) && core.Some(c.getElementTypes(t), c.isPartiallyInferableType)
 }
 
 func (c *Checker) inferReverseMappedType(source *Type, target *Type, constraint *Type) *Type {
@@ -1170,9 +1184,11 @@ func (c *Checker) resolveReverseMappedTypeMembers(t *Type) {
 	if indexInfo != nil {
 		indexInfos = []*IndexInfo{c.newIndexInfo(c.stringType, core.OrElse(c.inferReverseMappedType(c.typeOf(indexInfo.valueType), rMappedType, rConstraintType), c.unknownType), readonlyMask && indexInfo.isReadonly, nil, nil)}
 	}
-	members := ast.NewSymbolTable()
+	sourcePropIds := c.getPropertyIdsOfType(rSource)
+	members := newCheckerSymTableWithCapacity(len(sourcePropIds))
 	limitedConstraint := c.getLimitedConstraint(t)
-	for _, prop := range c.getPropertiesOfType(rSource) {
+	for _, pid := range sourcePropIds {
+		prop := c.symOf(pid)
 		// Private and protected properties are never produced by keyof, so they have no counterpart in a
 		// reverse mapped type. Copying them would surface them as public properties of the inferred type.
 		if getDeclarationModifierFlagsFromSymbol(prop)&ast.ModifierFlagsNonPublicAccessibilityModifier != 0 {
@@ -1206,9 +1222,9 @@ func (c *Checker) resolveReverseMappedTypeMembers(t *Type) {
 			links.mappedType = rMappedType
 			links.constraintType = rConstraintType
 		}
-		members.SetAtom(prop.NameAtom(), inferredProp)
+		members.SetAtom(prop.NameAtom(), c.symToId(inferredProp))
 	}
-	c.setStructuredTypeMembers(t, members, nil, nil, indexInfos)
+	c.setStructuredTypeMembersFromId(t, c.addCheckerSymTable(members), nil, nil, indexInfos)
 }
 
 func (c *Checker) getTypeOfReverseMappedSymbol(symbol *ast.Symbol) *Type {
@@ -1312,7 +1328,7 @@ func (c *Checker) isTypeCloselyMatchedBy(s *Type, t *Type) bool {
 
 // Create an object with properties named in the string literal type. Every property has type `any`.
 func (c *Checker) createEmptyObjectTypeFromStringLiteral(t *Type) *Type {
-	members := ast.NewSymbolTable()
+	var members checkerSymTable
 	for _, t := range t.Distributed() {
 		if t.flags&TypeFlagsStringLiteral == 0 {
 			continue
@@ -1324,13 +1340,13 @@ func (c *Checker) createEmptyObjectTypeFromStringLiteral(t *Type) *Type {
 			literalProp.SetDeclarations(sym.Declarations())
 			literalProp.SetValueDeclaration(sym.ValueDeclaration())
 		}
-		members.Set(name, literalProp)
+		members.SetAtom(literalProp.NameAtom(), c.symToId(literalProp))
 	}
 	var indexInfos []*IndexInfo
 	if t.flags&TypeFlagsString != 0 {
 		indexInfos = []*IndexInfo{c.newIndexInfo(c.stringType, c.emptyObjectType, false /*isReadonly*/, nil, nil)}
 	}
-	return c.newAnonymousType(nil, members, nil, nil, indexInfos)
+	return c.newAnonymousTypeFromId(nil, c.addCheckerSymTable(members), nil, nil, indexInfos)
 }
 
 func (c *Checker) newInferenceContext(typeParameters []*Type, signature *Signature, flags InferenceFlags, compareTypes TypeComparer) *InferenceContext {
