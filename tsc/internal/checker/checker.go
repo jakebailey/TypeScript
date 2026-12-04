@@ -18150,22 +18150,27 @@ func getConditionalTypeKey(typeArguments []*Type, alias *TypeAlias, forConstrain
 	return b.hash()
 }
 
-func getRelationKey(source *Type, target *Type, intersectionState IntersectionState, isIdentity bool, ignoreConstraints bool) (CacheHashKey, bool) {
+func getRelationKey(source *Type, target *Type, intersectionState IntersectionState, isIdentity bool, ignoreConstraints bool) (relationKey, bool) {
 	if isIdentity && source.id > target.id {
 		source, target = target, source
 	}
-	var b keyBuilder
-	var constrained bool
 	if isTypeReferenceWithGenericArguments(source) && isTypeReferenceWithGenericArguments(target) {
+		var b keyBuilder
 		b.writeByte('g')
-		constrained = b.writeGenericTypeReferences(source, target, ignoreConstraints)
-	} else {
-		b.writeByte('s')
-		b.writeType(source)
-		b.writeType(target)
+		constrained := b.writeGenericTypeReferences(source, target, ignoreConstraints)
+		b.writeUint32(uint32(intersectionState))
+		return relationKey{hash: b.hash()}, constrained
 	}
+	if source.id != 0 && target.id != 0 && source.id <= relationMaxPackId && target.id <= relationMaxPackId {
+		packed := packSimpleRelationKey(source.id, target.id, intersectionState)
+		return relationKey{packed: packed}, false
+	}
+	var b keyBuilder
+	b.writeByte('s')
+	b.writeType(source)
+	b.writeType(target)
 	b.writeUint32(uint32(intersectionState))
-	return b.hash(), constrained
+	return relationKey{hash: b.hash()}, false
 }
 
 func getNodeListKey(nodes []*ast.Node) CacheHashKey {
