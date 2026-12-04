@@ -1012,40 +1012,113 @@ func (c *Checker) releaseTemporaryTypeSet(set *temporaryTypeSet) {
 	c.freeTypeSets = set
 }
 
-// temporaryPropertyCounts counts property names in first-occurrence order.
+// temporaryPropertyCounts counts interned property names in first-occurrence order
+// using a generation-cleared pointer-free open-addressing index (O(1) clear).
 type temporaryPropertyCounts struct {
 	entries []propertyCount
-	indices map[string]int32
+	slots   []propCountSlot
+	gen     uint32
 	next    *temporaryPropertyCounts
 }
 
 type propertyCount struct {
-	name  string
+	name  core.Atom
 	count int32
 }
 
-func (p *temporaryPropertyCounts) Add(name string) {
-	if i, ok := p.indices[name]; ok {
-		p.entries[i].count++
-		return
-	}
-	p.AddNew(name)
+const (
+	propCountHashMul   = 0x9e3779b9
+	propCountInitSlots = 16
+)
+
+type propCountSlot struct {
+	key core.Atom
+	idx int32
+	gen uint32
 }
 
-// AddNew adds a name known not to have been added yet, skipping the lookup.
-func (p *temporaryPropertyCounts) AddNew(name string) {
-	if p.indices == nil {
-		p.indices = make(map[string]int32)
+func (p *temporaryPropertyCounts) AddAtom(name core.Atom) {
+	if len(p.slots) != 0 {
+		mask := uint32(len(p.slots) - 1)
+		gen := p.gen
+		for slot := (uint32(name) * propCountHashMul) & mask; ; slot = (slot + 1) & mask {
+			s := &p.slots[slot]
+			if s.gen != gen {
+				break
+			}
+			if s.key == name {
+				p.entries[s.idx].count++
+				return
+			}
+		}
 	}
-	p.indices[name] = int32(len(p.entries))
+	p.AddNewAtom(name)
+}
+
+func (p *temporaryPropertyCounts) AddNewAtom(name core.Atom) {
+	if len(p.slots) == 0 {
+		p.slots = make([]propCountSlot, propCountInitSlots)
+		p.gen = 1
+	} else if (len(p.entries)+1)*4 >= len(p.slots)*3 {
+		p.grow()
+	}
+	idx := int32(len(p.entries))
 	p.entries = append(p.entries, propertyCount{name: name, count: 1})
+	mask := uint32(len(p.slots) - 1)
+	gen := p.gen
+	for slot := (uint32(name) * propCountHashMul) & mask; ; slot = (slot + 1) & mask {
+		s := &p.slots[slot]
+		if s.gen != gen {
+			*s = propCountSlot{key: name, idx: idx, gen: gen}
+			return
+		}
+	}
+}
+
+func (p *temporaryPropertyCounts) grow() {
+	newSize := uint32(max(len(p.slots)*2, propCountInitSlots))
+	newMask := newSize - 1
+	newSlots := make([]propCountSlot, newSize)
+	for i := range p.entries {
+		key := p.entries[i].name
+		for slot := (uint32(key) * propCountHashMul) & newMask; ; slot = (slot + 1) & newMask {
+			if newSlots[slot].gen == 0 {
+				newSlots[slot] = propCountSlot{key: key, idx: int32(i), gen: 1}
+				break
+			}
+		}
+	}
+	p.slots = newSlots
+	p.gen = 1
+}
+
+func (p *temporaryPropertyCounts) Add(name string) {
+	p.AddAtom(core.InternAtom(name))
+}
+
+func (p *temporaryPropertyCounts) AddNew(name string) {
+	p.AddNewAtom(core.InternAtom(name))
 }
 
 func (p *temporaryPropertyCounts) Count(name string) int {
-	if i, ok := p.indices[name]; ok {
-		return int(p.entries[i].count)
+	if len(p.entries) == 0 {
+		return 0
 	}
-	return 0
+	atom, ok := core.LookupAtom(name)
+	if !ok {
+		return 0
+	}
+	mask := uint32(len(p.slots) - 1)
+	gen := p.gen
+	for slot := (uint32(atom) * propCountHashMul) & mask; ; slot = (slot + 1) & mask {
+		s := &p.slots[slot]
+		if s.gen != gen {
+			return 0
+		}
+		if s.key == atom {
+			return int(p.entries[s.idx].count)
+		}
+	}
 }
 
 func (p *temporaryPropertyCounts) Size() int {
@@ -1053,9 +1126,15 @@ func (p *temporaryPropertyCounts) Size() int {
 }
 
 func (p *temporaryPropertyCounts) Clear() {
-	clear(p.entries)
+	if len(p.entries) == 0 {
+		return
+	}
 	p.entries = p.entries[:0]
-	clear(p.indices)
+	p.gen++
+	if p.gen == 0 {
+		clear(p.slots)
+		p.gen = 1
+	}
 }
 
 func (c *Checker) getTemporaryPropertyCounts() *temporaryPropertyCounts {

@@ -1099,9 +1099,10 @@ func (c *Checker) getUnmatchedPropertiesWorker(source *Type, target *Type, requi
 			continue
 		}
 		if requireOptionalProperties || targetProp.Flags()&ast.SymbolFlagsOptional == 0 && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0 {
-			sourceProp := c.getPropertyOfType(source, targetProp.Name())
+			nameAtom := targetProp.NameAtom()
+			sourceProp := c.getPropertyOfTypeAtom(source, nameAtom)
 			if sourceProp == nil || matchDiscriminantProperties {
-				targetProp = c.getPropertyOfType(target, targetProp.Name())
+				targetProp = c.getPropertyOfTypeAtom(target, nameAtom)
 			}
 			if sourceProp == nil {
 				if propsOut == nil {
@@ -4543,7 +4544,7 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 	}
 	if isObjectLiteralType(target) {
 		for _, sourceProp := range excludeProperties(r.c.getPropertiesOfType(source), excludedProperties) {
-			if r.c.getPropertyOfObjectType(target, sourceProp.Name()) == nil {
+			if r.c.getPropertyOfObjectTypeAtom(target, sourceProp.NameAtom()) == nil {
 				if reportErrors {
 					r.reportError(diagnostics.Property_0_does_not_exist_on_type_1, r.c.symbolToString(sourceProp), r.c.TypeToString(target))
 				}
@@ -4563,7 +4564,7 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 					continue
 				}
 			}
-			sourceProp := r.c.getPropertyOfType(source, targetProp.Name())
+			sourceProp := r.c.getPropertyOfTypeAtom(source, targetProp.NameAtom())
 			if sourceProp != nil && sourceProp != targetProp {
 				related := r.propertyRelatedTo(source, target, sourceProp, targetProp, r.c.getNonMissingTypeOfSymbol, reportErrors, intersectionState, r.relation == r.c.comparableRelation)
 				if related == TernaryFalse {

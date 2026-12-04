@@ -1548,6 +1548,7 @@ func (c *Checker) createNameResolver() *binder.NameResolver {
 		ArgumentsSymbol:                  c.argumentsSymbol,
 		RequireSymbol:                    c.requireSymbol,
 		Lookup:                           c.getSymbol,
+		LookupAtom:                       c.getSymbolAtom,
 		SymbolReferenced:                 c.symbolReferenced,
 		SetRequiresScopeChangeCache:      c.setRequiresScopeChangeCache,
 		GetRequiresScopeChangeCache:      c.getRequiresScopeChangeCache,
@@ -2251,7 +2252,18 @@ func (c *Checker) addTypeOnlyDeclarationRelatedInfo(diagnostic *ast.Diagnostic, 
 
 func (c *Checker) getSymbol(symbols ast.SymbolTable, name string, meaning ast.SymbolFlags) *ast.Symbol {
 	if meaning&ast.SymbolFlagsAll != 0 {
-		symbol := c.getMergedSymbol(symbols.Get(name))
+		atom, ok := core.LookupAtom(name)
+		if !ok {
+			return nil
+		}
+		return c.getSymbolAtom(symbols, atom, meaning)
+	}
+	return nil
+}
+
+func (c *Checker) getSymbolAtom(symbols ast.SymbolTable, name core.Atom, meaning ast.SymbolFlags) *ast.Symbol {
+	if meaning&ast.SymbolFlagsAll != 0 {
+		symbol := c.getMergedSymbol(symbols.GetAtom(name))
 		if symbol != nil {
 			if symbol.Flags()&meaning != 0 {
 				return symbol
@@ -14412,6 +14424,14 @@ func (c *Checker) newSymbol(flags ast.SymbolFlags, name string) *ast.Symbol {
 	return result
 }
 
+func (c *Checker) newSymbolAtom(flags ast.SymbolFlags, name core.Atom) *ast.Symbol {
+	c.SymbolCount++
+	result := c.symbolWithDataArena.New().Initialize()
+	result.SetFlags(flags | ast.SymbolFlagsTransient)
+	result.SetNameAtom(name)
+	return result
+}
+
 func (c *Checker) newSharedDataSymbol(symbol *ast.Symbol) *ast.Symbol {
 	c.SymbolCount++
 	result := c.symbolArena.New()
@@ -14422,6 +14442,12 @@ func (c *Checker) newSharedDataSymbol(symbol *ast.Symbol) *ast.Symbol {
 
 func (c *Checker) newSymbolEx(flags ast.SymbolFlags, name string, checkFlags ast.CheckFlags) *ast.Symbol {
 	result := c.newSymbol(flags, name)
+	result.SetCheckFlags(checkFlags)
+	return result
+}
+
+func (c *Checker) newSymbolExAtom(flags ast.SymbolFlags, name core.Atom, checkFlags ast.CheckFlags) *ast.Symbol {
+	result := c.newSymbolAtom(flags, name)
 	result.SetCheckFlags(checkFlags)
 	return result
 }
@@ -19468,9 +19494,9 @@ func (c *Checker) getLazyStateOfType(t *Type) *LazyState {
 func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol {
 	d := t.AsUnionOrIntersectionType()
 	if d.resolvedProperties == nil {
-		var checked collections.Set[string]
 		props := []*ast.Symbol{}
 		types := d.types
+		skipAugment := t.flags&TypeFlagsIntersection != 0
 		if t.flags&TypeFlagsUnion != 0 {
 			// Find the constituent type of the union with the fewest properties and no index signature. This type will be used
 			// as the representative for checking properties of the union, as all properties must be present in all constituent types.
@@ -19488,17 +19514,27 @@ func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol 
 				}
 			}
 			if smallestType != nil {
-				types = []*Type{smallestType}
-			}
-		}
-		for _, current := range types {
-			for _, prop := range c.getPropertiesOfType(current) {
-				if !checked.Has(prop.Name()) {
-					checked.Add(prop.Name())
-					combinedProp := c.getPropertyOfUnionOrIntersectionType(t, prop.Name(), t.flags&TypeFlagsIntersection != 0 /*skipObjectFunctionPropertyAugment*/)
+				for _, prop := range c.getPropertiesOfType(smallestType) {
+					combinedProp := c.getPropertyOfUnionOrIntersectionTypeAtom(t, prop.NameAtom(), skipAugment)
 					if combinedProp != nil {
 						props = append(props, combinedProp)
 					}
+				}
+				d.resolvedProperties = props
+				return d.resolvedProperties
+			}
+		}
+		checked := c.getTempU32Set()
+		defer c.putTempU32Set(checked)
+		for _, current := range types {
+			for _, prop := range c.getPropertiesOfType(current) {
+				nameAtom := prop.NameAtom()
+				if !checked.add(uint32(nameAtom)) {
+					continue
+				}
+				combinedProp := c.getPropertyOfUnionOrIntersectionTypeAtom(t, nameAtom, skipAugment)
+				if combinedProp != nil {
+					props = append(props, combinedProp)
 				}
 			}
 		}
@@ -19508,30 +19544,35 @@ func (c *Checker) getPropertiesOfUnionOrIntersectionType(t *Type) []*ast.Symbol 
 }
 
 func (c *Checker) getPropertyOfType(t *Type, name string) *ast.Symbol {
-	return c.getPropertyOfTypeEx(t, name, false /*skipObjectFunctionPropertyAugment*/, false /*includeTypeOnlyMembers*/)
+	return c.getPropertyOfTypeExAtom(t, core.InternAtom(name), false /*skipObjectFunctionPropertyAugment*/, false /*includeTypeOnlyMembers*/)
+}
+
+func (c *Checker) getPropertyOfTypeAtom(t *Type, name core.Atom) *ast.Symbol {
+	return c.getPropertyOfTypeExAtom(t, name, false /*skipObjectFunctionPropertyAugment*/, false /*includeTypeOnlyMembers*/)
+}
+
+func (c *Checker) getPropertyOfTypeEx(t *Type, name string, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
+	return c.getPropertyOfTypeExAtom(t, core.InternAtom(name), skipObjectFunctionPropertyAugment, includeTypeOnlyMembers)
 }
 
 /**
  * Return the symbol for the property with the given name in the given type. Creates synthetic union properties when
  * necessary, maps primitive types and type parameters are to their apparent types, and augments with properties from
  * Object and Function as appropriate.
- *
- * @param type a type to look up property from
- * @param name a name of property to look up in a given type
  */
-func (c *Checker) getPropertyOfTypeEx(t *Type, name string, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
+func (c *Checker) getPropertyOfTypeExAtom(t *Type, name core.Atom, skipObjectFunctionPropertyAugment bool, includeTypeOnlyMembers bool) *ast.Symbol {
 	t = c.getReducedApparentType(t)
 	switch {
 	case t.flags&TypeFlagsObject != 0:
 		if t.objectFlags&ObjectFlagsMembersResolved == 0 && len(c.resolvingObjectTypeStack) != 0 {
-			if symbol := c.getDeclaredPropertyOfResolvingType(t, name); symbol != nil {
+			if symbol := c.getDeclaredPropertyOfResolvingTypeAtom(t, name); symbol != nil {
 				return symbol
 			}
 		}
 		resolved := c.resolveStructuredTypeMembers(t)
-		symbol := resolved.getMember(name)
+		symbol := resolved.getMemberAtom(name)
 		if symbol != nil {
-			if !includeTypeOnlyMembers && t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 && c.moduleSymbolLinks.Get(t.symbol).typeOnlyExportStarMap[name] != nil {
+			if !includeTypeOnlyMembers && t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 && c.moduleSymbolLinks.Get(t.symbol).typeOnlyExportStarMap[name.String()] != nil {
 				// If this is the type of a module, `resolved.members.get(name)` might have effectively skipped over
 				// an `export type * from './foo'`, leaving `symbolIsValue` unable to see that the symbol is being
 				// viewed through a type-only export.
@@ -19554,23 +19595,23 @@ func (c *Checker) getPropertyOfTypeEx(t *Type, name string, skipObjectFunctionPr
 			functionType = c.globalNewableFunctionType
 		}
 		if functionType != nil {
-			symbol = c.getPropertyOfObjectType(functionType, name)
+			symbol = c.getPropertyOfObjectTypeAtom(functionType, name)
 			if symbol != nil {
 				return symbol
 			}
 		}
-		return c.getPropertyOfObjectType(c.globalObjectType, name)
+		return c.getPropertyOfObjectTypeAtom(c.globalObjectType, name)
 	case t.flags&TypeFlagsIntersection != 0:
-		prop := c.getPropertyOfUnionOrIntersectionType(t, name, true /*skipObjectFunctionPropertyAugment*/)
+		prop := c.getPropertyOfUnionOrIntersectionTypeAtom(t, name, true /*skipObjectFunctionPropertyAugment*/)
 		if prop != nil {
 			return prop
 		}
 		if !skipObjectFunctionPropertyAugment {
-			return c.getPropertyOfUnionOrIntersectionType(t, name, skipObjectFunctionPropertyAugment)
+			return c.getPropertyOfUnionOrIntersectionTypeAtom(t, name, skipObjectFunctionPropertyAugment)
 		}
 		return nil
 	case t.flags&TypeFlagsUnion != 0:
-		return c.getPropertyOfUnionOrIntersectionType(t, name, skipObjectFunctionPropertyAugment)
+		return c.getPropertyOfUnionOrIntersectionTypeAtom(t, name, skipObjectFunctionPropertyAugment)
 	}
 	return nil
 }
@@ -19579,16 +19620,16 @@ func (c *Checker) getPropertyOfTypeEx(t *Type, name string, skipObjectFunctionPr
 // means that base classes of a class or interface can access members declared in the class or interface
 // during its resolution without causing a circularity error. Members resolved by this function are
 // eventually propagated into the resolved members of the class or interface.
-func (c *Checker) getDeclaredPropertyOfResolvingType(t *Type, name string) *ast.Symbol {
+func (c *Checker) getDeclaredPropertyOfResolvingTypeAtom(t *Type, name core.Atom) *ast.Symbol {
 	for i := len(c.resolvingObjectTypeStack) - 1; i >= 0; i-- {
 		if c.resolvingObjectTypeStack[i].t == t {
-			resolved := c.resolvingObjectTypeStack[i].resolvedMembers.Get(name)
+			resolved := c.resolvingObjectTypeStack[i].resolvedMembers.GetAtom(name)
 			if resolved == nil {
-				if symbol := c.resolveDeclaredMembers(getTargetType(t)).declaredMembers.Get(name); symbol != nil && c.isNamedMember(symbol, name) {
+				if symbol := c.resolveDeclaredMembers(getTargetType(t)).declaredMembers.GetAtom(name); symbol != nil && c.isNamedMember(symbol, name.String()) {
 					resolved = c.instantiateSymbol(symbol, c.resolvingObjectTypeStack[i].mapper)
 				} else {
 					for _, baseType := range c.resolvingObjectTypeStack[i].baseTypes {
-						if symbol := c.getPropertyOfTypeEx(baseType, name, true, false); symbol != nil && !isStaticPrivateIdentifierProperty(symbol) {
+						if symbol := c.getPropertyOfTypeExAtom(baseType, name, true, false); symbol != nil && !isStaticPrivateIdentifierProperty(symbol) {
 							resolved = symbol
 							break
 						}
@@ -19598,7 +19639,7 @@ func (c *Checker) getDeclaredPropertyOfResolvingType(t *Type, name string) *ast.
 					if c.resolvingObjectTypeStack[i].resolvedMembers == nil {
 						c.resolvingObjectTypeStack[i].resolvedMembers = ast.NewSymbolTableWithCapacity(1)
 					}
-					c.resolvingObjectTypeStack[i].resolvedMembers.Set(name, resolved)
+					c.resolvingObjectTypeStack[i].resolvedMembers.SetAtom(name, resolved)
 				}
 			}
 			return resolved
@@ -19611,12 +19652,12 @@ func (c *Checker) getDeclaredPropertyOfResolvingType(t *Type, name string) *ast.
 // matching getPropertyOfTypeEx(t, name, skipObjectFunctionPropertyAugment, false).
 // Reports false when full lookup is needed (unresolved, mapped, or value-module types,
 // symbols without SymbolFlagsValue, or missing members when Object/Function augmentation applies).
-func getValueMemberOfResolvedObjectType(t *Type, name string, skipObjectFunctionPropertyAugment bool) (*ast.Symbol, bool) {
+func getValueMemberOfResolvedObjectTypeAtom(t *Type, name core.Atom, skipObjectFunctionPropertyAugment bool) (*ast.Symbol, bool) {
 	if t.flags != TypeFlagsObject || t.objectFlags&(ObjectFlagsMapped|ObjectFlagsMembersResolved) != ObjectFlagsMembersResolved ||
 		t.symbol != nil && t.symbol.Flags()&ast.SymbolFlagsValueModule != 0 {
 		return nil, false
 	}
-	prop := t.AsStructuredType().getMember(name)
+	prop := t.AsStructuredType().getMemberAtom(name)
 	if prop == nil {
 		return nil, skipObjectFunctionPropertyAugment
 	}
@@ -22261,9 +22302,13 @@ func (c *Checker) includeMixinType(t *Type, types []*Type, mixinFlags []bool, in
  * return the symbol for that property. Otherwise return undefined.
  */
 func (c *Checker) getPropertyOfObjectType(t *Type, name string) *ast.Symbol {
+	return c.getPropertyOfObjectTypeAtom(t, core.InternAtom(name))
+}
+
+func (c *Checker) getPropertyOfObjectTypeAtom(t *Type, name core.Atom) *ast.Symbol {
 	if t.flags&TypeFlagsObject != 0 {
 		resolved := c.resolveStructuredTypeMembers(t)
-		symbol := resolved.getMember(name)
+		symbol := resolved.getMemberAtom(name)
 		if symbol != nil && c.symbolIsValue(symbol) {
 			return symbol
 		}
@@ -22272,7 +22317,11 @@ func (c *Checker) getPropertyOfObjectType(t *Type, name string) *ast.Symbol {
 }
 
 func (c *Checker) getPropertyOfUnionOrIntersectionType(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
-	prop := c.getUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment)
+	return c.getPropertyOfUnionOrIntersectionTypeAtom(t, core.InternAtom(name), skipObjectFunctionPropertyAugment)
+}
+
+func (c *Checker) getPropertyOfUnionOrIntersectionTypeAtom(t *Type, name core.Atom, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	prop := c.getUnionOrIntersectionPropertyAtom(t, name, skipObjectFunctionPropertyAugment)
 	// We need to filter out partial properties in union types
 	if prop != nil && prop.CheckFlags()&ast.CheckFlagsReadPartial != 0 {
 		return nil
@@ -22280,42 +22329,74 @@ func (c *Checker) getPropertyOfUnionOrIntersectionType(t *Type, name string, ski
 	return prop
 }
 
+func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	return c.getUnionOrIntersectionPropertyAtom(t, core.InternAtom(name), skipObjectFunctionPropertyAugment)
+}
+
 // Return the symbol for a given property in a union or intersection type, or undefined if the property
 // does not exist in any constituent type. Note that the returned property may only be present in some
 // constituents, in which case the isPartial flag is set when the containing type is union type. We need
 // these partial properties when identifying discriminant properties, but otherwise they are filtered out
 // and do not appear to be present in the union type.
-func (c *Checker) getUnionOrIntersectionProperty(t *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+func (c *Checker) getUnionOrIntersectionPropertyAtom(t *Type, name core.Atom, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
 	data := t.AsUnionOrIntersectionType()
 	if skipObjectFunctionPropertyAugment {
-		if prop := data.propertyCacheWithoutFunctionPropertyAugment.Get(name); prop != nil {
+		if prop := data.propertyCacheWithoutFunctionPropertyAugment.GetAtom(name); prop != nil {
 			return prop
 		}
 	} else {
-		if prop := data.propertyCache.Get(name); prop != nil {
+		if prop := data.propertyCache.GetAtom(name); prop != nil {
 			return prop
 		}
 		// Complete non-augmented properties are also valid for augmented
 		// lookup. Share the entry instead of retaining it in both tables.
-		if prop := data.propertyCacheWithoutFunctionPropertyAugment.Get(name); prop != nil && prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
+		if prop := data.propertyCacheWithoutFunctionPropertyAugment.GetAtom(name); prop != nil && prop.CheckFlags()&ast.CheckFlagsPartial == 0 {
 			return prop
 		}
 	}
-	prop := c.createUnionOrIntersectionProperty(t, name, skipObjectFunctionPropertyAugment)
+	prop := c.createUnionOrIntersectionPropertyAtom(t, name, skipObjectFunctionPropertyAugment)
 	if prop != nil {
 		if skipObjectFunctionPropertyAugment {
-			ast.GetSymbolTable(&data.propertyCacheWithoutFunctionPropertyAugment).Set(name, prop)
+			ast.GetSymbolTable(&data.propertyCacheWithoutFunctionPropertyAugment).SetAtom(name, prop)
 		} else {
-			ast.GetSymbolTable(&data.propertyCache).Set(name, prop)
+			ast.GetSymbolTable(&data.propertyCache).SetAtom(name, prop)
 		}
 	}
 	return prop
 }
 
 func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name string, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
+	return c.createUnionOrIntersectionPropertyAtom(containingType, core.InternAtom(name), skipObjectFunctionPropertyAugment)
+}
+
+func (c *Checker) createUnionOrIntersectionPropertyAtom(containingType *Type, name core.Atom, skipObjectFunctionPropertyAugment bool) *ast.Symbol {
 	propFlags := ast.SymbolFlagsNone
 	var singleProp *ast.Symbol
-	var propSet collections.OrderedSet[*ast.Symbol]
+	var propListBuf [8]*ast.Symbol
+	propList := propListBuf[:0]
+	var propListMap map[*ast.Symbol]struct{}
+	addProp := func(s *ast.Symbol) {
+		if propListMap != nil {
+			if _, ok := propListMap[s]; ok {
+				return
+			}
+			propListMap[s] = struct{}{}
+			propList = append(propList, s)
+			return
+		}
+		for _, existing := range propList {
+			if existing == s {
+				return
+			}
+		}
+		propList = append(propList, s)
+		if len(propList) > 16 {
+			propListMap = make(map[*ast.Symbol]struct{}, 32)
+			for _, existing := range propList {
+				propListMap[existing] = struct{}{}
+			}
+		}
+	}
 	var indexTypes []*Type
 	isUnion := containingType.flags&TypeFlagsUnion != 0
 	// Flags we want to propagate to the result if they exist in all source symbols
@@ -22330,14 +22411,14 @@ func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name s
 	for _, current := range containingType.Types() {
 		t := current
 		var prop *ast.Symbol
-		if member, ok := getValueMemberOfResolvedObjectType(current, name, skipObjectFunctionPropertyAugment); ok {
+		if member, ok := getValueMemberOfResolvedObjectTypeAtom(current, name, skipObjectFunctionPropertyAugment); ok {
 			prop = member
 		} else {
 			t = c.getApparentType(current)
 			if c.isErrorType(t) || t.flags&TypeFlagsNever != 0 {
 				continue
 			}
-			prop = c.getPropertyOfTypeEx(t, name, skipObjectFunctionPropertyAugment, false)
+			prop = c.getPropertyOfTypeExAtom(t, name, skipObjectFunctionPropertyAugment, false)
 		}
 		var modifiers ast.ModifierFlags
 		if prop != nil {
@@ -22364,10 +22445,10 @@ func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name s
 					// back and not `Array<string>.length` when we're looking at a `.length` access on a `string[] | number[]`
 					mergedInstantiations = singleProp.Parent() != nil && len(c.getLocalTypeParametersOfClassOrInterfaceOrTypeAlias(singleProp.Parent())) != 0
 				} else {
-					if propSet.Size() == 0 {
-						propSet.Add(singleProp)
+					if len(propList) == 0 {
+						addProp(singleProp)
 					}
-					propSet.Add(prop)
+					addProp(prop)
 				}
 				// classes created by mixins are represented as intersections
 				// and overriding a property in a derived class redefines it completely at runtime
@@ -22404,8 +22485,9 @@ func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name s
 			}
 		} else if isUnion {
 			var indexInfo *IndexInfo
-			if !isLateBoundName(name) {
-				indexInfo = c.getApplicableIndexInfoForName(t, name)
+			nameStr := name.String()
+			if !isLateBoundName(nameStr) {
+				indexInfo = c.getApplicableIndexInfoForName(t, nameStr)
 			}
 			if indexInfo != nil {
 				propFlags = propFlags&^ast.SymbolFlagsAccessor | ast.SymbolFlagsProperty
@@ -22432,9 +22514,9 @@ func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name s
 		return nil
 	}
 	if isUnion &&
-		(propSet.Size() != 0 || checkFlags&ast.CheckFlagsPartial != 0) &&
+		(len(propList) != 0 || checkFlags&ast.CheckFlagsPartial != 0) &&
 		checkFlags&(ast.CheckFlagsContainsPrivate|ast.CheckFlagsContainsProtected|ast.CheckFlagsContainsWritePrivate|ast.CheckFlagsContainsWriteProtected) != 0 &&
-		!(propSet.Size() != 0 && c.hasCommonDeclaration(&propSet)) {
+		!(len(propList) != 0 && c.hasCommonDeclaration(propList)) {
 		// A property in a union has a private or protected declaration in one constituent, but is missing
 		// or has a different declaration in another constituent. If the private or protected declaration is
 		// for reading, we don't create a property.
@@ -22449,7 +22531,7 @@ func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name s
 			checkFlags &^= ast.CheckFlagsContainsWritePublic
 		}
 	}
-	if propSet.Size() == 0 && checkFlags&ast.CheckFlagsReadPartial == 0 && len(indexTypes) == 0 {
+	if len(propList) == 0 && checkFlags&ast.CheckFlagsReadPartial == 0 && len(indexTypes) == 0 {
 		if !mergedInstantiations {
 			return singleProp
 		}
@@ -22473,17 +22555,18 @@ func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name s
 		links.setWriteType(c, c.getWriteTypeOfSymbol(singleProp))
 		return clone
 	}
-	if propSet.Size() == 0 {
-		propSet.Add(singleProp)
+	if len(propList) == 0 {
+		propList = append(propList, singleProp)
 	}
 	var declarations []*ast.Node
 	var firstType *Type
 	var nameType *Type
-	var propTypes []*Type
+	var propTypesBuf [4]*Type
+	propTypes := propTypesBuf[:0]
 	var writeTypes []*Type
 	var firstValueDeclaration *ast.Node
 	var hasNonUniformValueDeclaration bool
-	for prop := range propSet.Values() {
+	for _, prop := range propList {
 		if firstValueDeclaration == nil {
 			firstValueDeclaration = prop.ValueDeclaration()
 		} else if prop.ValueDeclaration() != nil && prop.ValueDeclaration() != firstValueDeclaration {
@@ -22516,7 +22599,7 @@ func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name s
 		propTypes = append(propTypes, t)
 	}
 	propTypes = append(propTypes, indexTypes...)
-	result := c.newSymbolEx(propFlags|optionalFlag, name, checkFlags|syntheticFlag)
+	result := c.newSymbolExAtom(propFlags|optionalFlag, name, checkFlags|syntheticFlag)
 	result.SetDeclarations(declarations)
 	if !hasNonUniformValueDeclaration && firstValueDeclaration != nil {
 		result.SetValueDeclaration(firstValueDeclaration)
@@ -22531,7 +22614,7 @@ func (c *Checker) createUnionOrIntersectionProperty(containingType *Type, name s
 		result.SetCheckFlags(result.CheckFlags() | ast.CheckFlagsDeferredType)
 		deferred := c.deferredSymbolLinks.Get(result)
 		deferred.parent = containingType
-		deferred.constituents = propTypes
+		deferred.constituents = slices.Clone(propTypes)
 		deferred.writeConstituents = writeTypes
 		return result
 	}
@@ -22567,9 +22650,9 @@ func isPrototypeProperty(symbol *ast.Symbol) bool {
 	return symbol.Flags()&ast.SymbolFlagsMethod != 0 || symbol.CheckFlags()&ast.CheckFlagsSyntheticMethod != 0
 }
 
-func (c *Checker) hasCommonDeclaration(symbols *collections.OrderedSet[*ast.Symbol]) bool {
+func (c *Checker) hasCommonDeclaration(symbols []*ast.Symbol) bool {
 	var commonDeclarations collections.Set[*ast.Node]
-	for symbol := range symbols.Values() {
+	for _, symbol := range symbols {
 		if len(symbol.Declarations()) == 0 {
 			return false
 		}
@@ -22772,18 +22855,18 @@ func (c *Checker) somePropertyReducesToNever(t *Type) bool {
 	// constituent's names can be added without looking them up.
 	types := t.Types()
 	for _, prop := range c.getLayoutPropertiesOfType(types[0]) {
-		counts.AddNew(prop.Name())
+		counts.AddNewAtom(prop.NameAtom())
 	}
 	for _, t := range types[1:] {
 		for _, prop := range c.getLayoutPropertiesOfType(t) {
-			counts.Add(prop.Name())
+			counts.AddAtom(prop.NameAtom())
 		}
 	}
 	// Check if any property appears in more than one constituent type and reduces to 'never'.
 	// Go in the order the properties were found so the combined properties are created in the same order every time.
 	for i := range counts.entries {
 		if e := counts.entries[i]; e.count > 1 {
-			if prop := c.getPropertyOfUnionOrIntersectionType(t, e.name, true /*skipObjectFunctionPropertyAugment*/); prop != nil && c.isNeverReducedProperty(prop) {
+			if prop := c.getPropertyOfUnionOrIntersectionTypeAtom(t, e.name, true /*skipObjectFunctionPropertyAugment*/); prop != nil && c.isNeverReducedProperty(prop) {
 				return true
 			}
 		}
