@@ -1674,7 +1674,6 @@ func (c *Checker) compareSignaturesRelated(source *Signature, target *Signature,
 		return TernaryFalse
 	}
 	if source.hasTypeParameters(c) && !slices.Equal(source.TypeParamIds(c), target.TypeParamIds(c)) {
-		target = c.getCanonicalSignature(target)
 		source = c.instantiateSignatureInContextOf(source, target /*inferenceContext*/, nil, compareTypes)
 	}
 	sourceCount := c.getParameterCount(source)

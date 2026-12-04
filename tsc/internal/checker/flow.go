@@ -505,7 +505,13 @@ func (c *Checker) getTypeAtFlowCondition(f *FlowState, flow ast.FlowId) FlowType
 	// *only* place a silent never type is ever generated.
 	assumeTrue := fn.Flags&ast.FlowFlagsTrueCondition != 0
 	nonEvolvingType := c.finalizeEvolvingArrayType(flowType.t)
-	narrowedType := c.narrowType(f, nonEvolvingType, f.flowNodeAST[flow], assumeTrue)
+	var narrowedType *Type
+	if fn.Flags&ast.FlowFlagsNonNullish != 0 {
+		node := ast.SkipOuterExpressions(f.flowNodeAST[flow], ast.OEKAll)
+		narrowedType = c.narrowTypeByTruthiness(f, c.narrowTypeByOptionality(f, nonEvolvingType, node, true /*assumePresent*/), node, false /*assumeTrue*/)
+	} else {
+		narrowedType = c.narrowType(f, nonEvolvingType, f.flowNodeAST[flow], assumeTrue)
+	}
 	if narrowedType == nonEvolvingType {
 		return flowType
 	}

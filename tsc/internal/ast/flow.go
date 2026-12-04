@@ -24,15 +24,16 @@ const (
 	FlowFlagsReduceLabel    FlowFlags = 1 << 10 // Temporarily reduce antecedents of label
 	FlowFlagsReferenced     FlowFlags = 1 << 11 // Referenced as antecedent once
 	FlowFlagsShared         FlowFlags = 1 << 12 // Referenced as antecedent more than once
+	FlowFlagsNonNullish     FlowFlags = 1 << 13 // With FalseCondition, falsy but not nullish left operand of ?? or ??=
 	FlowFlagsLabel                    = FlowFlagsBranchLabel | FlowFlagsLoopLabel
 	FlowFlagsCondition                = FlowFlagsTrueCondition | FlowFlagsFalseCondition
 
 	// Assignment target classification stored on FlowFlagsAssignment nodes:
 	// 0 = Unknown (must check against every reference, e.g. for-in variable)
-	FlowFlagsAssignmentNotIdentifier FlowFlags = 1 << 13
-	FlowFlagsAssignmentName          FlowFlags = 2 << 13
-	FlowFlagsAssignmentAccessRoot    FlowFlags = 3 << 13
-	FlowFlagsAssignmentTargetMask    FlowFlags = 3 << 13
+	FlowFlagsAssignmentNotIdentifier FlowFlags = 1 << 14
+	FlowFlagsAssignmentName          FlowFlags = 2 << 14
+	FlowFlagsAssignmentAccessRoot    FlowFlags = 3 << 14
+	FlowFlagsAssignmentTargetMask    FlowFlags = 3 << 14
 )
 
 // FlowId identifies a FlowNode within its owning SourceFile's FlowNodes slice.
