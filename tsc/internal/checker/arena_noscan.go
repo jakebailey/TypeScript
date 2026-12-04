@@ -684,22 +684,25 @@ func (c *Checker) escapeMapperAbove(m MapperId, ownerIdx int) {
 }
 
 func (c *Checker) hasMappedSymbolLinks(sym *ast.Symbol) bool {
-	if len(c.mappedSymbolLinks) == 0 {
-		return false
+	if links := c.valueSymbolLinks.TryGet(sym); links != nil && links.extra != 0 {
+		return c.valueSymbolExtras.get(links.extra).hasMappedLinks
 	}
-	_, ok := c.mappedSymbolLinks[c.symToId(sym)]
-	return ok
+	return false
 }
 
 func (c *Checker) getMappedSymbolLinks(sym *ast.Symbol) MappedSymbolLinks {
-	return c.mappedSymbolLinks[c.symToId(sym)]
+	if links := c.valueSymbolLinks.TryGet(sym); links != nil && links.extra != 0 {
+		e := c.valueSymbolExtras.get(links.extra)
+		return MappedSymbolLinks{keyType: e.mappedKeyType, syntheticOrigin: e.syntheticOrigin}
+	}
+	return MappedSymbolLinks{}
 }
 
 func (c *Checker) setMappedSymbolLinks(sym *ast.Symbol, links MappedSymbolLinks) {
-	if c.mappedSymbolLinks == nil {
-		c.mappedSymbolLinks = make(map[SymId]MappedSymbolLinks)
-	}
-	c.mappedSymbolLinks[c.symToId(sym)] = links
+	e := c.valueSymbolLinks.Get(sym).ensureExtra(c)
+	e.mappedKeyType = links.keyType
+	e.syntheticOrigin = links.syntheticOrigin
+	e.hasMappedLinks = true
 }
 
 func (c *Checker) typeIdSliceToTypes(ref sliceRef) []*Type {

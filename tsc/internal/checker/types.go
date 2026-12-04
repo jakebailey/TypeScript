@@ -197,9 +197,12 @@ type ValueSymbolLinks struct {
 
 // 12 bytes, zero Go pointers = noscan
 type valueSymbolExtra struct {
-	writeType      TypeId
-	nameType       TypeId
-	containingType TypeId
+	writeType       TypeId
+	nameType        TypeId
+	containingType  TypeId
+	mappedKeyType   TypeId
+	syntheticOrigin SymId
+	hasMappedLinks  bool
 }
 
 func (links *ValueSymbolLinks) getResolvedType(c *Checker) *Type {

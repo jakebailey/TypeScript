@@ -749,7 +749,6 @@ type Checker struct {
 	symbolReferenceLinks                        symbolLinkStore[SymbolReferenceLinks]
 	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]
 	atomCache                                   *core.AtomCache
-	mappedSymbolLinks                           map[SymId]MappedSymbolLinks
 	symSortBuf                                  []symSortEntry
 	deferredSymbolLinks                         core.LinkStore[*ast.Symbol, DeferredSymbolLinks]
 	aliasSymbolLinks                            core.LinkStore[*ast.Symbol, AliasSymbolLinks]

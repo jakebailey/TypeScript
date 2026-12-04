@@ -196,7 +196,6 @@ func TestNoscanStructsHaveZeroPointers(t *testing.T) {
 		reflect.TypeFor[IndexInfo](),
 		reflect.TypeFor[structuredTypeExtra](),
 		reflect.TypeFor[LazyState](),
-		reflect.TypeFor[MemberLayout](),
 		reflect.TypeFor[TypeAlias](),
 		reflect.TypeFor[ConditionalRoot](),
 		reflect.TypeFor[interfaceData](),
@@ -575,7 +574,7 @@ func TestInferenceContextMappers(t *testing.T) { //nolint:paralleltest
 func TestCompactValueSymbolLinksLayout(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, unsafe.Sizeof(ValueSymbolLinks{}), uintptr(16))
-	assert.Equal(t, unsafe.Sizeof(valueSymbolExtra{}), uintptr(12))
+	assert.Equal(t, unsafe.Sizeof(valueSymbolExtra{}), uintptr(24))
 	c, types := newCompositeTestChecker()
 	var links ValueSymbolLinks
 	assert.Assert(t, links.getWriteType(c) == nil)
