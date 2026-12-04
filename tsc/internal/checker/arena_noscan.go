@@ -330,16 +330,16 @@ func (c *Checker) nodeToIdx(n *ast.Node) nodeIdx {
 	if n == nil {
 		return 0
 	}
-	if idx, ok := c.astNodeMap[n]; ok {
-		return idx
+	slot := c.astNodeIds.Get(n)
+	if *slot != 0 {
+		return *slot
 	}
-	if c.astNodeMap == nil {
-		c.astNodeMap = make(map[*ast.Node]nodeIdx)
+	if len(c.astNodes) == 0 {
 		c.astNodes = append(c.astNodes, nil)
 	}
 	idx := nodeIdx(len(c.astNodes))
 	c.astNodes = append(c.astNodes, n)
-	c.astNodeMap[n] = idx
+	*slot = idx
 	return idx
 }
 

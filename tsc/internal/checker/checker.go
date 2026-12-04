@@ -626,7 +626,7 @@ type Checker struct {
 	tupleElemPool                               smallSlicePool[TupleElementInfo]
 	litStringBuf                                litStringPool
 	astNodes                                    []*ast.Node
-	astNodeMap                                  map[*ast.Node]nodeIdx
+	astNodeIds                                  nodeLinkStore[nodeIdx]
 	symTables                                   []ast.SymbolTable
 	checkerSymTables                            chunkedArena[checkerSymTable]
 	instantiationMaps                           []flatTypeMap
