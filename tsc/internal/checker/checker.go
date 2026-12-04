@@ -1430,14 +1430,14 @@ func (c *Checker) initializeChecker() {
 }
 
 func (c *Checker) mergeGlobalSymbol(symbol *ast.Symbol) {
-	globalSymbol := c.globals.Get(symbol.Name())
+	globalSymbol := c.globals.GetAtom(symbol.NameAtom())
 	var merged *ast.Symbol
 	if globalSymbol != nil {
 		merged = c.mergeSymbol(globalSymbol, symbol, false /*unidirectional*/)
 	} else {
 		merged = c.getMergedSymbol(symbol)
 	}
-	c.globals.Set(symbol.Name(), merged)
+	c.globals.SetAtom(symbol.NameAtom(), merged)
 }
 
 // Pattern ambient modules are merged together if they have the same pattern and identical import attributes type.
@@ -2659,7 +2659,7 @@ func (c *Checker) resolveJSDocMemberName(name *ast.Node) *ast.Symbol {
 				if t == nil {
 					t = c.getDeclaredTypeOfSymbol(symbol)
 				}
-				return c.getPropertyOfType(t, name.AsQualifiedName().Right.Text())
+				return c.getPropertyOfTypeAtom(t, name.AsQualifiedName().Right.TextAtom())
 			}
 		}
 	}
@@ -4590,8 +4590,8 @@ func (c *Checker) issueMemberSpecificError(node *ast.Node, typeWithThis *Type, b
 			continue
 		}
 		if declaredProp := c.getSymbolOfDeclaration(member); declaredProp != nil && declaredProp.Name() != ast.InternalSymbolNameComputed {
-			prop := c.getPropertyOfType(typeWithThis, declaredProp.Name())
-			baseProp := c.getPropertyOfType(baseWithThis, declaredProp.Name())
+			prop := c.getPropertyOfTypeAtom(typeWithThis, declaredProp.NameAtom())
+			baseProp := c.getPropertyOfTypeAtom(baseWithThis, declaredProp.NameAtom())
 			if prop != nil && baseProp != nil {
 				var diags []*ast.Diagnostic
 				if !c.checkTypeAssignableToEx(c.getTypeOfSymbol(prop), c.getTypeOfSymbol(baseProp), core.OrElse(member.Name(), member), nil /*headMessage*/, &diags) {
@@ -4651,7 +4651,7 @@ basePropertyCheck:
 		if base.Flags()&ast.SymbolFlagsPrototype != 0 {
 			continue
 		}
-		baseSymbol := c.getPropertyOfObjectType(t, base.Name())
+		baseSymbol := c.getPropertyOfObjectTypeAtom(t, base.NameAtom())
 		if baseSymbol == nil {
 			continue
 		}
@@ -4675,7 +4675,7 @@ basePropertyCheck:
 						if otherBaseType == baseType {
 							continue
 						}
-						if baseSymbol := c.getPropertyOfObjectType(otherBaseType, base.Name()); baseSymbol != nil && base != c.getTargetSymbol(baseSymbol) {
+						if baseSymbol := c.getPropertyOfObjectTypeAtom(otherBaseType, base.NameAtom()); baseSymbol != nil && base != c.getTargetSymbol(baseSymbol) {
 							// Derived property exists elsewhere.
 							continue basePropertyCheck
 						}
@@ -4863,8 +4863,8 @@ func (c *Checker) checkMemberForOverrideModifierWorker(node *ast.Node, staticTyp
 	if baseWithThis != nil && (memberHasOverrideModifier || c.compilerOptions.NoImplicitOverride.IsTrue()) {
 		thisType := core.IfElse(memberIsStatic, staticType, typeWithThis)
 		baseType := core.IfElse(memberIsStatic, baseStaticType, baseWithThis)
-		prop := c.getPropertyOfType(thisType, member.Name())
-		baseProp := c.getPropertyOfType(baseType, member.Name())
+		prop := c.getPropertyOfTypeAtom(thisType, member.NameAtom())
+		baseProp := c.getPropertyOfTypeAtom(baseType, member.NameAtom())
 
 		if prop != nil && baseProp == nil && memberHasOverrideModifier {
 			if errorNode != nil {
@@ -4972,7 +4972,7 @@ func (c *Checker) checkIndexConstraintForProperty(t *Type, prop *ast.Symbol, pro
 		// the index signature (i.e. property and index signature are declared in separate inherited interfaces).
 		errorNode := core.OrElse(localPropDeclaration, localIndexDeclaration)
 		if errorNode == nil && interfaceDeclaration != nil && !core.Some(c.getBaseTypes(t), func(base *Type) bool {
-			return c.getPropertyOfObjectType(base, prop.Name()) != nil && c.getIndexTypeOfType(base, info.keyType) != nil
+			return c.getPropertyOfObjectTypeAtom(base, prop.NameAtom()) != nil && c.getIndexTypeOfType(base, info.keyType) != nil
 		}) {
 			errorNode = interfaceDeclaration
 		}
@@ -5633,7 +5633,7 @@ func (c *Checker) checkImportAttributesExpression(node *ast.Node) *Type {
 		for _, attribute := range node.AsImportAttributes().Attributes.Nodes {
 			member := c.newSymbol(ast.SymbolFlagsProperty, attribute.Name().Text())
 			c.valueSymbolLinks.Get(member).resolvedType = c.getRegularTypeOfLiteralType(c.checkExpressionCached(attribute.AsImportAttribute().Value))
-			members.Set(member.Name(), member)
+			members.SetAtom(member.NameAtom(), member)
 		}
 		t := c.newAnonymousType(symbol, members, nil, nil, nil)
 		t.objectFlags |= ObjectFlagsObjectLiteral | ObjectFlagsNonInferrableType
@@ -11601,7 +11601,7 @@ func (c *Checker) checkPropertyAccessExpressionOrQualifiedName(node *ast.Node, l
 			}
 			return apparentType
 		}
-		prop = c.getPropertyOfTypeEx(apparentType, right.Text(), isConstEnumObjectType(apparentType) /*skipObjectFunctionPropertyAugment*/, node.Kind == ast.KindQualifiedName /*includeTypeOnlyMembers*/)
+		prop = c.getPropertyOfTypeExAtom(apparentType, right.TextAtom(), isConstEnumObjectType(apparentType) /*skipObjectFunctionPropertyAugment*/, node.Kind == ast.KindQualifiedName /*includeTypeOnlyMembers*/)
 	}
 	c.markLinkedReferences(node, ReferenceHintProperty, prop, leftType)
 	var propType *Type
@@ -11770,7 +11770,7 @@ func (c *Checker) lookupSymbolForPrivateIdentifierDeclaration(propName string, l
 }
 
 func (c *Checker) getPrivateIdentifierPropertyOfType(leftType *Type, lexicallyScopedIdentifier *ast.Symbol) *ast.Symbol {
-	return c.getPropertyOfType(leftType, lexicallyScopedIdentifier.Name())
+	return c.getPropertyOfTypeAtom(leftType, lexicallyScopedIdentifier.NameAtom())
 }
 
 func (c *Checker) checkPrivateIdentifierPropertyAccess(leftType *Type, right *ast.Node, lexicallyScopedIdentifier *ast.Symbol) bool {
@@ -11826,7 +11826,7 @@ func (c *Checker) reportNonexistentProperty(propNode *ast.Node, containingType *
 	var diagnostic *ast.Diagnostic
 	if !ast.IsPrivateIdentifier(propNode) && containingType.flags&TypeFlagsUnion != 0 && containingType.flags&TypeFlagsPrimitive == 0 {
 		for _, subtype := range containingType.Types() {
-			if c.getPropertyOfType(subtype, propNode.Text()) == nil && c.getApplicableIndexInfoForName(subtype, propNode.Text()) == nil {
+			if c.getPropertyOfTypeAtom(subtype, propNode.TextAtom()) == nil && c.getApplicableIndexInfoForName(subtype, propNode.Text()) == nil {
 				diagnostic = NewDiagnosticChainForNode(diagnostic, propNode, diagnostics.Property_0_does_not_exist_on_type_1, scanner.DeclarationNameToString(propNode), c.TypeToString(subtype))
 				break
 			}
@@ -11838,7 +11838,7 @@ func (c *Checker) reportNonexistentProperty(propNode *ast.Node, containingType *
 		diagnostic = NewDiagnosticChainForNode(diagnostic, propNode, diagnostics.Property_0_does_not_exist_on_type_1_Did_you_mean_to_access_the_static_member_2_instead, propName, typeName, typeName+"."+propName)
 	} else {
 		promisedType := c.GetPromisedTypeOfPromise(containingType)
-		if promisedType != nil && c.getPropertyOfType(promisedType, propNode.Text()) != nil {
+		if promisedType != nil && c.getPropertyOfTypeAtom(promisedType, propNode.TextAtom()) != nil {
 			diagnostic = NewDiagnosticChainForNode(diagnostic, propNode, diagnostics.Property_0_does_not_exist_on_type_1, scanner.DeclarationNameToString(propNode), c.TypeToString(containingType))
 			diagnostic.AddRelatedInfo(NewDiagnosticForNode(propNode, diagnostics.Did_you_forget_to_use_await))
 		} else {
@@ -12018,7 +12018,7 @@ func (c *Checker) isOptionalPropertyDeclaration(node *ast.Node) bool {
 func (c *Checker) isPropertyDeclaredInAncestorClass(prop *ast.Symbol) bool {
 	if prop.Parent().Flags()&ast.SymbolFlagsClass != 0 {
 		if baseTypes := c.getBaseTypes(c.getDeclaredTypeOfSymbol(prop.Parent())); len(baseTypes) != 0 {
-			superProperty := c.getPropertyOfType(baseTypes[0], prop.Name())
+			superProperty := c.getPropertyOfTypeAtom(baseTypes[0], prop.NameAtom())
 			return superProperty != nil && superProperty.ValueDeclaration() != nil
 		}
 	}
@@ -12192,7 +12192,7 @@ func (c *Checker) forEachProperty(prop *ast.Symbol, callback func(p *ast.Symbol)
 		return callback(prop)
 	}
 	for _, t := range c.valueSymbolLinks.Get(prop).getContainingType().Types() {
-		p := c.getPropertyOfType(t, prop.Name())
+		p := c.getPropertyOfTypeAtom(t, prop.NameAtom())
 		if p != nil && c.forEachProperty(p, callback) {
 			return true
 		}
@@ -13542,7 +13542,7 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 			} else if contextualTypeHasPattern && contextualType.objectFlags&ObjectFlagsObjectLiteralPatternWithComputedProperties == 0 {
 				// If object literal is contextually typed by the implied type of a binding pattern, and if the
 				// binding pattern specifies a default value for the property, make the property optional.
-				impliedProp := c.getPropertyOfType(contextualType, member.Name())
+				impliedProp := c.getPropertyOfTypeAtom(contextualType, member.NameAtom())
 				if impliedProp != nil {
 					prop.SetFlags(prop.Flags() | impliedProp.Flags()&ast.SymbolFlagsOptional)
 				} else if c.getIndexInfoOfType(contextualType, c.stringType) == nil {
@@ -13556,7 +13556,7 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 			links.target = member
 			member = prop
 			if allPropertiesTable != nil {
-				allPropertiesTable.Set(prop.Name(), prop)
+				allPropertiesTable.SetAtom(prop.NameAtom(), prop)
 			}
 			if contextualType != nil && checkMode&CheckModeInferential != 0 && checkMode&CheckModeSkipContextSensitive == 0 && (ast.IsPropertyAssignment(memberDecl) || ast.IsMethodDeclaration(memberDecl)) && c.isContextSensitive(memberDecl) {
 				inferenceContext := c.getInferenceContext(node)
@@ -13615,7 +13615,7 @@ func (c *Checker) checkObjectLiteral(node *ast.Node, checkMode CheckMode) *Type 
 				}
 			}
 		} else {
-			propertiesTable.Set(member.Name(), member)
+			propertiesTable.SetAtom(member.NameAtom(), member)
 		}
 		propertiesArray = append(propertiesArray, member)
 	}
@@ -13658,7 +13658,7 @@ func (c *Checker) checkDeprecatedProperty(name *ast.Node, contextualType *Type) 
 	if contextualType == nil {
 		return
 	}
-	prop := c.getPropertyOfType(contextualType, name.Text())
+	prop := c.getPropertyOfTypeAtom(contextualType, name.TextAtom())
 	if prop == nil || len(prop.Declarations()) == 0 {
 		return
 	}
@@ -13670,7 +13670,7 @@ func (c *Checker) checkDeprecatedProperty(name *ast.Node, contextualType *Type) 
 func (c *Checker) checkSpreadPropOverrides(t *Type, props ast.SymbolTable, spread *ast.Node) {
 	for _, right := range c.getPropertiesOfType(t) {
 		if right.Flags()&ast.SymbolFlagsOptional == 0 && right.CheckFlags()&ast.CheckFlagsPartial == 0 {
-			if left := props.Get(right.Name()); left != nil {
+			if left := props.GetAtom(right.NameAtom()); left != nil {
 				diagnostic := c.error(left.ValueDeclaration(), diagnostics.X_0_is_specified_more_than_once_so_this_usage_will_be_overwritten, left.Name())
 				diagnostic.AddRelatedInfo(NewDiagnosticForNode(spread, diagnostics.This_spread_always_overwrites_this_property))
 			}
@@ -13747,7 +13747,7 @@ func (c *Checker) getSpreadType(left *Type, right *Type, symbol *ast.Symbol, obj
 		if getDeclarationModifierFlagsFromSymbol(rightProp)&(ast.ModifierFlagsPrivate|ast.ModifierFlagsProtected) != 0 {
 			skippedPrivateMembers.Add(rightProp.Name())
 		} else if c.isSpreadableProperty(rightProp) {
-			members.Set(rightProp.Name(), c.getSpreadSymbol(rightProp, readonly))
+			members.SetAtom(rightProp.NameAtom(), c.getSpreadSymbol(rightProp, readonly))
 		}
 	}
 
@@ -13755,8 +13755,8 @@ func (c *Checker) getSpreadType(left *Type, right *Type, symbol *ast.Symbol, obj
 		if skippedPrivateMembers.Has(leftProp.Name()) || !c.isSpreadableProperty(leftProp) {
 			continue
 		}
-		if members.Get(leftProp.Name()) != nil {
-			rightProp := members.Get(leftProp.Name())
+		if members.GetAtom(leftProp.NameAtom()) != nil {
+			rightProp := members.GetAtom(leftProp.NameAtom())
 			rightType := c.getTypeOfSymbol(rightProp)
 			if rightProp.Flags()&ast.SymbolFlagsOptional != 0 {
 				declarations := core.Concatenate(leftProp.Declarations(), rightProp.Declarations())
@@ -13779,10 +13779,10 @@ func (c *Checker) getSpreadType(left *Type, right *Type, symbol *ast.Symbol, obj
 				c.spreadLinks.Get(result).rightSpread = rightProp
 				result.SetDeclarations(declarations)
 				links.setNameType(c, c.valueSymbolLinks.Get(leftProp).getNameType())
-				members.Set(leftProp.Name(), result)
+				members.SetAtom(leftProp.NameAtom(), result)
 			}
 		} else {
-			members.Set(leftProp.Name(), c.getSpreadSymbol(leftProp, readonly))
+			members.SetAtom(leftProp.NameAtom(), c.getSpreadSymbol(leftProp, readonly))
 		}
 	}
 	spreadIndexInfos := core.SameMap(indexInfos, func(info *IndexInfo) *IndexInfo {
@@ -13867,7 +13867,7 @@ func (c *Checker) tryMergeUnionOfObjectTypeAndEmptyObject(t *Type, readonly bool
 			result.SetDeclarations(prop.Declarations())
 			links.setNameType(c, c.valueSymbolLinks.Get(prop).getNameType())
 			c.mappedSymbolLinks.Get(result).syntheticOrigin = prop
-			members.Set(prop.Name(), result)
+			members.SetAtom(prop.NameAtom(), result)
 		}
 	}
 	spread := c.newAnonymousType(firstType.symbol, members, nil, nil, c.getIndexInfosOfType(firstType))
@@ -16452,7 +16452,7 @@ func (c *Checker) tryGetQualifiedNameAsValue(node *ast.Node) *ast.Symbol {
 	n := id
 	for ast.IsQualifiedName(n.Parent) {
 		t := c.getTypeOfSymbol(symbol)
-		symbol = c.getPropertyOfType(t, n.Parent.AsQualifiedName().Right.Text())
+		symbol = c.getPropertyOfTypeAtom(t, n.Parent.AsQualifiedName().Right.TextAtom())
 		if symbol == nil {
 			return nil
 		}
@@ -16773,8 +16773,8 @@ func (c *Checker) getExportsOfModuleWorker(moduleSymbol *ast.Symbol) (exports as
 			flags := c.getSymbolFlags(symbol)
 			if flags&(ast.SymbolFlagsType|ast.SymbolFlagsNamespace) != 0 &&
 				flags&ast.SymbolFlagsValue == 0 &&
-				exports.Get(symbol.Name()) == nil {
-				exports.Set(symbol.Name(), symbol)
+				exports.GetAtom(symbol.NameAtom()) == nil {
+				exports.SetAtom(symbol.NameAtom(), symbol)
 			}
 		}
 	}
@@ -17391,12 +17391,12 @@ func (c *Checker) padObjectLiteralType(t *Type, pattern *ast.Node) *Type {
 	}
 	members := ast.NewSymbolTable()
 	for _, prop := range c.getPropertiesOfObjectType(t) {
-		members.Set(prop.Name(), prop)
+		members.SetAtom(prop.NameAtom(), prop)
 	}
 	for _, e := range missingElements {
 		symbol := c.newSymbol(ast.SymbolFlagsProperty|ast.SymbolFlagsOptional, c.getPropertyNameFromBindingElement(e))
 		c.valueSymbolLinks.Get(symbol).resolvedType = c.getTypeFromBindingElement(e, false /*includePatternInType*/, false /*reportErrors*/)
-		members.Set(symbol.Name(), symbol)
+		members.SetAtom(symbol.NameAtom(), symbol)
 	}
 	result := c.newAnonymousType(t.symbol, members, nil, nil, c.getIndexInfosOfType(t))
 	result.objectFlags = t.objectFlags
@@ -18425,7 +18425,7 @@ func (c *Checker) getRestType(source *Type, properties []*ast.Node, symbol *ast.
 	}
 	members := ast.NewSymbolTable()
 	for _, prop := range spreadableProperties {
-		members.Set(prop.Name(), c.getSpreadSymbol(prop, false /*readonly*/))
+		members.SetAtom(prop.NameAtom(), c.getSpreadSymbol(prop, false /*readonly*/))
 	}
 	result := c.newAnonymousType(symbol, members, nil, nil, c.getIndexInfosOfType(source))
 	result.objectFlags |= ObjectFlagsObjectRestType
@@ -18535,7 +18535,7 @@ func (c *Checker) getTypeFromObjectBindingPattern(pattern *ast.Node, includePatt
 		flags := ast.SymbolFlagsProperty | core.IfElse(e.Initializer() != nil, ast.SymbolFlagsOptional, 0)
 		symbol := c.newSymbol(flags, text)
 		c.valueSymbolLinks.Get(symbol).resolvedType = c.getTypeFromBindingElement(e, includePatternInType, reportErrors)
-		members.Set(symbol.Name(), symbol)
+		members.SetAtom(symbol.NameAtom(), symbol)
 	}
 	var indexInfos []*IndexInfo
 	if stringIndexInfo != nil {
@@ -19006,12 +19006,12 @@ func (c *Checker) getWidenedTypeOfObjectLiteral(t *Type, context *WideningContex
 	}
 	members := ast.NewSymbolTable()
 	for _, prop := range c.getPropertiesOfObjectType(t) {
-		members.Set(prop.Name(), c.getWidenedProperty(prop, context))
+		members.SetAtom(prop.NameAtom(), c.getWidenedProperty(prop, context))
 	}
 	if context != nil {
 		for _, prop := range c.getPropertiesOfContext(context) {
 			if _, ok := members.Lookup(prop.Name()); !ok {
-				members.Set(prop.Name(), c.getUndefinedProperty(prop))
+				members.SetAtom(prop.NameAtom(), c.getUndefinedProperty(prop))
 			}
 		}
 	}
@@ -20500,7 +20500,7 @@ func (c *Checker) addInheritedMembers(symbols ast.SymbolTable, baseSymbols []*as
 			if symbols == nil {
 				symbols = ast.NewSymbolTable()
 			}
-			symbols.Set(base.Name(), base)
+			symbols.SetAtom(base.NameAtom(), base)
 		}
 	}
 	return symbols
@@ -21580,7 +21580,7 @@ func (c *Checker) resolveAnonymousTypeMembers(t *Type) {
 		varsOnly := ast.NewSymbolTable()
 		for _, p := range members.All() {
 			if p.Flags()&ast.SymbolFlagsBlockScoped == 0 && !(p.Flags()&ast.SymbolFlagsValueModule != 0 && len(p.Declarations()) != 0 && core.Every(p.Declarations(), ast.IsAmbientModule)) {
-				varsOnly.Set(p.Name(), p)
+				varsOnly.SetAtom(p.NameAtom(), p)
 			}
 		}
 		members = varsOnly
@@ -21650,7 +21650,7 @@ func (c *Checker) createInstantiatedSymbolTable(symbols []*ast.Symbol, m *TypeMa
 	}
 	result := ast.NewSymbolTableWithCapacity(len(symbols))
 	for _, symbol := range symbols {
-		result.Set(symbol.Name(), c.instantiateSymbol(symbol, m))
+		result.SetAtom(symbol.NameAtom(), c.instantiateSymbol(symbol, m))
 	}
 	return result
 }
@@ -25774,7 +25774,7 @@ func (c *Checker) getTypeFromImportTypeNode(node *ast.Node) *Type {
 				var symbolFromVariable *ast.Symbol
 				var symbolFromModule *ast.Symbol
 				if n.IsTypeOf {
-					symbolFromVariable = c.getPropertyOfTypeEx(c.getTypeOfSymbol(mergedResolvedSymbol), current.Text(), false /*skipObjectFunctionPropertyAugment*/, true /*includeTypeOnlyMembers*/)
+					symbolFromVariable = c.getPropertyOfTypeExAtom(c.getTypeOfSymbol(mergedResolvedSymbol), current.TextAtom(), false /*skipObjectFunctionPropertyAugment*/, true /*includeTypeOnlyMembers*/)
 				} else {
 					symbolFromModule = c.getSymbol(c.getExportsOfSymbol(mergedResolvedSymbol), current.Text(), meaning)
 					if symbolFromModule == nil {
@@ -25959,7 +25959,7 @@ func (c *Checker) createTupleTargetType(elementInfos []TupleElementInfo, readonl
 				property := c.newSymbolEx(ast.SymbolFlagsProperty|core.IfElse(flags&ElementFlagsOptional != 0, ast.SymbolFlagsOptional, 0), strconv.Itoa(i), core.IfElse(readonly, ast.CheckFlagsReadonly, 0))
 				c.valueSymbolLinks.Get(property).resolvedType = typeParameter
 				// c.valueSymbolLinks.get(property).tupleLabelDeclaration = elementInfos[i].labeledDeclaration
-				members.Set(property.Name(), property)
+				members.SetAtom(property.NameAtom(), property)
 			}
 		}
 	}
@@ -25974,7 +25974,7 @@ func (c *Checker) createTupleTargetType(elementInfos []TupleElementInfo, readonl
 		}
 		c.valueSymbolLinks.Get(lengthSymbol).resolvedType = c.getUnionType(literalTypes)
 	}
-	members.Set(lengthSymbol.Name(), lengthSymbol)
+	members.SetAtom(lengthSymbol.NameAtom(), lengthSymbol)
 	t := c.newObjectType(ObjectFlagsTuple|ObjectFlagsReference, nil)
 	d := t.AsTupleType()
 	d.thisType = c.newTypeParameter(nil)
@@ -29496,7 +29496,7 @@ func (c *Checker) transformTypeOfMembers(t *Type, f func(propertyType *Type) *Ty
 		if updated != original {
 			property = c.createSymbolWithType(property, updated)
 		}
-		members.Set(property.Name(), property)
+		members.SetAtom(property.NameAtom(), property)
 	}
 	return members
 }
@@ -29778,7 +29778,7 @@ func (c *Checker) markPropertyAliasReferenced(location *ast.Node /*PropertyAcces
 				prop = c.getPrivateIdentifierPropertyOfType(apparentType, lexicallyScopedSymbol)
 			}
 		} else {
-			prop = c.getPropertyOfType(apparentType, right.Text())
+			prop = c.getPropertyOfTypeAtom(apparentType, right.TextAtom())
 		}
 	}
 	if !(prop != nil && (isConstEnumOrConstEnumOnlyModule(prop) || prop.Flags()&ast.SymbolFlagsEnumMember != 0 && location.Parent.Kind == ast.KindEnumMember)) {
@@ -31226,7 +31226,7 @@ func (c *Checker) getContextualTypeForAssignmentExpression(binary *ast.BinaryExp
 						symbol = c.getPropertyOfType(thisType, binder.GetSymbolNameForPrivateIdentifier(thisType.symbol, name.Text()))
 					}
 				} else {
-					symbol = c.getPropertyOfType(thisType, name.Text())
+					symbol = c.getPropertyOfTypeAtom(thisType, name.TextAtom())
 				}
 			} else {
 				propType := c.checkExpressionCached(left.AsElementAccessExpression().ArgumentExpression)
@@ -32983,7 +32983,7 @@ func (c *Checker) getSymbolAtLocation(node *ast.Node, ignoreErrors bool) *ast.Sy
 			return c.getSymbolOfNameOrPropertyAccessExpression(node)
 		} else if ast.IsBindingElement(parent) && ast.IsObjectBindingPattern(grandParent) && node == parent.PropertyName() {
 			typeOfPattern := c.getTypeOfNode(grandParent)
-			if propertyDeclaration := c.getPropertyOfType(typeOfPattern, node.Text()); propertyDeclaration != nil {
+			if propertyDeclaration := c.getPropertyOfTypeAtom(typeOfPattern, node.TextAtom()); propertyDeclaration != nil {
 				return propertyDeclaration
 			}
 		} else if ast.IsMetaProperty(parent) && parent.Name() == node {
@@ -33068,7 +33068,7 @@ func (c *Checker) getSymbolAtLocation(node *ast.Node, ignoreErrors bool) *ast.Sy
 		}
 
 		if objectType != nil {
-			return c.getPropertyOfType(objectType, node.Text())
+			return c.getPropertyOfTypeAtom(objectType, node.TextAtom())
 		}
 		return nil
 	case ast.KindDefaultKeyword, ast.KindFunctionKeyword, ast.KindEqualsGreaterThanToken, ast.KindClassKeyword:
@@ -33221,7 +33221,7 @@ func (c *Checker) getSymbolOfNameOrPropertyAccessExpression(name *ast.Node) *ast
 					symbol := c.getSymbolOfDeclaration(container)
 					// Handle unqualified references to class static members and class or interface instance members
 					if result = c.getMergedSymbol(c.getSymbol(c.getExportsOfSymbol(symbol), name.Text(), meaning)); result == nil {
-						result = c.getPropertyOfType(c.getDeclaredTypeOfSymbol(symbol), name.Text())
+						result = c.getPropertyOfTypeAtom(c.getDeclaredTypeOfSymbol(symbol), name.TextAtom())
 					}
 				}
 			}

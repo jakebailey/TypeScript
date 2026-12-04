@@ -840,7 +840,7 @@ func (c *Checker) inferFromObjectTypes(n *InferenceState, source *Type, target *
 func (c *Checker) inferFromProperties(n *InferenceState, source *Type, target *Type) {
 	properties := c.getPropertiesOfObjectType(target)
 	for _, targetProp := range properties {
-		sourceProp := c.getPropertyOfType(source, targetProp.Name())
+		sourceProp := c.getPropertyOfTypeAtom(source, targetProp.NameAtom())
 		if sourceProp != nil && !core.Some(sourceProp.Declarations(), c.isSkipDirectInferenceNode) {
 			c.inferFromTypes(n, c.removeMissingType(c.getTypeOfSymbol(sourceProp), sourceProp.Flags()&ast.SymbolFlagsOptional != 0), c.removeMissingType(c.getTypeOfSymbol(targetProp), targetProp.Flags()&ast.SymbolFlagsOptional != 0))
 		}
@@ -1154,7 +1154,7 @@ func (c *Checker) resolveReverseMappedTypeMembers(t *Type) {
 			links.mappedType = r.mappedType
 			links.constraintType = r.constraintType
 		}
-		members.Set(prop.Name(), inferredProp)
+		members.SetAtom(prop.NameAtom(), inferredProp)
 	}
 	c.setStructuredTypeMembers(t, members, nil, nil, indexInfos)
 }

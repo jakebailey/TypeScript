@@ -412,7 +412,7 @@ func (c *Checker) isEnumTypeRelatedTo(source *ast.Symbol, target *ast.Symbol, er
 	targetEnumType := c.getTypeOfSymbol(targetSymbol)
 	for _, sourceProperty := range c.getPropertiesOfType(c.getTypeOfSymbol(sourceSymbol)) {
 		if sourceProperty.Flags()&ast.SymbolFlagsEnumMember != 0 {
-			targetProperty := c.getPropertyOfType(targetEnumType, sourceProperty.Name())
+			targetProperty := c.getPropertyOfTypeAtom(targetEnumType, sourceProperty.NameAtom())
 			if targetProperty == nil || targetProperty.Flags()&ast.SymbolFlagsEnumMember == 0 {
 				if errorReporter != nil {
 					errorReporter(diagnostics.Property_0_is_missing_in_type_1, c.symbolToString(sourceProperty), c.TypeToStringEx(c.getDeclaredTypeOfSymbol(targetSymbol), nil /*enclosingDeclaration*/, TypeFormatFlagsUseFullyQualifiedType, nil))
@@ -4354,7 +4354,7 @@ func (r *Relater) typeRelatedToDiscriminatedType(source *Type, target *Type) Ter
 		for _, t := range target.Types() {
 			for i := range sourcePropertiesFiltered {
 				sourceProperty := sourcePropertiesFiltered[i]
-				targetProperty := r.c.getPropertyOfType(t, sourceProperty.Name())
+				targetProperty := r.c.getPropertyOfTypeAtom(t, sourceProperty.NameAtom())
 				if targetProperty == nil {
 					continue outer
 				}
@@ -4735,7 +4735,7 @@ func (r *Relater) propertiesIdenticalTo(source *Type, target *Type, excludedProp
 	}
 	result := TernaryTrue
 	for _, sourceProp := range sourceProperties {
-		targetProp := r.c.getPropertyOfObjectType(target, sourceProp.Name())
+		targetProp := r.c.getPropertyOfObjectTypeAtom(target, sourceProp.NameAtom())
 		if targetProp == nil {
 			return TernaryFalse
 		}

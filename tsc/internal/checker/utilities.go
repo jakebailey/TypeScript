@@ -353,7 +353,7 @@ func createSymbolTable(symbols []*ast.Symbol) ast.SymbolTable {
 	}
 	result := ast.NewSymbolTable()
 	for _, symbol := range symbols {
-		result.Set(symbol.Name(), symbol)
+		result.SetAtom(symbol.NameAtom(), symbol)
 	}
 	return result
 }
