@@ -136,6 +136,14 @@ func (b *Binder) newSymbol(flags ast.SymbolFlags, name string) *ast.Symbol {
 	return result
 }
 
+func (b *Binder) newSymbolAtom(flags ast.SymbolFlags, name core.Atom) *ast.Symbol {
+	b.symbolCount++
+	result := b.symbolWithDataArena.New().Initialize()
+	result.SetFlags(flags)
+	result.SetNameAtom(name)
+	return result
+}
+
 /**
  * Declares a Symbol for the node and adds it to symbols. Reports errors for conflicting identifier names.
  * @param symbolTable - The symbol table which node will be added to.
@@ -188,10 +196,19 @@ func (b *Binder) declareSymbolEx(symbolTable ast.SymbolTable, parent *ast.Symbol
 		// Otherwise, we'll be merging into a compatible existing symbol (for example when
 		// you have multiple 'vars' with the same name in the same container).  In this case
 		// just add this node into the declarations list of the symbol.
-		symbol = symbolTable.Get(name)
+		var nameAtom core.Atom
+		if !isComputedName && !(isDefaultExport && parent != nil) {
+			if declName := node.Name(); declName != nil && declName.Kind == ast.KindIdentifier && declName.AsIdentifier().Text == name {
+				nameAtom = declName.AsIdentifier().TextAtom()
+			}
+		}
+		if nameAtom == 0 {
+			nameAtom = core.InternAtom(name)
+		}
+		symbol = symbolTable.GetAtom(nameAtom)
 		if symbol == nil {
-			symbol = b.newSymbol(ast.SymbolFlagsNone, name)
-			symbolTable.Set(name, symbol)
+			symbol = b.newSymbolAtom(ast.SymbolFlagsNone, nameAtom)
+			symbolTable.SetAtom(nameAtom, symbol)
 			if isReplaceableByMethod {
 				symbol.SetFlags(symbol.Flags() | ast.SymbolFlagsReplaceableByMethod)
 			}
@@ -202,8 +219,8 @@ func (b *Binder) declareSymbolEx(symbolTable ast.SymbolTable, parent *ast.Symbol
 			if symbol.Flags()&ast.SymbolFlagsReplaceableByMethod != 0 {
 				// Javascript constructor-declared symbols can be discarded in favor of
 				// prototype symbols like methods.
-				symbol = b.newSymbol(ast.SymbolFlagsNone, name)
-				symbolTable.Set(name, symbol)
+				symbol = b.newSymbolAtom(ast.SymbolFlagsNone, nameAtom)
+				symbolTable.SetAtom(nameAtom, symbol)
 			} else if !(includes&ast.SymbolFlagsVariable != 0 && symbol.Flags()&ast.SymbolFlagsAssignment != 0 ||
 				includes&ast.SymbolFlagsAssignment != 0 && symbol.Flags()&ast.SymbolFlagsVariable != 0) {
 				// Assignment declarations are allowed to merge with variables, no matter what other flags they have.
@@ -499,6 +516,11 @@ func (b *Binder) createFlowMutation(flags ast.FlowFlags, antecedent *ast.FlowNod
 	setFlowNodeReferenced(antecedent)
 	b.hasFlowEffects = true
 	result := b.newFlowNodeEx(flags, node, antecedent)
+	if flags&ast.FlowFlagsAssignment != 0 {
+		targetFlags, targetAtom := ast.ComputeFlowAssignmentTarget(node)
+		result.Flags |= targetFlags
+		result.TargetAtom = targetAtom
+	}
 	if b.currentExceptionTarget != nil {
 		b.addAntecedent(b.currentExceptionTarget, result)
 	}
