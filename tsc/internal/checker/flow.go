@@ -146,6 +146,7 @@ func (c *Checker) getFlowTypeOfReference(reference *ast.Node, declaredType *Type
 
 func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, flowNode ast.FlowId, flowFile *ast.SourceFile) *Type {
 	if c.flowAnalysisDisabled {
+		c.transientReads++
 		return c.errorType
 	}
 	if flowNode == ast.NoFlow {
@@ -174,6 +175,7 @@ func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Ty
 
 func (c *Checker) getFlowTypeOfReferenceAtCondition(reference *ast.Node, declaredType *Type, initialType *Type, flowContainer *ast.Node, antecedent ast.FlowId, expr *ast.Node, assumeTrue bool) *Type {
 	if c.flowAnalysisDisabled {
+		c.transientReads++
 		return c.errorType
 	}
 	sf := ast.GetSourceFileOfNode(expr)
@@ -235,6 +237,7 @@ func (c *Checker) getTypeAtFlowNode(f *FlowState, flow ast.FlowId) FlowType {
 		if tr := c.tracer; tr != nil {
 			tr.Instant(tracing.PhaseCheckTypes, "getTypeAtFlowNode_DepthLimit", map[string]any{"depth": f.depth})
 		}
+		c.transientReads++
 		c.flowAnalysisDisabled = true
 		c.reportFlowControlError(f.reference)
 		return FlowType{t: c.errorType}

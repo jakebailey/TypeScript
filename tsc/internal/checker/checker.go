@@ -649,6 +649,11 @@ type Checker struct {
 	SignatureCount                              uint32
 	TotalInstantiationCount                     uint32
 	instantiationCount                          uint32
+	instantiationCountResets                    uint32
+	diagnosticAdds                              uint32
+	unionImpureReductions                       uint32
+	transientReads                              uint32
+	unionCache                                  unionCache
 	templateBuf                                 []byte
 	memberLayoutCount                           uint32
 	instantiationStack                          []*Type
@@ -2365,6 +2370,7 @@ func (c *Checker) checkSourceElement(node *ast.Node) bool {
 		saveWithinUnreachableCode := c.withinUnreachableCode
 		c.currentNode = node
 		c.instantiationCount = 0
+		c.instantiationCountResets++
 		c.checkSourceElementWorker(node)
 		c.currentNode = saveCurrentNode
 		c.withinUnreachableCode = saveWithinUnreachableCode
@@ -2628,6 +2634,7 @@ func (c *Checker) checkDeferredNode(node *ast.Node) {
 	saveCurrentNode := c.currentNode
 	c.currentNode = node
 	c.instantiationCount = 0
+	c.instantiationCountResets++
 	switch node.Kind {
 	case ast.KindCallExpression, ast.KindNewExpression, ast.KindTaggedTemplateExpression, ast.KindDecorator, ast.KindJsxOpeningElement:
 		// These node kinds are deferred checked when overload resolution fails. To save on work,
@@ -7623,6 +7630,7 @@ func (c *Checker) getTypeOfExpression(node *ast.Node) *Type {
 	}
 	// If a type has been cached for the node, return it.
 	if cachedType := c.flowTypeCache[node]; cachedType != nil {
+		c.transientReads++
 		return cachedType
 	}
 	startInvocationCount := c.flowInvocationCount
@@ -7842,6 +7850,7 @@ func (c *Checker) checkExpressionEx(node *ast.Node, checkMode CheckMode) *Type {
 	saveCurrentNode := c.currentNode
 	c.currentNode = node
 	c.instantiationCount = 0
+	c.instantiationCountResets++
 	uninstantiatedType := c.checkExpressionWorker(node, checkMode)
 	t := c.instantiateTypeWithSingleGenericCallSignature(node, uninstantiatedType, checkMode)
 	if isConstEnumObjectType(t) {
@@ -8715,6 +8724,9 @@ func (c *Checker) getResolvedSignature(node *ast.Node, candidatesOutArray *[]*Si
 	cached := c.sigOf(links.resolvedSignature)
 	if cached != nil && cached != c.resolvingSignature && candidatesOutArray == nil {
 		return cached
+	}
+	if cached != nil {
+		c.transientReads++
 	}
 	saveResolutionStart := c.resolutionStart
 	if cached == nil {
@@ -14434,6 +14446,7 @@ func (c *Checker) produceDeferredDiagnostics() {
 
 func (c *Checker) addDiagnostic(diagnostic *ast.Diagnostic) *ast.Diagnostic {
 	debug.Assert(diagnostic.Category() != diagnostics.CategoryMessage, "Cannot report a Message-category diagnostic as an error.")
+	c.diagnosticAdds++
 	// Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
 	if c.serializationLevel < maxSerializationLevel {
 		return c.diagnostics.Add(diagnostic)
@@ -14442,6 +14455,7 @@ func (c *Checker) addDiagnostic(diagnostic *ast.Diagnostic) *ast.Diagnostic {
 }
 
 func (c *Checker) addSuggestionDiagnostic(diagnostic *ast.Diagnostic) *ast.Diagnostic {
+	c.diagnosticAdds++
 	// Discard diagnostics created while at the maximum number of recursive TypeToString invocations.
 	if c.serializationLevel < maxSerializationLevel {
 		return c.suggestionDiagnostics.Add(diagnostic)
@@ -19511,6 +19525,7 @@ func (c *Checker) findResolutionCycleStartIndex(target TypeSystemEntity, propert
 			return -1
 		}
 		if resolution.target == target && resolution.propertyName == propertyName {
+			c.transientReads++
 			return i
 		}
 	}
@@ -27574,6 +27589,13 @@ func (c *Checker) getUnionTypeEx(types []*Type, unionReduction UnionReduction, a
 	if len(types) == 1 {
 		return types[0]
 	}
+	if origin == nil {
+		return c.getUnionTypeFrontCached(types, unionReduction, alias)
+	}
+	return c.getUnionTypeExUncached(types, unionReduction, alias, origin)
+}
+
+func (c *Checker) getUnionTypeExUncached(types []*Type, unionReduction UnionReduction, alias *TypeAlias, origin *Type) *Type {
 	// We optimize for the common case of unioning a union type with some other type (such as `undefined`).
 	if len(types) == 2 && origin == nil && (types[0].flags&TypeFlagsUnion != 0 || types[1].flags&TypeFlagsUnion != 0) {
 		id1 := types[0].id
@@ -27621,9 +27643,11 @@ func (c *Checker) getUnionTypeWorker(types []*Type, unionReduction UnionReductio
 			typeSet = c.removeRedundantLiteralTypes(typeSet, includes, unionReduction&UnionReductionSubtype != 0)
 		}
 		if includes&TypeFlagsStringLiteral != 0 && includes&(TypeFlagsTemplateLiteral|TypeFlagsStringMapping) != 0 {
+			c.unionImpureReductions++
 			typeSet = c.removeStringLiteralsMatchedByTemplateLiterals(typeSet)
 		}
 		if includes&TypeFlagsIncludesConstrainedTypeVariable != 0 {
+			c.unionImpureReductions++
 			typeSet = c.removeConstrainedTypeVariables(typeSet)
 		}
 		if unionReduction == UnionReductionSubtype {
@@ -29624,6 +29648,7 @@ func (c *Checker) computeBaseConstraint(t *Type, stack []baseConstraintFrame) *T
 		return c.getNextBaseConstraint(c.getIndexedAccessTypeOrUndefined(baseObjectType, baseIndexType, iat.accessFlags, nil, nil), stack)
 	case t.flags&TypeFlagsConditional != 0:
 		if c.conditionalConstraintDepth >= 100 {
+			c.transientReads++
 			return nil
 		}
 		c.conditionalConstraintDepth++
@@ -31893,6 +31918,7 @@ func (c *Checker) getContextualTypeForArgumentAtIndex(callTarget *ast.Node, argI
 	// that could cause infinite recursion. Instead, return anySignature.
 	var signature *Signature
 	if c.signatureLinks.Get(callTarget).resolvedSignature == c.resolvingSignature.id {
+		c.transientReads++
 		signature = c.resolvingSignature
 	} else {
 		signature = c.getResolvedSignature(callTarget, nil, CheckModeNormal)
