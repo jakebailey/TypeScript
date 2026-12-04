@@ -631,14 +631,14 @@ func (ch *Checker) compareTypesSameFlags(t1, t2 *Type) int {
 				}
 			}
 			// Here we know we have references to instantiations of the same type because we have matching targets.
-			if r1.node == 0 && r2.node == 0 {
+			if !r1.isDeferred() && !r2.isDeferred() {
 				// Non-deferred type references with the same target are sorted by their type argument lists.
 				if c := ch.compareTypeIdListsByLen(r1.resolvedTypeArgIds(ch), r2.resolvedTypeArgIds(ch)); c != 0 {
 					return c
 				}
 			} else {
 				// Deferred type references with the same target are ordered by the source location of the reference.
-				if c := ch.compareNodes(ch.nodeOf(r1.node), ch.nodeOf(r2.node)); c != 0 {
+				if c := ch.compareNodes(r1.getNode(ch), r2.getNode(ch)); c != 0 {
 					return c
 				}
 				// Instantiations of the same deferred type reference are ordered by their associated type mappers

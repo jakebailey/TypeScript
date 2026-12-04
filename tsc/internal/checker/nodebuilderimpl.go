@@ -3216,7 +3216,7 @@ func (b *NodeBuilderImpl) typeReferenceToTypeNode(t *Type) *ast.TypeNode {
 				typeParameterCount = min(len(typeParamIds), len(typeArguments))
 
 				if b.ch.isReferenceToType(t, b.ch.getGlobalIterableType()) || b.ch.isReferenceToType(t, b.ch.getGlobalIterableIteratorType()) || b.ch.isReferenceToType(t, b.ch.getGlobalAsyncIterableType()) || b.ch.isReferenceToType(t, b.ch.getGlobalAsyncIterableIteratorType()) {
-					refNode := b.ch.nodeOf(t.AsTypeReference().node)
+					refNode := t.AsTypeReference().getNode(b.ch)
 					if refNode == nil || !ast.IsTypeReferenceNode(refNode) || refNode.TypeArguments() == nil || len(refNode.TypeArguments()) < typeParameterCount {
 						for typeParameterCount > 0 {
 							typeArgument := typeArguments[typeParameterCount-1]
@@ -3264,10 +3264,10 @@ func (b *NodeBuilderImpl) visitAndTransformType(t *Type, transform func(b *NodeB
 	isConstructorObject := t.objectFlags&ObjectFlagsAnonymous != 0 && tsym != nil && tsym.Flags()&ast.SymbolFlagsClass != 0
 	var id *CompositeSymbolIdentity
 	switch {
-	case t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().node != 0:
+	case t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().isDeferred():
 		// A deferred reference, array and tuple ones included, nests through its
 		// node, which is how a recursive type nests without end.
-		id = &CompositeSymbolIdentity{false, 0, ast.GetNodeId(b.ch.nodeOf(t.AsTypeReference().node))}
+		id = &CompositeSymbolIdentity{false, 0, ast.GetNodeId(t.AsTypeReference().getNode(b.ch))}
 	case t.flags&TypeFlagsConditional != 0:
 		id = &CompositeSymbolIdentity{false, 0, ast.GetNodeId(t.AsConditionalType().getRoot(b.ch).getNode(b.ch))}
 	case isArrayOrTuple:
@@ -3565,7 +3565,7 @@ func (b *NodeBuilderImpl) typeToTypeNode(t *Type) *ast.TypeNode {
 		}
 		if b.ch.isArrayOrTupleType(t) {
 			return b.visitAndTransformType(t, (*NodeBuilderImpl).arrayOrTupleTypeToNode)
-		} else if t.AsTypeReference().node != 0 {
+		} else if t.AsTypeReference().isDeferred() {
 			return b.visitAndTransformType(t, (*NodeBuilderImpl).typeReferenceToTypeNode)
 		} else {
 			return b.typeReferenceToTypeNode(t)

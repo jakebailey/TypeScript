@@ -965,11 +965,11 @@ func (c *Checker) getRecursionIdentityTarget(t *Type) *Type {
 func (c *Checker) getRecursionIdentityFromTarget(t *Type) RecursionId {
 	// Object and array literals are known not to contain recursive references and don't need a recursion identity.
 	if t.flags&TypeFlagsObject != 0 && !isObjectOrArrayLiteralType(t) {
-		if t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().node != 0 {
+		if t.objectFlags&ObjectFlagsReference != 0 && t.AsTypeReference().isDeferred() {
 			// Deferred type references are tracked through their associated AST node. This gives us finer
 			// granularity than using their associated target because each manifest type reference has a
 			// unique AST node.
-			return asRecursionId(c.nodeOf(t.AsTypeReference().node))
+			return asRecursionId(t.AsTypeReference().getNode(c))
 		}
 		if t.symbol != NoSym {
 			sym := t.getSymbol(c)
@@ -1227,7 +1227,7 @@ func (c *Checker) getKeyPropertyNameAtom(t *Type) core.Atom {
 	keyName := u.getKeyPropertyName(c)
 	if keyName == 0 {
 		atom, m := c.computeKeyPropertyNameAndMap(t)
-		extra := u.ensureUnionExtra(c)
+		extra := u.ensureCompositeExtra(c)
 		extra.keyPropertyName = atom
 		extra.constituentMap = c.newConstituentMap(m)
 		keyName = extra.keyPropertyName

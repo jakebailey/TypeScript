@@ -255,7 +255,7 @@ func (a *tracedTypeAdapter) ReferenceNode() *ast.Node {
 	if a.t.flags&TypeFlagsObject == 0 || a.t.objectFlags&ObjectFlagsReference == 0 {
 		return nil
 	}
-	return a.checker.nodeOf(a.t.AsTypeReference().node)
+	return a.t.AsTypeReference().getNode(a.checker)
 }
 
 func (a *tracedTypeAdapter) ReverseMappedSourceType() tracing.TracedType {

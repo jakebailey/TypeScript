@@ -110,7 +110,36 @@ func didPanic(f func()) (panicked bool) {
 func TestTypeHeaderSize(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, unsafe.Sizeof(Type{}), uintptr(24))
+	assert.Equal(t, unsafe.Sizeof(typeSlot{}), uintptr(64))
 	assert.Equal(t, unsafe.Sizeof(typeSlot{}), uintptr(typeSlotSize))
+	for _, s := range []struct {
+		name string
+		size uintptr
+	}{
+		{"IntrinsicType", unsafe.Sizeof(IntrinsicType{})},
+		{"LiteralType", unsafe.Sizeof(LiteralType{})},
+		{"UniqueESSymbolType", unsafe.Sizeof(UniqueESSymbolType{})},
+		{"TypeParameter", unsafe.Sizeof(TypeParameter{})},
+		{"IndexType", unsafe.Sizeof(IndexType{})},
+		{"IndexedAccessType", unsafe.Sizeof(IndexedAccessType{})},
+		{"TemplateLiteralType", unsafe.Sizeof(TemplateLiteralType{})},
+		{"StringMappingType", unsafe.Sizeof(StringMappingType{})},
+		{"SubstitutionType", unsafe.Sizeof(SubstitutionType{})},
+		{"ConditionalType", unsafe.Sizeof(ConditionalType{})},
+		{"ObjectType", unsafe.Sizeof(ObjectType{})},
+		{"TypeReference", unsafe.Sizeof(TypeReference{})},
+		{"InterfaceType", unsafe.Sizeof(InterfaceType{})},
+		{"TupleType", unsafe.Sizeof(TupleType{})},
+		{"InstantiationExpressionType", unsafe.Sizeof(InstantiationExpressionType{})},
+		{"MappedType", unsafe.Sizeof(MappedType{})},
+		{"ReverseMappedType", unsafe.Sizeof(ReverseMappedType{})},
+		{"EvolvingArrayType", unsafe.Sizeof(EvolvingArrayType{})},
+		{"UnionType", unsafe.Sizeof(UnionType{})},
+		{"IntersectionType", unsafe.Sizeof(IntersectionType{})},
+	} {
+		t.Logf("%s: %d bytes", s.name, s.size)
+		assert.Assert(t, s.size <= 64, "%s size %d > 64", s.name, s.size)
+	}
 }
 
 func assertZeroPointers(t *testing.T, rt reflect.Type, path string) {
@@ -174,7 +203,8 @@ func TestNoscanStructsHaveZeroPointers(t *testing.T) {
 		reflect.TypeFor[tupleData](),
 		reflect.TypeFor[TupleElementInfo](),
 		reflect.TypeFor[mappedData](),
-		reflect.TypeFor[unionExtra](),
+		reflect.TypeFor[compositeExtra](),
+		reflect.TypeFor[conditionalExtra](),
 		reflect.TypeFor[TypePredicate](),
 		reflect.TypeFor[CompositeSignature](),
 		reflect.TypeFor[checkerSymEntry](),
@@ -437,7 +467,7 @@ func TestIntersectionReductionReentrancy(t *testing.T) {
 	assert.Assert(t, c.freePropertyCounts.next != nil)
 	workspace := c.freePropertyCounts
 	conflicting := c.newSymbolEx(ast.SymbolFlagsProperty, "value", ast.CheckFlagsContainsPrivate)
-	c.symTableSet(outer.AsUnionOrIntersectionType().propertyCacheWithoutFunctionPropertyAugment, "value", conflicting)
+	c.symTableSet(outer.AsUnionOrIntersectionType().getPropertyCacheWithoutFunctionPropertyAugment(c), "value", conflicting)
 	assert.Assert(t, c.somePropertyReducesToNever(outer))
 	assert.Equal(t, c.freePropertyCounts, workspace)
 	for counts := c.freePropertyCounts; counts != nil; counts = counts.next {
@@ -599,7 +629,7 @@ func TestUnionIntersectionPropertyCacheSharing(t *testing.T) {
 					assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, !augmentedFirst), symbol)
 					assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, augmentedFirst), symbol)
 				}
-				assert.Equal(t, c.symTableLen(data.propertyCacheWithoutFunctionPropertyAugment), members.Len())
+				assert.Equal(t, c.symTableLen(data.getPropertyCacheWithoutFunctionPropertyAugment(c)), members.Len())
 				if !augmentedFirst {
 					assert.Assert(t, data.propertyCache == 0)
 				}
@@ -630,14 +660,15 @@ func TestUnionIntersectionPropertyCacheModes(t *testing.T) {
 			assert.Assert(t, c.getUnionOrIntersectionProperty(typ, "missing", true) == nil)
 			assert.Assert(t, c.getUnionOrIntersectionProperty(typ, "missing", false) == nil)
 			assert.Assert(t, data.propertyCache == 0)
-			assert.Assert(t, data.propertyCacheWithoutFunctionPropertyAugment == 0)
-			data.propertyCacheWithoutFunctionPropertyAugment = c.newCheckerSymTable(0)
+			assert.Assert(t, data.getPropertyCacheWithoutFunctionPropertyAugment(c) == 0)
+			noAugCache := c.newCheckerSymTable(0)
+			data.ensureCompositeExtra(c).propertyCacheWithoutFunctionPropertyAugment = noAugCache
 			data.propertyCache = c.newCheckerSymTable(0)
 			for _, flags := range []ast.CheckFlags{ast.CheckFlagsReadPartial, ast.CheckFlagsWritePartial} {
 				name := strconv.Itoa(int(flags))
 				partial := c.newSymbolEx(ast.SymbolFlagsProperty, name, flags)
 				complete := c.newSymbol(ast.SymbolFlagsProperty, name)
-				c.symTableSet(data.propertyCacheWithoutFunctionPropertyAugment, name, partial)
+				c.symTableSet(noAugCache, name, partial)
 				assert.Equal(t, c.getUnionOrIntersectionProperty(typ, name, true), partial)
 				assert.Assert(t, c.getUnionOrIntersectionProperty(typ, name, false) == nil)
 				assert.Equal(t, c.getPropertyOfUnionOrIntersectionType(typ, name, true) == nil, flags&ast.CheckFlagsReadPartial != 0)
@@ -646,7 +677,7 @@ func TestUnionIntersectionPropertyCacheModes(t *testing.T) {
 			}
 			nonAugmented := c.newSymbol(ast.SymbolFlagsProperty, "different")
 			augmented := c.newSymbol(ast.SymbolFlagsProperty, "different")
-			c.symTableSet(data.propertyCacheWithoutFunctionPropertyAugment, "different", nonAugmented)
+			c.symTableSet(noAugCache, "different", nonAugmented)
 			c.symTableSet(data.propertyCache, "different", augmented)
 			assert.Equal(t, c.getUnionOrIntersectionProperty(typ, "different", true), nonAugmented)
 			assert.Equal(t, c.getUnionOrIntersectionProperty(typ, "different", false), augmented)

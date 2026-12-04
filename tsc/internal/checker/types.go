@@ -877,15 +877,15 @@ type Type struct {
 	alias       uint32 // 1-based index into c.typeAliasArena
 }
 
-const typeSlotSize = 80
+const typeSlotSize = 64
 
-// typeSlot is the uniform 80-byte, 8-byte-aligned noscan slot in Checker.typeArena.
+// typeSlot is the uniform 64-byte, 8-byte-aligned noscan slot in Checker.typeArena.
 type typeSlot struct {
 	Type
-	_ [7]uint64
+	_ [5]uint64
 }
 
-// Enforce the layout required by the pointer conversions and 80-byte typeSlot, on every architecture.
+// Enforce the layout required by the pointer conversions and 64-byte typeSlot, on every architecture.
 var (
 	_ [typeSlotSize - unsafe.Sizeof(typeSlot{})]byte
 	_ [unsafe.Sizeof(typeSlot{}) - typeSlotSize]byte
@@ -1169,7 +1169,10 @@ func (t *Type) getSymbol(c *Checker) *ast.Symbol {
 	return c.symOf(t.symbol)
 }
 
-const typeSubKindValueModule uint8 = 1 << 7
+const (
+	typeSubKindDeferredRef uint8 = 1 << 0
+	typeSubKindValueModule uint8 = 1 << 7
+)
 
 func (t *Type) setSymbol(c *Checker, sym *ast.Symbol) {
 	t.symbol = c.symToId(sym)
@@ -1406,6 +1409,9 @@ type structuredTypeExtra struct {
 	indexInfosOff                                uint32   // into Checker.indexInfoIdPool
 	indexInfosLenPlus1                           uint32   // 0 = nil, 1 = empty []*IndexInfo{}, n+1 = len n
 	objectTypeWithoutAbstractConstructSignatures TypeId
+	instantiations                               uint32  // 1-based index into Checker.instantiationMaps (ObjectType / InterfaceType)
+	deferredNode                                 nodeIdx // TypeReferenceNode | ArrayTypeNode | TupleTypeNode when deferred, else 0
+	ifaceData                                    uint32  // 1-based index into Checker.interfaceDataArena (InterfaceType / TupleType)
 }
 
 func (t *StructuredType) AsStructuredType() *StructuredType { return t }
@@ -1759,23 +1765,54 @@ func (t *StructuredType) Properties() []*ast.Symbol {
 // EvolvingArrayType:
 // ObjectFlagsEvolvingArray: Evolving array type
 
+// ObjectType (52 bytes, zero Go pointers = noscan)
+
 type ObjectType struct {
 	StructuredType
-	target         TypeId   // Target of instantiated type
-	mapper         MapperId // Type mapper for instantiated type
-	instantiations uint32   // 1-based index into Checker.instantiationMaps
+	target TypeId   // Target of instantiated type
+	mapper MapperId // Type mapper for instantiated type
 }
 
 func (t *ObjectType) AsObjectType() *ObjectType { return t }
 
-// TypeReference (instantiation of an InterfaceType, 72 bytes, zero Go pointers = noscan)
+func (t *ObjectType) getInstantiations(c *Checker) uint32 {
+	if t.extra == 0 {
+		return 0
+	}
+	return c.structuredTypeExtraArena.get(t.extra).instantiations
+}
+
+// TypeReference (instantiation of an InterfaceType, 64 bytes, zero Go pointers = noscan)
 
 type TypeReference struct {
 	ObjectType
-	node          nodeIdx // TypeReferenceNode | ArrayTypeNode | TupleTypeNode when deferred, else 0
-	typeArgsOff   uint32  // offset into Checker.typeIdPool
-	typeArgsLenP1 uint32  // 0 = nil, 1 = empty []*Type{}, n+1 = len n
-	lazy          uint32  // 1-based index into Checker.lazyStateArena
+	typeArgsOff   uint32 // offset into Checker.typeIdPool
+	typeArgsLenP1 uint32 // 0 = nil, 1 = empty []*Type{}, n+1 = len n
+	lazy          uint32 // 1-based index into Checker.lazyStateArena
+}
+
+func (t *TypeReference) isDeferred() bool {
+	return t.subKind&typeSubKindDeferredRef != 0
+}
+
+func (t *TypeReference) getNode(c *Checker) *ast.Node {
+	if t.subKind&typeSubKindDeferredRef == 0 || t.extra == 0 {
+		return nil
+	}
+	return c.nodeOf(c.structuredTypeExtraArena.get(t.extra).deferredNode)
+}
+
+func (t *TypeReference) setNode(c *Checker, node *ast.Node) {
+	idx := c.nodeToIdx(node)
+	if idx != 0 {
+		t.subKind |= typeSubKindDeferredRef
+		t.ensureExtra(c).deferredNode = idx
+	} else {
+		t.subKind &^= typeSubKindDeferredRef
+		if t.extra != 0 {
+			c.structuredTypeExtraArena.get(t.extra).deferredNode = 0
+		}
+	}
 }
 
 func (t *TypeReference) hasResolvedTypeArguments() bool {
@@ -1831,11 +1868,10 @@ type MemberLayout struct {
 
 func (t *TypeReference) AsTypeReference() *TypeReference { return t }
 
-// InterfaceType (when generic, serves as reference to instantiation of itself, 76 bytes, zero Go pointers = noscan)
+// InterfaceType (when generic, serves as reference to instantiation of itself, 64 bytes, zero Go pointers = noscan)
 
 type InterfaceType struct {
 	TypeReference
-	ifaceData uint32 // 1-based index into Checker.interfaceDataArena
 }
 
 type interfaceData struct {
@@ -1848,6 +1884,7 @@ type interfaceData struct {
 	declaredCallSignatures      sliceRef   // into Checker.sigIdPool
 	declaredConstructSignatures sliceRef   // into Checker.sigIdPool
 	declaredIndexInfos          sliceRef   // into Checker.indexInfoIdPool
+	tupleData                   uint32     // 1-based index into Checker.tupleDataArena (TupleType only)
 	baseTypesResolved           bool
 	declaredMembersResolved     bool
 }
@@ -1855,21 +1892,25 @@ type interfaceData struct {
 func (t *InterfaceType) AsInterfaceType() *InterfaceType { return t }
 
 func (t *InterfaceType) data(c *Checker) *interfaceData {
-	return c.interfaceDataArena.get(t.ifaceData)
+	if t.extra == 0 {
+		return nil
+	}
+	return c.interfaceDataArena.get(c.structuredTypeExtraArena.get(t.extra).ifaceData)
 }
 
 func (t *InterfaceType) allTypeParamIds(c *Checker) []TypeId {
-	if t.ifaceData == 0 {
+	d := t.data(c)
+	if d == nil {
 		return nil
 	}
-	return c.typeIdPool.get(c.interfaceDataArena.get(t.ifaceData).allTypeParameters)
+	return c.typeIdPool.get(d.allTypeParameters)
 }
 
 func (t *InterfaceType) outerTypeParamIds(c *Checker) []TypeId {
-	if t.ifaceData == 0 {
+	d := t.data(c)
+	if d == nil {
 		return nil
 	}
-	d := c.interfaceDataArena.get(t.ifaceData)
 	all := c.typeIdPool.get(d.allTypeParameters)
 	if len(all) == 0 {
 		return nil
@@ -1878,10 +1919,10 @@ func (t *InterfaceType) outerTypeParamIds(c *Checker) []TypeId {
 }
 
 func (t *InterfaceType) localTypeParamIds(c *Checker) []TypeId {
-	if t.ifaceData == 0 {
+	d := t.data(c)
+	if d == nil {
 		return nil
 	}
-	d := c.interfaceDataArena.get(t.ifaceData)
 	all := c.typeIdPool.get(d.allTypeParameters)
 	if len(all) == 0 {
 		return nil
@@ -1890,10 +1931,10 @@ func (t *InterfaceType) localTypeParamIds(c *Checker) []TypeId {
 }
 
 func (t *InterfaceType) typeParamIds(c *Checker) []TypeId {
-	if t.ifaceData == 0 {
+	d := t.data(c)
+	if d == nil {
 		return nil
 	}
-	d := c.interfaceDataArena.get(t.ifaceData)
 	all := c.typeIdPool.get(d.allTypeParameters)
 	if len(all) == 0 {
 		return nil
@@ -1938,42 +1979,43 @@ func (t *InterfaceType) typeParameters(c *Checker) []*Type {
 }
 
 func (t *InterfaceType) OuterTypeParameters() []*Type {
-	if t.ifaceData == 0 {
+	if t.extra == 0 {
 		return nil
 	}
 	return t.outerTypeParameters(lookupCheckerSlot(t.checkerSlot))
 }
 
 func (t *InterfaceType) LocalTypeParameters() []*Type {
-	if t.ifaceData == 0 {
+	if t.extra == 0 {
 		return nil
 	}
 	return t.localTypeParameters(lookupCheckerSlot(t.checkerSlot))
 }
 
 func (t *InterfaceType) TypeParameters() []*Type {
-	if t.ifaceData == 0 {
+	if t.extra == 0 {
 		return nil
 	}
 	return t.typeParameters(lookupCheckerSlot(t.checkerSlot))
 }
 
 func (t *InterfaceType) ThisType() *Type {
-	if t.ifaceData == 0 {
+	if t.extra == 0 {
 		return nil
 	}
 	c := lookupCheckerSlot(t.checkerSlot)
-	return c.typeOf(c.interfaceDataArena.get(t.ifaceData).thisType)
+	return t.thisTypeOf(c)
 }
 
 func (t *InterfaceType) thisTypeOf(c *Checker) *Type {
-	if t.ifaceData == 0 {
+	d := t.data(c)
+	if d == nil {
 		return nil
 	}
-	return c.typeOf(c.interfaceDataArena.get(t.ifaceData).thisType)
+	return c.typeOf(d.thisType)
 }
 
-// TupleType (80 bytes, zero Go pointers = noscan)
+// TupleType (64 bytes, zero Go pointers = noscan)
 
 type ElementFlags uint32
 
@@ -2010,7 +2052,6 @@ func (t *TupleElementInfo) labeledDeclarationNode(c *Checker) *ast.Node {
 
 type TupleType struct {
 	InterfaceType
-	tupleData uint32 // 1-based index into Checker.tupleDataArena
 }
 
 type tupleData struct {
@@ -2022,15 +2063,19 @@ type tupleData struct {
 }
 
 func (t *TupleType) tdata(c *Checker) *tupleData {
-	return c.tupleDataArena.get(t.tupleData)
+	d := t.data(c)
+	if d == nil {
+		return nil
+	}
+	return c.tupleDataArena.get(d.tupleData)
 }
 
 func (t *TupleType) FixedLength() int {
-	return int(lookupCheckerSlot(t.checkerSlot).tupleDataArena.get(t.tupleData).fixedLength)
+	return int(t.tdata(lookupCheckerSlot(t.checkerSlot)).fixedLength)
 }
 
 func (t *TupleType) IsReadonly() bool {
-	return lookupCheckerSlot(t.checkerSlot).tupleDataArena.get(t.tupleData).readonly
+	return t.tdata(lookupCheckerSlot(t.checkerSlot)).readonly
 }
 
 func (t *TupleType) ElementFlags() []ElementFlags {
@@ -2044,21 +2089,21 @@ func (t *TupleType) ElementFlags() []ElementFlags {
 
 func (t *TupleType) ElementInfos() []TupleElementInfo {
 	c := lookupCheckerSlot(t.checkerSlot)
-	return c.tupleElemPool.get(c.tupleDataArena.get(t.tupleData).elementInfos)
+	return c.tupleElemPool.get(t.tdata(c).elementInfos)
 }
 
 func (t *TupleType) elementInfos(c *Checker) []TupleElementInfo {
-	return c.tupleElemPool.get(c.tupleDataArena.get(t.tupleData).elementInfos)
+	return c.tupleElemPool.get(t.tdata(c).elementInfos)
 }
 
-// InstantiationExpressionType (60 bytes, zero Go pointers = noscan)
+// InstantiationExpressionType (56 bytes, zero Go pointers = noscan)
 
 type InstantiationExpressionType struct {
 	ObjectType
 	node nodeIdx
 }
 
-// MappedType (60 bytes, zero Go pointers = noscan)
+// MappedType (56 bytes, zero Go pointers = noscan)
 
 type MappedType struct {
 	ObjectType
@@ -2107,7 +2152,7 @@ func (t *MappedType) ResolveComponents(c *Checker, typ *Type) {
 	c.getTemplateTypeFromMappedType(typ)
 }
 
-// ReverseMappedType (68 bytes, zero Go pointers = noscan)
+// ReverseMappedType (64 bytes, zero Go pointers = noscan)
 
 type ReverseMappedType struct {
 	ObjectType
@@ -2116,7 +2161,7 @@ type ReverseMappedType struct {
 	constraintType TypeId
 }
 
-// EvolvingArrayType (64 bytes, zero Go pointers = noscan)
+// EvolvingArrayType (60 bytes, zero Go pointers = noscan)
 
 type EvolvingArrayType struct {
 	ObjectType
@@ -2124,18 +2169,43 @@ type EvolvingArrayType struct {
 	finalArrayType TypeId
 }
 
-// UnionOrIntersectionType (68 bytes, zero Go pointers = noscan)
+// UnionOrIntersectionType (60 bytes, zero Go pointers = noscan)
 
 type UnionOrIntersectionType struct {
 	StructuredType
-	types                                       sliceRef   // into Checker.typeIdPool
-	propertyCache                               symTableId // Augmented entries, except complete ones already in the non-augmented cache.
+	types          sliceRef   // into Checker.typeIdPool
+	propertyCache  symTableId // Augmented entries, except complete ones already in the non-augmented cache.
+	compositeExtra uint32     // 1-based index into Checker.compositeExtraArena (lazy)
+}
+
+type compositeExtra struct {
 	propertyCacheWithoutFunctionPropertyAugment symTableId
 	resolvedPropsOff                            uint32 // into Checker.symIdPool
 	resolvedPropsLenP1                          uint32 // 0 = nil, 1 = empty []*ast.Symbol{}, n+1 = len n
+	regularType                                 TypeId
+	origin                                      TypeId    // Denormalized union, intersection, or index type in which union originates
+	keyPropertyName                             core.Atom // Property with unique unit type that exists in every object/intersection in union type
+	constituentMap                              uint32    // 1-based index into Checker.constituentMaps
+	uniqueLiteralFilledInstantiation            TypeId    // Instantiation with type parameters mapped to never type
 }
 
 func (t *UnionOrIntersectionType) AsUnionOrIntersectionType() *UnionOrIntersectionType { return t }
+
+func (t *UnionOrIntersectionType) ensureCompositeExtra(c *Checker) *compositeExtra {
+	if t.compositeExtra == 0 {
+		id, slot := c.compositeExtraArena.alloc()
+		t.compositeExtra = id
+		return slot
+	}
+	return c.compositeExtraArena.get(t.compositeExtra)
+}
+
+func (t *UnionOrIntersectionType) getPropertyCacheWithoutFunctionPropertyAugment(c *Checker) symTableId {
+	if t.compositeExtra == 0 {
+		return 0
+	}
+	return c.compositeExtraArena.get(t.compositeExtra).propertyCacheWithoutFunctionPropertyAugment
+}
 
 func (t *UnionOrIntersectionType) TypeIds(c *Checker) []TypeId {
 	return c.typeIdPool.get(t.types)
@@ -2152,120 +2222,129 @@ func (t *UnionOrIntersectionType) typesSlice(c *Checker) []*Type {
 	return c.typeIdSliceToTypes(t.types)
 }
 
-func (t *UnionOrIntersectionType) hasResolvedProperties() bool {
-	return t.resolvedPropsLenP1 != 0
+func (t *UnionOrIntersectionType) hasResolvedProperties(c *Checker) bool {
+	return t.compositeExtra != 0 && c.compositeExtraArena.get(t.compositeExtra).resolvedPropsLenP1 != 0
 }
 
 func (t *UnionOrIntersectionType) resolvedPropIds(c *Checker) []SymId {
-	if t.resolvedPropsLenP1 <= 1 {
+	if t.compositeExtra == 0 {
 		return nil
 	}
-	return c.symIdPool.get(sliceRef{off: t.resolvedPropsOff, len: t.resolvedPropsLenP1 - 1})
+	extra := c.compositeExtraArena.get(t.compositeExtra)
+	if extra.resolvedPropsLenP1 <= 1 {
+		return nil
+	}
+	return c.symIdPool.get(sliceRef{off: extra.resolvedPropsOff, len: extra.resolvedPropsLenP1 - 1})
 }
 
 func (t *UnionOrIntersectionType) getResolvedProperties(c *Checker) []*ast.Symbol {
-	if t.resolvedPropsLenP1 == 0 {
+	if t.compositeExtra == 0 {
 		return nil
 	}
-	if t.resolvedPropsLenP1 == 1 {
+	extra := c.compositeExtraArena.get(t.compositeExtra)
+	if extra.resolvedPropsLenP1 == 0 {
+		return nil
+	}
+	if extra.resolvedPropsLenP1 == 1 {
 		return emptySymbolSlice
 	}
-	return c.symIdSliceToSyms(sliceRef{off: t.resolvedPropsOff, len: t.resolvedPropsLenP1 - 1})
+	return c.symIdSliceToSyms(sliceRef{off: extra.resolvedPropsOff, len: extra.resolvedPropsLenP1 - 1})
 }
 
 func (t *UnionOrIntersectionType) setResolvedProperties(c *Checker, props []*ast.Symbol) {
 	if props == nil {
-		t.resolvedPropsOff = 0
-		t.resolvedPropsLenP1 = 0
+		if t.compositeExtra != 0 {
+			extra := c.compositeExtraArena.get(t.compositeExtra)
+			extra.resolvedPropsOff = 0
+			extra.resolvedPropsLenP1 = 0
+		}
 		return
 	}
+	extra := t.ensureCompositeExtra(c)
 	if len(props) == 0 {
-		t.resolvedPropsOff = 0
-		t.resolvedPropsLenP1 = 1
+		extra.resolvedPropsOff = 0
+		extra.resolvedPropsLenP1 = 1
 		return
 	}
 	ref := c.allocSymIdSlice(props)
-	t.resolvedPropsOff = ref.off
-	t.resolvedPropsLenP1 = ref.len + 1
+	extra.resolvedPropsOff = ref.off
+	extra.resolvedPropsLenP1 = ref.len + 1
 }
 
 func (t *UnionOrIntersectionType) setResolvedPropertyIds(c *Checker, ids []SymId) {
+	extra := t.ensureCompositeExtra(c)
 	if len(ids) == 0 {
-		t.resolvedPropsOff = 0
-		t.resolvedPropsLenP1 = 1
+		extra.resolvedPropsOff = 0
+		extra.resolvedPropsLenP1 = 1
 		return
 	}
 	ref := c.allocSymIdSliceFromIds(ids)
-	t.resolvedPropsOff = ref.off
-	t.resolvedPropsLenP1 = ref.len + 1
+	extra.resolvedPropsOff = ref.off
+	extra.resolvedPropsLenP1 = ref.len + 1
 }
 
-// UnionType (80 bytes, zero Go pointers = noscan)
+// UnionType (64 bytes, zero Go pointers = noscan)
 
 type UnionType struct {
 	UnionOrIntersectionType
 	resolvedReducedType TypeId
-	regularType         TypeId
-	unionExtra          uint32 // 1-based index into Checker.unionExtraArena (lazy)
-}
-
-type unionExtra struct {
-	origin          TypeId    // Denormalized union, intersection, or index type in which union originates
-	keyPropertyName core.Atom // Property with unique unit type that exists in every object/intersection in union type
-	constituentMap  uint32    // 1-based index into Checker.constituentMaps
-}
-
-func (t *UnionType) ensureUnionExtra(c *Checker) *unionExtra {
-	if t.unionExtra == 0 {
-		id, slot := c.unionExtraArena.alloc()
-		t.unionExtra = id
-		return slot
-	}
-	return c.unionExtraArena.get(t.unionExtra)
 }
 
 func (t *UnionType) Origin() *Type {
-	if t.unionExtra == 0 {
+	if t.compositeExtra == 0 {
 		return nil
 	}
 	c := lookupCheckerSlot(t.checkerSlot)
-	return c.typeOf(c.unionExtraArena.get(t.unionExtra).origin)
+	return c.typeOf(c.compositeExtraArena.get(t.compositeExtra).origin)
 }
 
 func (t *UnionType) getOrigin(c *Checker) *Type {
-	if t.unionExtra == 0 {
+	if t.compositeExtra == 0 {
 		return nil
 	}
-	return c.typeOf(c.unionExtraArena.get(t.unionExtra).origin)
+	return c.typeOf(c.compositeExtraArena.get(t.compositeExtra).origin)
 }
 
 func (t *UnionType) setOrigin(c *Checker, origin *Type) {
-	if origin == nil && t.unionExtra == 0 {
+	if origin == nil && t.compositeExtra == 0 {
 		return
 	}
-	t.ensureUnionExtra(c).origin = typeIdOf(origin)
+	t.ensureCompositeExtra(c).origin = typeIdOf(origin)
+}
+
+func (t *UnionType) getRegularTypeId(c *Checker) TypeId {
+	if t.compositeExtra == 0 {
+		return 0
+	}
+	return c.compositeExtraArena.get(t.compositeExtra).regularType
 }
 
 func (t *UnionType) getKeyPropertyName(c *Checker) core.Atom {
-	if t.unionExtra == 0 {
+	if t.compositeExtra == 0 {
 		return 0
 	}
-	return c.unionExtraArena.get(t.unionExtra).keyPropertyName
+	return c.compositeExtraArena.get(t.compositeExtra).keyPropertyName
 }
 
 func (t *UnionType) getConstituentMapId(c *Checker) uint32 {
-	if t.unionExtra == 0 {
+	if t.compositeExtra == 0 {
 		return 0
 	}
-	return c.unionExtraArena.get(t.unionExtra).constituentMap
+	return c.compositeExtraArena.get(t.compositeExtra).constituentMap
 }
 
-// IntersectionType (76 bytes, zero Go pointers = noscan)
+// IntersectionType (64 bytes, zero Go pointers = noscan)
 
 type IntersectionType struct {
 	UnionOrIntersectionType
-	resolvedApparentType             TypeId
-	uniqueLiteralFilledInstantiation TypeId // Instantiation with type parameters mapped to never type
+	resolvedApparentType TypeId
+}
+
+func (t *IntersectionType) getUniqueLiteralFilledInstantiationId(c *Checker) TypeId {
+	if t.compositeExtra == 0 {
+		return 0
+	}
+	return c.compositeExtraArena.get(t.compositeExtra).uniqueLiteralFilledInstantiation
 }
 
 // TypeParameter (52 bytes, zero Go pointers = noscan)
@@ -2476,20 +2555,47 @@ func (r *ConditionalRoot) getAlias(c *Checker) *TypeAlias {
 	return c.typeAliasArena.get(r.alias)
 }
 
-// ConditionalType (68 bytes, zero Go pointers = noscan)
+// ConditionalType (64 bytes, zero Go pointers = noscan)
 
 type ConditionalType struct {
 	ConstrainedType
-	root                             uint32 // 1-based index into Checker.conditionalRootArena
-	checkType                        TypeId
-	extendsType                      TypeId
-	resolvedTrueType                 TypeId
-	resolvedFalseType                TypeId
+	root                      uint32 // 1-based index into Checker.conditionalRootArena
+	checkType                 TypeId
+	extendsType               TypeId
+	resolvedTrueType          TypeId
+	resolvedFalseType         TypeId
+	resolvedDefaultConstraint TypeId
+	mapper                    MapperId
+	combinedMapper            MapperId
+	extra                     uint32 // 1-based index into Checker.conditionalExtraArena (lazy)
+}
+
+type conditionalExtra struct {
 	resolvedInferredTrueType         TypeId // The `trueType` instantiated with the `combinedMapper`, if present
-	resolvedDefaultConstraint        TypeId
 	resolvedConstraintOfDistributive TypeId
-	mapper                           MapperId
-	combinedMapper                   MapperId
+}
+
+func (t *ConditionalType) ensureExtra(c *Checker) *conditionalExtra {
+	if t.extra == 0 {
+		id, slot := c.conditionalExtraArena.alloc()
+		t.extra = id
+		return slot
+	}
+	return c.conditionalExtraArena.get(t.extra)
+}
+
+func (t *ConditionalType) getResolvedInferredTrueType(c *Checker) TypeId {
+	if t.extra == 0 {
+		return 0
+	}
+	return c.conditionalExtraArena.get(t.extra).resolvedInferredTrueType
+}
+
+func (t *ConditionalType) getResolvedConstraintOfDistributive(c *Checker) TypeId {
+	if t.extra == 0 {
+		return 0
+	}
+	return c.conditionalExtraArena.get(t.extra).resolvedConstraintOfDistributive
 }
 
 func (t *ConditionalType) getRoot(c *Checker) *ConditionalRoot {
