@@ -847,17 +847,17 @@ func (c *Checker) hasCommonProperties(source *Type, target *Type, isComparingJsx
  * @param isComparingJsxAttributes a boolean flag indicating whether we are searching in JsxAttributesType
  */
 func (c *Checker) isKnownProperty(targetType *Type, name string, isComparingJsxAttributes bool) bool {
-	return c.isKnownPropertyAtom(targetType, core.InternAtom(name), isComparingJsxAttributes)
+	return c.isKnownPropertyAtom(targetType, c.internAtom(name), isComparingJsxAttributes)
 }
 
 func (c *Checker) isKnownPropertyAtom(targetType *Type, nameAtom core.Atom, isComparingJsxAttributes bool) bool {
 	if targetType.flags&TypeFlagsObject != 0 {
-		if c.getPropertyOfObjectTypeAtom(targetType, nameAtom) != nil {
+		if c.getPropertyOfObjectTypeAtom(targetType, nameAtom) != nil ||
+			c.getApplicableIndexInfoForNameAtom(targetType, nameAtom) != nil {
 			return true
 		}
 		name := nameAtom.String()
-		if c.getApplicableIndexInfoForName(targetType, name) != nil ||
-			isLateBoundName(name) && c.getIndexInfoOfType(targetType, c.stringType) != nil ||
+		if isLateBoundName(name) && c.getIndexInfoOfType(targetType, c.stringType) != nil ||
 			isComparingJsxAttributes && isHyphenatedJsxName(name) {
 			return true
 		}

@@ -1409,6 +1409,22 @@ func getPropertyNameFromType(t *Type) string {
 	panic("Unhandled case in getPropertyNameFromType")
 }
 
+func (c *Checker) getPropertyNameAtomFromType(t *Type) core.Atom {
+	switch {
+	case t.flags&TypeFlagsStringLiteral != 0:
+		lit := t.AsLiteralType()
+		if atom, ok := lit.atomValue(); ok {
+			return atom
+		}
+		return core.InternAtom(lit.stringValue(c))
+	case t.flags&TypeFlagsNumberLiteral != 0:
+		return core.InternAtom(t.AsLiteralType().numberValue().String())
+	case t.flags&TypeFlagsUniqueESSymbol != 0:
+		return t.AsUniqueESSymbolType().name
+	}
+	panic("Unhandled case in getPropertyNameAtomFromType")
+}
+
 func (c *Checker) getPropertyNameFromType(t *Type) string {
 	switch {
 	case t.flags&TypeFlagsStringLiteral != 0:

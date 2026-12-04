@@ -748,8 +748,8 @@ type Checker struct {
 	computedNameLinks                           core.LinkStore[*ast.Node, ComputedNameNodeLinks]
 	symbolReferenceLinks                        symbolLinkStore[SymbolReferenceLinks]
 	valueSymbolLinks                            symbolLinkStore[ValueSymbolLinks]
-	atomCache                                   *core.AtomCache
 	symSortBuf                                  []symSortEntry
+	atomCache                                   *core.AtomCache
 	deferredSymbolLinks                         core.LinkStore[*ast.Symbol, DeferredSymbolLinks]
 	aliasSymbolLinks                            core.LinkStore[*ast.Symbol, AliasSymbolLinks]
 	moduleSymbolLinks                           core.LinkStore[*ast.Symbol, ModuleSymbolLinks]
@@ -1009,8 +1009,8 @@ func NewChecker(program Program, tracer *Tracer) (*Checker, *sync.Mutex) {
 	c.canCollectSymbolAliasAccessibilityData = c.compilerOptions.VerbatimModuleSyntax.IsFalseOrUnknown()
 	c.arrayVariances = []VarianceFlags{VarianceFlagsCovariant}
 	c.globals = ast.NewSymbolTableWithCapacity(countGlobalSymbols(c.files))
-	c.evaluate = evaluator.NewEvaluator(c.evaluateEntity, ast.OEKParentheses)
 	c.atomCache = &core.AtomCache{}
+	c.evaluate = evaluator.NewEvaluator(c.evaluateEntity, ast.OEKParentheses)
 	c.stringLiteralTypes = make(map[core.Atom]TypeId)
 	c.numberLiteralTypes = make(map[jsnum.Number]TypeId)
 	c.bigintLiteralTypes = make(map[jsnum.PseudoBigInt]*Type)
@@ -19971,6 +19971,17 @@ func (c *Checker) getApplicableIndexInfoForName(t *Type, name string) *IndexInfo
 	return c.findApplicableIndexInfoIds(ids, c.getStringLiteralType(name))
 }
 
+func (c *Checker) getApplicableIndexInfoForNameAtom(t *Type, nameAtom core.Atom) *IndexInfo {
+	ids := c.getIndexInfoIdsOfType(t)
+	if len(ids) == 0 {
+		return nil
+	}
+	if isLateBoundName(nameAtom.String()) {
+		return c.findApplicableIndexInfoIds(ids, c.esSymbolType)
+	}
+	return c.findApplicableIndexInfoIds(ids, c.getStringLiteralTypeAtom(nameAtom))
+}
+
 func (c *Checker) findApplicableIndexInfoIds(ids []IndexInfoId, keyType *Type) *IndexInfo {
 	if len(ids) == 0 {
 		return nil
@@ -22259,8 +22270,7 @@ func (c *Checker) resolveMappedTypeMembers(t *Type) {
 		// If the current iteration type constituent is a string literal type, create a property.
 		// Otherwise, for type string create a string index signature.
 		if isTypeUsableAsPropertyName(propNameType) {
-			propName := getPropertyNameFromType(propNameType)
-			propNameAtom := core.InternAtom(propName)
+			propNameAtom := c.getPropertyNameAtomFromType(propNameType)
 			// String enum members from separate enums with identical values
 			// are distinct types with the same property name. Make the resulting
 			// property symbol's name type be the union of those enum member types.
@@ -22276,7 +22286,7 @@ func (c *Checker) resolveMappedTypeMembers(t *Type) {
 				if isTypeUsableAsPropertyName(keyType) {
 					keyAtom := propNameAtom
 					if keyType != propNameType {
-						keyAtom = core.InternAtom(getPropertyNameFromType(keyType))
+						keyAtom = c.getPropertyNameAtomFromType(keyType)
 					}
 					modifiersProp = c.getPropertyOfTypeAtom(modifiersType, keyAtom)
 				}
@@ -27175,11 +27185,20 @@ func isFreshLiteralType(t *Type) bool {
 
 const maxAtomStringLiteralLen = 256
 
+func (c *Checker) newAtomStringLiteralType(flags TypeFlags, atom core.Atom) *Type {
+	t := c.allocType(flags, ObjectFlagsNone, typeKindLiteral)
+	t.subKind = litKindAtomString
+	data := t.AsLiteralType()
+	data.valLo = uint64(atom)
+	data.regularType = t.id
+	return t
+}
+
 func (c *Checker) getStringLiteralTypeAtom(atom core.Atom) *Type {
 	if id := c.stringLiteralTypes[atom]; id != 0 {
 		return c.typeOf(id)
 	}
-	t := c.newLiteralType(TypeFlagsStringLiteral, atom.String(), nil)
+	t := c.newAtomStringLiteralType(TypeFlagsStringLiteral, atom)
 	c.stringLiteralTypes[atom] = t.id
 	return t
 }
@@ -27280,14 +27299,18 @@ func (c *Checker) getMatchingNonEnumLiteral(t *Type) *Type {
 	if t.flags&TypeFlagsEnumLiteral != 0 {
 		switch {
 		case t.flags&TypeFlagsStringLiteral != 0:
-			v := t.AsLiteralType().stringValue(c)
-			if len(v) <= maxAtomStringLiteralLen {
-				if atom, ok := core.LookupAtom(v); ok {
+			lit := t.AsLiteralType()
+			if atom, ok := lit.atomValue(); ok {
+				return c.typeOf(c.stringLiteralTypes[atom])
+			}
+			s := lit.stringValue(c)
+			if len(s) <= maxAtomStringLiteralLen {
+				if atom, ok := core.LookupAtom(s); ok {
 					return c.typeOf(c.stringLiteralTypes[atom])
 				}
 				return nil
 			}
-			return c.typeOf(c.longStringLiteralTypes[v])
+			return c.typeOf(c.longStringLiteralTypes[s])
 		case t.flags&TypeFlagsNumberLiteral != 0:
 			return c.typeOf(c.numberLiteralTypes[t.AsLiteralType().numberValue()])
 		}
@@ -28802,6 +28825,9 @@ func (c *Checker) getLiteralTypeFromProperty(prop *ast.Symbol, include TypeFlags
 }
 
 func (c *Checker) getLiteralTypeFromPropertyName(name *ast.Node) *Type {
+	if ast.IsIdentifier(name) {
+		return c.getStringLiteralTypeAtom(name.AsIdentifier().TextAtom())
+	}
 	if ast.IsPrivateIdentifier(name) {
 		return c.neverType
 	}
@@ -31687,7 +31713,7 @@ func (c *Checker) getContextualTypeForBindingElement(declaration *ast.Node, cont
 	}
 	nameType := c.getLiteralTypeFromPropertyName(name)
 	if isTypeUsableAsPropertyName(nameType) {
-		return c.getTypeOfPropertyOfType(parentType, getPropertyNameFromType(nameType))
+		return c.getTypeOfPropertyOfTypeAtom(parentType, c.getPropertyNameAtomFromType(nameType))
 	}
 	return nil
 }
@@ -31973,7 +31999,7 @@ func (c *Checker) getContextualTypeForAssignmentExpression(binary *ast.BinaryExp
 			} else {
 				propType := c.checkExpressionCached(left.AsElementAccessExpression().ArgumentExpression)
 				if isTypeUsableAsPropertyName(propType) {
-					symbol = c.getPropertyOfType(thisType, getPropertyNameFromType(propType))
+					symbol = c.getPropertyOfTypeAtom(thisType, c.getPropertyNameAtomFromType(propType))
 				}
 			}
 			if symbol != nil {
@@ -32634,7 +32660,7 @@ func (c *Checker) getTypeOfPropertyOfContextualType(t *Type, name string) *Type 
 }
 
 func (c *Checker) getTypeOfPropertyOfContextualTypeEx(t *Type, name string, nameType *Type) *Type {
-	nameAtom := core.InternAtom(name)
+	nameAtom := c.internAtom(name)
 	if t.flags&TypeFlagsUnion == 0 {
 		// Handle non-union types directly to avoid allocating a closure for mapTypeEx.
 		if t.flags&TypeFlagsNever != 0 {

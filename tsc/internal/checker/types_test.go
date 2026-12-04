@@ -198,6 +198,8 @@ func TestNoscanStructsHaveZeroPointers(t *testing.T) {
 		reflect.TypeFor[LazyState](),
 		reflect.TypeFor[TypeAlias](),
 		reflect.TypeFor[ConditionalRoot](),
+		reflect.TypeFor[ast.FlowNode](),
+		reflect.TypeFor[FlowLoopKey](),
 		reflect.TypeFor[interfaceData](),
 		reflect.TypeFor[tupleData](),
 		reflect.TypeFor[TupleElementInfo](),

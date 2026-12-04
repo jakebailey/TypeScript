@@ -1283,6 +1283,7 @@ func (t *IntrinsicType) IntrinsicName() string { return t.intrinsicName.String()
 const (
 	litKindNil uint8 = iota
 	litKindString
+	litKindAtomString
 	litKindNumber
 	litKindBool
 	litKindBigInt
@@ -1290,13 +1291,15 @@ const (
 
 type LiteralType struct {
 	TypeBase
-	valLo       uint64 // strRef | float64bits | 0/1 | bigIntIdx (discriminated by Type.subKind)
+	valLo       uint64 // strRef | Atom | float64bits | 0/1 | bigIntIdx (discriminated by Type.subKind)
 	freshType   TypeId // Fresh version of type
 	regularType TypeId // Regular version of type
 }
 
 func (t *LiteralType) valueWith(c *Checker) any {
 	switch t.subKind {
+	case litKindAtomString:
+		return core.Atom(t.valLo).String()
 	case litKindString:
 		return c.litStringBuf.get(strRef(t.valLo))
 	case litKindNumber:
@@ -1312,6 +1315,8 @@ func (t *LiteralType) valueWith(c *Checker) any {
 
 func (t *LiteralType) Value() any {
 	switch t.subKind {
+	case litKindAtomString:
+		return core.Atom(t.valLo).String()
 	case litKindString:
 		return lookupCheckerSlot(t.checkerSlot).litStringBuf.get(strRef(t.valLo))
 	case litKindNumber:
@@ -1326,7 +1331,17 @@ func (t *LiteralType) Value() any {
 }
 
 func (t *LiteralType) stringValue(c *Checker) string {
+	if t.subKind == litKindAtomString {
+		return core.Atom(t.valLo).String()
+	}
 	return c.litStringBuf.get(strRef(t.valLo))
+}
+
+func (t *LiteralType) atomValue() (core.Atom, bool) {
+	if t.subKind == litKindAtomString {
+		return core.Atom(t.valLo), true
+	}
+	return 0, false
 }
 
 func (t *LiteralType) numberValue() jsnum.Number {
@@ -1343,12 +1358,16 @@ func (t *LiteralType) bigIntValue(c *Checker) jsnum.PseudoBigInt {
 
 func (t *LiteralType) equalValue(c *Checker, other *LiteralType) bool {
 	if t.subKind != other.subKind {
+		if (t.subKind == litKindAtomString || t.subKind == litKindString) &&
+			(other.subKind == litKindAtomString || other.subKind == litKindString) {
+			return t.stringValue(c) == other.stringValue(c)
+		}
 		return false
 	}
 	switch t.subKind {
 	case litKindNil:
 		return true
-	case litKindBool:
+	case litKindAtomString, litKindBool:
 		return t.valLo == other.valLo
 	case litKindNumber:
 		return t.numberValue() == other.numberValue()
