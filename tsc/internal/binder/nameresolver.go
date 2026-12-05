@@ -14,6 +14,7 @@ type NameResolver struct {
 	ArgumentsSymbol                  *ast.Symbol
 	RequireSymbol                    *ast.Symbol
 	Lookup                           func(symbols ast.SymbolTable, name string, meaning ast.SymbolFlags) *ast.Symbol
+	LookupAtom                       func(symbols ast.SymbolTable, name core.Atom, meaning ast.SymbolFlags) *ast.Symbol
 	SymbolReferenced                 func(symbol *ast.Symbol, meaning ast.SymbolFlags)
 	SetRequiresScopeChangeCache      func(node *ast.Node, value core.Tristate)
 	GetRequiresScopeChangeCache      func(node *ast.Node) core.Tristate
@@ -21,6 +22,74 @@ type NameResolver struct {
 	OnFailedToResolveSymbol          func(location *ast.Node, name string, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message)
 	OnSuccessfullyResolvedSymbol     func(location *ast.Node, result *ast.Symbol, meaning ast.SymbolFlags, lastLocation *ast.Node, associatedDeclarationForContainingInitializerOrBindingName *ast.Node, withinDeferredContext bool)
 }
+
+var passThroughScopeKind = [ast.KindCount]bool{
+	ast.KindIdentifier:                  true,
+	ast.KindQualifiedName:               true,
+	ast.KindCallExpression:              true,
+	ast.KindNewExpression:               true,
+	ast.KindPropertyAccessExpression:    true,
+	ast.KindElementAccessExpression:     true,
+	ast.KindExpressionStatement:         true,
+	ast.KindReturnStatement:             true,
+	ast.KindIfStatement:                 true,
+	ast.KindSwitchStatement:             true,
+	ast.KindCaseClause:                  true,
+	ast.KindDefaultClause:               true,
+	ast.KindWhileStatement:              true,
+	ast.KindDoStatement:                 true,
+	ast.KindTryStatement:                true,
+	ast.KindThrowStatement:              true,
+	ast.KindLabeledStatement:            true,
+	ast.KindModuleBlock:                 true,
+	ast.KindVariableDeclaration:         true,
+	ast.KindVariableDeclarationList:     true,
+	ast.KindVariableStatement:           true,
+	ast.KindObjectLiteralExpression:     true,
+	ast.KindPropertyAssignment:          true,
+	ast.KindShorthandPropertyAssignment: true,
+	ast.KindSpreadAssignment:            true,
+	ast.KindArrayLiteralExpression:      true,
+	ast.KindBinaryExpression:            true,
+	ast.KindParenthesizedExpression:     true,
+	ast.KindConditionalExpression:       true,
+	ast.KindPrefixUnaryExpression:       true,
+	ast.KindPostfixUnaryExpression:      true,
+	ast.KindTypeOfExpression:            true,
+	ast.KindVoidExpression:              true,
+	ast.KindDeleteExpression:            true,
+	ast.KindAwaitExpression:             true,
+	ast.KindYieldExpression:             true,
+	ast.KindSpreadElement:               true,
+	ast.KindSatisfiesExpression:         true,
+	ast.KindNonNullExpression:           true,
+	ast.KindTemplateExpression:          true,
+	ast.KindTemplateSpan:                true,
+	ast.KindTaggedTemplateExpression:    true,
+	ast.KindJsxElement:                  true,
+	ast.KindJsxSelfClosingElement:       true,
+	ast.KindJsxOpeningElement:           true,
+	ast.KindJsxAttributes:               true,
+	ast.KindJsxAttribute:                true,
+	ast.KindJsxExpression:               true,
+	ast.KindJsxFragment:                 true,
+	ast.KindTypeReference:               true,
+	ast.KindPropertySignature:           true,
+	ast.KindTypeLiteral:                 true,
+	ast.KindUnionType:                   true,
+	ast.KindIntersectionType:            true,
+	ast.KindArrayType:                   true,
+	ast.KindIndexedAccessType:           true,
+	ast.KindParenthesizedType:           true,
+	ast.KindTupleType:                   true,
+	ast.KindTypeOperator:                true,
+	ast.KindTypePredicate:               true,
+	ast.KindTypeParameter:               true,
+	ast.KindHeritageClause:              true,
+	ast.KindEnumMember:                  true,
+}
+
+var atomInternalDefault = core.InternAtom(ast.InternalSymbolNameDefault)
 
 func (r *NameResolver) Resolve(location *ast.Node, name string, meaning ast.SymbolFlags, nameNotFoundMessage *diagnostics.Message, isUse bool, excludeGlobals bool) *ast.Symbol {
 	var result *ast.Symbol
@@ -32,8 +101,20 @@ func (r *NameResolver) Resolve(location *ast.Node, name string, meaning ast.Symb
 	var grandparent *ast.Node
 	originalLocation := location // needed for did-you-mean error reporting, which gathers candidates starting from the original location
 	nameIsConst := name == "const"
+	var nameAtom core.Atom
+	if location != nil && location.Kind == ast.KindIdentifier && location.AsIdentifier().Text == name {
+		nameAtom = location.AsIdentifier().TextAtom()
+	} else {
+		nameAtom, _ = core.LookupAtom(name)
+	}
+	useAtomLookup := nameAtom != 0 && (r.LookupAtom != nil || r.Lookup == nil)
 loop:
 	for location != nil {
+		if k := location.Kind; k < ast.KindCount && passThroughScopeKind[k] {
+			lastLocation = location
+			location = location.Parent
+			continue
+		}
 		if nameIsConst && ast.IsConstAssertion(location) {
 			// `const` in an `as const` has no symbol, but issues no error because there is no *actual* lookup of the type
 			// (it refers to the constant type of the expression instead)
@@ -51,7 +132,11 @@ loop:
 		locals := location.Locals()
 		// Locals of a source file are not in scope (because they get merged into the global symbol table)
 		if locals != nil && !ast.IsGlobalSourceFile(location) {
-			result = r.lookup(locals, name, meaning)
+			if useAtomLookup {
+				result = r.lookupAtom(locals, nameAtom, meaning)
+			} else {
+				result = r.lookup(locals, name, meaning)
+			}
 			if result != nil {
 				useResult := true
 				if isModuleAttributes {
@@ -118,32 +203,31 @@ loop:
 			if ast.IsSourceFile(location) || (ast.IsModuleDeclaration(location) && location.Flags&ast.NodeFlagsAmbient != 0 && !ast.IsGlobalScopeAugmentation(location)) {
 				// It's an external module. First see if the module has an export default and if the local
 				// name of that export default matches.
-				result = moduleExports.Get(ast.InternalSymbolNameDefault)
+				result = moduleExports.GetAtom(atomInternalDefault)
 				if result != nil {
 					localSymbol := GetLocalSymbolForExportDefault(result)
-					if localSymbol != nil && result.Flags()&meaning != 0 && localSymbol.Name() == name {
+					if localSymbol != nil && result.Flags()&meaning != 0 && (nameAtom != 0 && localSymbol.NameAtom() == nameAtom || nameAtom == 0 && localSymbol.Name() == name) {
 						break loop
 					}
 					result = nil
 				}
-				// Because of module/namespace merging, a module's exports are in scope,
-				// yet we never want to treat an export specifier as putting a member in scope.
-				// Therefore, if the name we find is purely an export specifier, it is not actually considered in scope.
-				// Two things to note about this:
-				//     1. We have to check this without calling getSymbol. The problem with calling getSymbol
-				//        on an export specifier is that it might find the export specifier itself, and try to
-				//        resolve it as an alias. This will cause the checker to consider the export specifier
-				//        a circular alias reference when it might not be.
-				//     2. We check === SymbolFlags.Alias in order to check that the symbol is *purely*
-				//        an alias. If we used &, we'd be throwing out symbols that have non alias aspects,
-				//        which is not the desired behavior.
-				moduleExport := moduleExports.Get(name)
+				var moduleExport *ast.Symbol
+				if nameAtom != 0 {
+					moduleExport = moduleExports.GetAtom(nameAtom)
+				} else {
+					moduleExport = moduleExports.Get(name)
+				}
 				if moduleExport != nil && moduleExport.Flags() == ast.SymbolFlagsAlias && (ast.GetDeclarationOfKind(moduleExport, ast.KindExportSpecifier) != nil || ast.GetDeclarationOfKind(moduleExport, ast.KindNamespaceExport) != nil) {
 					break
 				}
 			}
 			if name != ast.InternalSymbolNameDefault {
-				if result = r.lookup(moduleExports, name, meaning&ast.SymbolFlagsModuleMember); result != nil {
+				if useAtomLookup {
+					result = r.lookupAtom(moduleExports, nameAtom, meaning&ast.SymbolFlagsModuleMember)
+				} else {
+					result = r.lookup(moduleExports, name, meaning&ast.SymbolFlagsModuleMember)
+				}
+				if result != nil {
 					if ast.IsSourceFile(location) && location.AsSourceFile().CommonJSModuleIndicator != nil && result.Flags()&ast.SymbolFlagsType == 0 {
 						result = nil
 					} else {
@@ -325,7 +409,11 @@ loop:
 		}
 	}
 	if result == nil && !excludeGlobals {
-		result = r.lookup(r.Globals, name, meaning|ast.SymbolFlagsGlobalLookup)
+		if useAtomLookup {
+			result = r.lookupAtom(r.Globals, nameAtom, meaning|ast.SymbolFlagsGlobalLookup)
+		} else {
+			result = r.lookup(r.Globals, name, meaning|ast.SymbolFlagsGlobalLookup)
+		}
 	}
 	if result == nil {
 		if originalLocation != nil && ast.IsInJSFile(originalLocation) && originalLocation.Parent != nil {
@@ -421,6 +509,21 @@ func (r *NameResolver) getSymbolOfDeclaration(node *ast.Node) *ast.Symbol {
 
 	// Default implementation does not support merged symbols
 	return node.Symbol()
+}
+
+func (r *NameResolver) lookupAtom(symbols ast.SymbolTable, name core.Atom, meaning ast.SymbolFlags) *ast.Symbol {
+	if r.LookupAtom != nil {
+		return r.LookupAtom(symbols, name, meaning)
+	}
+	if meaning != 0 {
+		symbol := symbols.GetAtom(name)
+		if symbol != nil {
+			if symbol.Flags()&meaning != 0 {
+				return symbol
+			}
+		}
+	}
+	return nil
 }
 
 func (r *NameResolver) lookup(symbols ast.SymbolTable, name string, meaning ast.SymbolFlags) *ast.Symbol {

@@ -316,7 +316,7 @@ func (c *Checker) isEnumTypeRelatedTo(source *ast.Symbol, target *ast.Symbol, er
 	targetEnumType := c.getTypeOfSymbol(targetSymbol)
 	for _, sourceProperty := range c.getPropertiesOfType(c.getTypeOfSymbol(sourceSymbol)) {
 		if sourceProperty.Flags()&ast.SymbolFlagsEnumMember != 0 {
-			targetProperty := c.getPropertyOfType(targetEnumType, sourceProperty.Name())
+			targetProperty := c.getPropertyOfTypeBySymbol(targetEnumType, sourceProperty)
 			if targetProperty == nil || targetProperty.Flags()&ast.SymbolFlagsEnumMember == 0 {
 				if errorReporter != nil {
 					errorReporter(diagnostics.Property_0_is_missing_in_type_1, c.symbolToString(sourceProperty), c.TypeToStringEx(c.getDeclaredTypeOfSymbol(targetSymbol), nil /*enclosingDeclaration*/, TypeFormatFlagsUseFullyQualifiedType, nil))
@@ -1003,9 +1003,9 @@ func (c *Checker) getUnmatchedPropertiesWorker(source *Type, target *Type, requi
 			continue
 		}
 		if requireOptionalProperties || targetProp.Flags()&ast.SymbolFlagsOptional == 0 && targetProp.CheckFlags()&ast.CheckFlagsPartial == 0 {
-			sourceProp := c.getPropertyOfType(source, targetProp.Name())
+			sourceProp := c.getPropertyOfTypeBySymbol(source, targetProp)
 			if sourceProp == nil || matchDiscriminantProperties {
-				targetProp = c.getPropertyOfType(target, targetProp.Name())
+				targetProp = c.getPropertyOfTypeBySymbol(target, targetProp)
 			}
 			if sourceProp == nil {
 				if propsOut == nil {
@@ -4190,7 +4190,7 @@ func (r *Relater) typeRelatedToDiscriminatedType(source *Type, target *Type) Ter
 		for _, t := range target.Types() {
 			for i := range sourcePropertiesFiltered {
 				sourceProperty := sourcePropertiesFiltered[i]
-				targetProperty := r.c.getPropertyOfType(t, sourceProperty.Name())
+				targetProperty := r.c.getPropertyOfTypeBySymbol(t, sourceProperty)
 				if targetProperty == nil {
 					continue outer
 				}
@@ -4380,7 +4380,7 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 	}
 	if isObjectLiteralType(target) {
 		for _, sourceProp := range excludeProperties(r.c.getPropertiesOfType(source), excludedProperties) {
-			if r.c.getPropertyOfObjectType(target, sourceProp.Name()) == nil {
+			if r.c.getPropertyOfObjectTypeBySymbol(target, sourceProp) == nil {
 				if reportErrors {
 					r.reportError(diagnostics.Property_0_does_not_exist_on_type_1, r.c.symbolToString(sourceProp), r.c.TypeToString(target))
 				}
@@ -4393,9 +4393,14 @@ func (r *Relater) propertiesRelatedTo(source *Type, target *Type, reportErrors b
 	properties := r.c.getPropertiesOfType(target)
 	numericNamesOnly := isTupleType(source) && isTupleType(target)
 	for _, targetProp := range excludeProperties(properties, excludedProperties) {
-		name := targetProp.Name()
-		if targetProp.Flags()&ast.SymbolFlagsPrototype == 0 && (!numericNamesOnly || jsnum.IsNumericLiteralName(name) || name == "length") && (!optionalsOnly || targetProp.Flags()&ast.SymbolFlagsOptional != 0) {
-			sourceProp := r.c.getPropertyOfType(source, name)
+		if targetProp.Flags()&ast.SymbolFlagsPrototype == 0 && (!optionalsOnly || targetProp.Flags()&ast.SymbolFlagsOptional != 0) {
+			if numericNamesOnly {
+				name := targetProp.Name()
+				if !jsnum.IsNumericLiteralName(name) && name != "length" {
+					continue
+				}
+			}
+			sourceProp := r.c.getPropertyOfTypeBySymbol(source, targetProp)
 			if sourceProp != nil && sourceProp != targetProp {
 				related := r.propertyRelatedTo(source, target, sourceProp, targetProp, r.c.getNonMissingTypeOfSymbol, reportErrors, intersectionState, r.relation == r.c.comparableRelation)
 				if related == TernaryFalse {
@@ -4566,7 +4571,7 @@ func (r *Relater) propertiesIdenticalTo(source *Type, target *Type, excludedProp
 	}
 	result := TernaryTrue
 	for _, sourceProp := range sourceProperties {
-		targetProp := r.c.getPropertyOfObjectType(target, sourceProp.Name())
+		targetProp := r.c.getPropertyOfObjectTypeBySymbol(target, sourceProp)
 		if targetProp == nil {
 			return TernaryFalse
 		}

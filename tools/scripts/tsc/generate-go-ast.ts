@@ -276,6 +276,10 @@ function generateStructDef(w: CodeWriter, node: NodeType) {
         }
     }
 
+    if (structName === "Identifier") {
+        w.write("textAtom atomic.Uint32");
+    }
+
     w.pop();
     w.write("}");
     w.write("");

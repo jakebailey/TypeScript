@@ -245,6 +245,50 @@ func (n *Node) Body() *Node {
 	return nil
 }
 
+const uninternedTextAtom = ^uint32(0)
+
+// TextAtom returns the interned core.Atom for this Identifier, or 0 if uninterned.
+func (n *Identifier) TextAtom() core.Atom {
+	v := n.textAtom.Load()
+	if v != 0 {
+		if v == uninternedTextAtom {
+			return 0
+		}
+		return core.Atom(v)
+	}
+	a := core.InternAtom(n.Text)
+	if a == 0 {
+		n.textAtom.Store(uninternedTextAtom)
+		return 0
+	}
+	n.textAtom.Store(uint32(a))
+	return a
+}
+
+func (n *Identifier) TextAtomCached(cache *core.AtomCache) core.Atom {
+	v := n.textAtom.Load()
+	if v != 0 {
+		if v == uninternedTextAtom {
+			return 0
+		}
+		return core.Atom(v)
+	}
+	a := cache.Intern(n.Text)
+	if a == 0 {
+		n.textAtom.Store(uninternedTextAtom)
+		return 0
+	}
+	n.textAtom.Store(uint32(a))
+	return a
+}
+
+func (n *Node) TextAtom() core.Atom {
+	if n.Kind == KindIdentifier {
+		return n.AsIdentifier().TextAtom()
+	}
+	return core.InternAtom(n.Text())
+}
+
 func (n *Node) Text() string {
 	switch n.Kind {
 	case KindIdentifier:

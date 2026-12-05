@@ -3,6 +3,8 @@ package ast_test
 import (
 	"reflect"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -118,7 +120,7 @@ func TestSymbolTableInitialization(t *testing.T) {
 
 func TestSymbolHotRecordLayout(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, unsafe.Sizeof(ast.SymbolWithData{}), unsafe.Sizeof(ast.Symbol{})+8*unsafe.Sizeof((*ast.Node)(nil)))
+	assert.Equal(t, unsafe.Sizeof(ast.SymbolWithData{}), unsafe.Sizeof(ast.Symbol{})+6*unsafe.Sizeof((*ast.Node)(nil)))
 }
 
 func TestSymbolNilExtraFieldsDoNotAllocate(t *testing.T) { //nolint:paralleltest
@@ -165,4 +167,78 @@ func TestSymbolSharedExtraData(t *testing.T) {
 	runtime.GC()
 	assert.Equal(t, symbol.Members().Get("new"), export)
 	assert.Equal(t, alias.Exports().Get("new"), member)
+}
+
+func TestSymbolMapOverflowAndOrdering(t *testing.T) {
+	t.Parallel()
+	m := ast.NewSymbolTable()
+	longKey := strings.Repeat("x", 80)
+	keys := []string{
+		"alpha",
+		"",
+		"þ#123@#priv",
+		"beta",
+		longKey,
+		"þ@sym@456",
+	}
+	for i := range 20 {
+		keys = append(keys, "ident_"+string(rune('a'+i)))
+	}
+	syms := make([]*ast.Symbol, len(keys))
+	for i, k := range keys {
+		sym := ast.NewSymbol()
+		sym.SetName(k)
+		syms[i] = sym
+		m.Set(k, sym)
+	}
+
+	assert.Equal(t, m.Len(), len(keys))
+	for i, k := range keys {
+		assert.Equal(t, m.Get(k), syms[i])
+		assert.Equal(t, m.KeyAt(i), k)
+		assert.Equal(t, m.SymbolAt(i), syms[i])
+	}
+
+	cl := m.Clone()
+	assert.Equal(t, cl.Len(), len(keys))
+	for i, k := range keys {
+		assert.Equal(t, cl.Get(k), syms[i])
+		assert.Equal(t, cl.KeyAt(i), k)
+	}
+
+	m.Delete("alpha")
+	assert.Assert(t, m.Get("alpha") == nil)
+	assert.Equal(t, m.Get(""), syms[1])
+	assert.Equal(t, m.Get("þ#123@#priv"), syms[2])
+	assert.Equal(t, m.Get(longKey), syms[4])
+	assert.Equal(t, m.Get("þ@sym@456"), syms[5])
+
+	m.Delete("þ#123@#priv")
+	assert.Assert(t, m.Get("þ#123@#priv") == nil)
+	assert.Equal(t, m.Get(longKey), syms[4])
+	assert.Equal(t, m.Get("þ@sym@456"), syms[5])
+
+	proxyTarget := ast.NewSymbol()
+	proxyTarget.SetName("original")
+	m.Set("þ#999@#aliased", proxyTarget)
+	assert.Equal(t, m.Get("þ#999@#aliased"), proxyTarget)
+	assert.Equal(t, m.KeyAt(m.Find("þ#999@#aliased")), "þ#999@#aliased")
+
+	// Exercise O(1) indexed lookup with >100 uninterned keys in the same SymbolMap.
+	big := ast.NewSymbolTable()
+	for i := range 120 {
+		k := "þ#" + strconv.Itoa(i) + "@#priv"
+		sym := ast.NewSymbol()
+		sym.SetName(k)
+		big.Set(k, sym)
+	}
+	for i := range 120 {
+		k := "þ#" + strconv.Itoa(i) + "@#priv"
+		got := big.Get(k)
+		assert.Assert(t, got != nil)
+		assert.Equal(t, got.Name(), k)
+	}
+	big.Delete("þ#50@#priv")
+	assert.Assert(t, big.Get("þ#50@#priv") == nil)
+	assert.Equal(t, big.Get("þ#119@#priv").Name(), "þ#119@#priv")
 }

@@ -353,7 +353,7 @@ func createSymbolTable(symbols []*ast.Symbol) ast.SymbolTable {
 	}
 	result := ast.NewSymbolTable()
 	for _, symbol := range symbols {
-		result.Set(symbol.Name(), symbol)
+		result.SetBySymbol(symbol, symbol)
 	}
 	return result
 }
@@ -932,37 +932,165 @@ func (c *Checker) releaseTemporaryTypeSet(set *temporaryTypeSet) {
 	c.freeTypeSets = set
 }
 
-// temporaryPropertyCounts counts property names in first-occurrence order.
+// temporaryPropertyCounts counts property names in first-occurrence order using a
+// generation-cleared open-addressing Atom index (O(1) clear) with a string overflow map
+// for uninterned names.
+const (
+	propCountHashMul   = 0x9e3779b9
+	propCountInitSlots = 16
+)
+
 type temporaryPropertyCounts struct {
-	entries []propertyCount
-	indices map[string]int32
-	next    *temporaryPropertyCounts
+	entries  []propertyCount
+	slots    []propCountSlot
+	overflow map[string]int32
+	gen      uint32
+	next     *temporaryPropertyCounts
 }
 
 type propertyCount struct {
-	name  string
+	atom  core.Atom
+	name  string // populated only when atom == 0
 	count int32
 }
 
-func (p *temporaryPropertyCounts) Add(name string) {
-	if i, ok := p.indices[name]; ok {
+type propCountSlot struct {
+	key core.Atom
+	idx int32
+	gen uint32
+}
+
+func (p *temporaryPropertyCounts) AddSymbol(sym *ast.Symbol) {
+	if a := sym.NameAtom(); a != 0 {
+		p.AddAtom(a)
+		return
+	}
+	p.AddOverflow(sym.Name())
+}
+
+func (p *temporaryPropertyCounts) AddNewSymbol(sym *ast.Symbol) {
+	if a := sym.NameAtom(); a != 0 {
+		p.AddNewAtom(a)
+		return
+	}
+	p.AddNewOverflow(sym.Name())
+}
+
+func (p *temporaryPropertyCounts) AddAtom(atom core.Atom) {
+	if len(p.slots) != 0 {
+		mask := uint32(len(p.slots) - 1)
+		gen := p.gen
+		h := uint32(atom) * propCountHashMul
+		for slot := (h ^ (h >> 16)) & mask; ; slot = (slot + 1) & mask {
+			s := &p.slots[slot]
+			if s.gen != gen {
+				break
+			}
+			if s.key == atom {
+				p.entries[s.idx].count++
+				return
+			}
+		}
+	}
+	p.AddNewAtom(atom)
+}
+
+func (p *temporaryPropertyCounts) AddNewAtom(atom core.Atom) {
+	if len(p.slots) == 0 {
+		p.slots = make([]propCountSlot, propCountInitSlots)
+		p.gen = 1
+	} else if (len(p.entries)+1)*4 >= len(p.slots)*3 {
+		p.grow()
+	}
+	idx := int32(len(p.entries))
+	p.entries = append(p.entries, propertyCount{atom: atom, count: 1})
+	mask := uint32(len(p.slots) - 1)
+	gen := p.gen
+	h := uint32(atom) * propCountHashMul
+	for slot := (h ^ (h >> 16)) & mask; ; slot = (slot + 1) & mask {
+		s := &p.slots[slot]
+		if s.gen != gen {
+			*s = propCountSlot{key: atom, idx: idx, gen: gen}
+			return
+		}
+	}
+}
+
+func (p *temporaryPropertyCounts) AddOverflow(name string) {
+	if i, ok := p.overflow[name]; ok {
 		p.entries[i].count++
 		return
 	}
-	p.AddNew(name)
+	p.AddNewOverflow(name)
 }
 
-// AddNew adds a name known not to have been added yet, skipping the lookup.
-func (p *temporaryPropertyCounts) AddNew(name string) {
-	if p.indices == nil {
-		p.indices = make(map[string]int32)
+func (p *temporaryPropertyCounts) AddNewOverflow(name string) {
+	if p.overflow == nil {
+		p.overflow = make(map[string]int32, 4)
 	}
-	p.indices[name] = int32(len(p.entries))
+	p.overflow[name] = int32(len(p.entries))
 	p.entries = append(p.entries, propertyCount{name: name, count: 1})
 }
 
+func (p *temporaryPropertyCounts) grow() {
+	newSize := uint32(max(len(p.slots)*2, propCountInitSlots))
+	newMask := newSize - 1
+	newSlots := make([]propCountSlot, newSize)
+	for i := range p.entries {
+		key := p.entries[i].atom
+		if key == 0 {
+			continue
+		}
+		h := uint32(key) * propCountHashMul
+		for slot := (h ^ (h >> 16)) & newMask; ; slot = (slot + 1) & newMask {
+			if newSlots[slot].gen == 0 {
+				newSlots[slot] = propCountSlot{key: key, idx: int32(i), gen: 1}
+				break
+			}
+		}
+	}
+	p.slots = newSlots
+	p.gen = 1
+}
+
+func (p *temporaryPropertyCounts) Add(name string) {
+	if a := core.InternAtom(name); a != 0 {
+		p.AddAtom(a)
+		return
+	}
+	p.AddOverflow(name)
+}
+
+func (p *temporaryPropertyCounts) AddNew(name string) {
+	if a := core.InternAtom(name); a != 0 {
+		p.AddNewAtom(a)
+		return
+	}
+	p.AddNewOverflow(name)
+}
+
 func (p *temporaryPropertyCounts) Count(name string) int {
-	if i, ok := p.indices[name]; ok {
+	if len(p.entries) == 0 {
+		return 0
+	}
+	if atom, ok := core.LookupAtom(name); ok {
+		if len(p.slots) == 0 {
+			return 0
+		}
+		mask := uint32(len(p.slots) - 1)
+		gen := p.gen
+		h := uint32(atom) * propCountHashMul
+		for slot := (h ^ (h >> 16)) & mask; ; slot = (slot + 1) & mask {
+			s := &p.slots[slot]
+			if s.gen != gen {
+				return 0
+			}
+			if s.key == atom {
+				return int(p.entries[s.idx].count)
+			}
+		}
+	}
+	if i, ok := p.overflow[name]; ok {
 		return int(p.entries[i].count)
 	}
 	return 0
@@ -973,9 +1101,19 @@ func (p *temporaryPropertyCounts) Size() int {
 }
 
 func (p *temporaryPropertyCounts) Clear() {
+	if len(p.entries) == 0 {
+		return
+	}
 	clear(p.entries)
 	p.entries = p.entries[:0]
-	clear(p.indices)
+	if len(p.overflow) != 0 {
+		clear(p.overflow)
+	}
+	p.gen++
+	if p.gen == 0 {
+		clear(p.slots)
+		p.gen = 1
+	}
 }
 
 func (c *Checker) getTemporaryPropertyCounts() *temporaryPropertyCounts {

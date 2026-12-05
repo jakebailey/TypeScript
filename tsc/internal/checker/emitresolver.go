@@ -989,7 +989,7 @@ func (r *EmitResolver) IsThisPropertyAssignmentDeclarationRedundant(node *ast.No
 		return false
 	}
 	for _, base := range r.checker.getBaseTypes(parentType) {
-		baseProp := r.checker.getPropertyOfType(base, s.Name())
+		baseProp := r.checker.getPropertyOfTypeBySymbol(base, s)
 		if baseProp == nil {
 			continue
 		}

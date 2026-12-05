@@ -18,13 +18,13 @@ import (
 type Symbol struct {
 	flags      SymbolFlags
 	checkFlags CheckFlags // Non-zero only in transient symbols created by Checker
+	nameAtom   core.Atom  // 0 if name is uninterned (see symbolExtra.uninternedName)
 	id         atomic.Uint64
 	data       *symbolData
 }
 
 // Every symbol references a symbolData structure that may be shared with other symbols.
 type symbolData struct {
-	name             string
 	declarations     []*Node
 	valueDeclaration *Node
 	parent           *Symbol
@@ -32,9 +32,10 @@ type symbolData struct {
 }
 
 type symbolExtra struct {
-	members      SymbolTable
-	exports      SymbolTable
-	exportSymbol *Symbol
+	members        SymbolTable
+	exports        SymbolTable
+	exportSymbol   *Symbol
+	uninternedName string
 }
 
 // SymbolExtraArena batches optional symbol metadata without adding an allocator
@@ -43,9 +44,18 @@ type SymbolExtraArena struct {
 	arena core.Arena[symbolExtra]
 }
 
-func (s *Symbol) Flags() SymbolFlags      { return s.flags }
-func (s *Symbol) CheckFlags() CheckFlags  { return s.checkFlags }
-func (s *Symbol) Name() string            { return s.data.name }
+func (s *Symbol) Flags() SymbolFlags     { return s.flags }
+func (s *Symbol) CheckFlags() CheckFlags { return s.checkFlags }
+func (s *Symbol) Name() string {
+	if a := s.nameAtom; a != 0 {
+		return a.String()
+	}
+	if s.data.extra != nil {
+		return s.data.extra.uninternedName
+	}
+	return ""
+}
+func (s *Symbol) NameAtom() core.Atom     { return s.nameAtom }
 func (s *Symbol) Declarations() []*Node   { return s.data.declarations }
 func (s *Symbol) ValueDeclaration() *Node { return s.data.valueDeclaration }
 func (s *Symbol) Parent() *Symbol         { return s.data.parent }
@@ -71,9 +81,46 @@ func (s *Symbol) ExportSymbol() *Symbol {
 	return s.data.extra.exportSymbol
 }
 
-func (s *Symbol) SetFlags(value SymbolFlags)      { s.flags = value }
-func (s *Symbol) SetCheckFlags(value CheckFlags)  { s.checkFlags = value }
-func (s *Symbol) SetName(value string)            { s.data.name = value }
+func (s *Symbol) SetFlags(value SymbolFlags)     { s.flags = value }
+func (s *Symbol) SetCheckFlags(value CheckFlags) { s.checkFlags = value }
+func (s *Symbol) SetName(value string) {
+	if a := core.InternAtom(value); a != 0 {
+		s.nameAtom = a
+		if s.data.extra != nil {
+			s.data.extra.uninternedName = ""
+		}
+		return
+	}
+	s.nameAtom = 0
+	if value == "" {
+		if s.data.extra != nil {
+			s.data.extra.uninternedName = ""
+		}
+		return
+	}
+	if s.data.extra == nil {
+		s.data.extra = &symbolExtra{}
+	}
+	s.data.extra.uninternedName = value
+}
+
+func (s *Symbol) SetNameCached(value string, cache *core.AtomCache) {
+	if a := cache.Intern(value); a != 0 {
+		s.nameAtom = a
+		if s.data.extra != nil {
+			s.data.extra.uninternedName = ""
+		}
+		return
+	}
+	s.SetName(value)
+}
+
+func (s *Symbol) SetNameAtom(atom core.Atom) {
+	s.nameAtom = atom
+	if s.data.extra != nil {
+		s.data.extra.uninternedName = ""
+	}
+}
 func (s *Symbol) SetDeclarations(value []*Node)   { s.data.declarations = value }
 func (s *Symbol) SetValueDeclaration(value *Node) { s.data.valueDeclaration = value }
 func (s *Symbol) SetParent(value *Symbol)         { s.data.parent = value }
@@ -122,6 +169,7 @@ func NewSymbol() *Symbol {
 // Initializes a Symbol's data field with the data from another Symbol. This allows multiple
 // symbols to share the same underlying symbolData.
 func (s *Symbol) SetSymbolData(other *Symbol) {
+	s.nameAtom = other.nameAtom
 	s.data = other.data
 }
 
@@ -180,11 +228,17 @@ func (s *Symbol) CombinedLocalAndExportSymbolFlags() SymbolFlags {
 // A table must not be changed with Set or Delete while it is being iterated.
 type SymbolTable = *SymbolMap
 
-const symbolTableLinearMax = 16
+const (
+	symbolTableLinearMax = 16
+	symbolIndexTagShift  = 20
+	symbolIndexPosMask   = uint32((1 << symbolIndexTagShift) - 1)
+	symbolIndexHashMul   = 0x9e3779b9
+	symbolIndexInitSlots = 32
+)
 
 type SymbolMap struct {
 	entries []*Symbol
-	index   []int32 // open addressing table of entry positions plus one (0 is empty), only past symbolTableLinearMax
+	index   []uint32 // open addressing table of (tag12<<20)|(pos+1) for both interned and uninterned entries; 0 is empty
 }
 
 var symbolTableSeed = maphash.MakeSeed()
@@ -198,7 +252,7 @@ func NewSymbolTableWithCapacity(capacity int) SymbolTable {
 	if capacity > 0 {
 		m.entries = make([]*Symbol, 0, capacity)
 		if capacity > symbolTableLinearMax {
-			m.index = make([]int32, indexSizeFor(capacity))
+			m.index = make([]uint32, indexSizeFor(capacity))
 		}
 	}
 	return m
@@ -215,6 +269,10 @@ func (m *SymbolMap) KeyAt(i int) string {
 	return m.entries[i].Name()
 }
 
+func (m *SymbolMap) KeyAtomAt(i int) core.Atom {
+	return m.entries[i].nameAtom
+}
+
 func (m *SymbolMap) SymbolAt(i int) *Symbol {
 	symbol := m.entries[i]
 	if symbol.flags == SymbolFlagsNameProxy {
@@ -223,28 +281,72 @@ func (m *SymbolMap) SymbolAt(i int) *Symbol {
 	return symbol
 }
 
-func (m *SymbolMap) Find(key string) int {
-	if m == nil {
+func (m *SymbolMap) FindAtom(key core.Atom) int {
+	if m == nil || key == 0 {
 		return -1
 	}
 	if len(m.index) != 0 {
-		mask := uint64(len(m.index) - 1)
-		for slot := maphash.String(symbolTableSeed, key) & mask; ; slot = (slot + 1) & mask {
-			p := m.index[slot]
-			if p == 0 {
+		mask := uint32(len(m.index) - 1)
+		h := uint32(key) * symbolIndexHashMul
+		tag := h &^ symbolIndexPosMask
+		for slot := (h ^ (h >> 16)) & mask; ; slot = (slot + 1) & mask {
+			v := m.index[slot]
+			if v == 0 {
 				return -1
 			}
-			if i := int(p - 1); m.KeyAt(i) == key {
-				return i
+			if v&^symbolIndexPosMask == tag {
+				if i := int((v & symbolIndexPosMask) - 1); m.entries[i].nameAtom == key {
+					return i
+				}
 			}
 		}
 	}
-	for i := range m.entries {
-		if m.KeyAt(i) == key {
+	for i, e := range m.entries {
+		if e.nameAtom == key {
 			return i
 		}
 	}
 	return -1
+}
+
+func hashUninternedKey(key string) uint32 {
+	h := maphash.String(symbolTableSeed, key)
+	return uint32(h ^ (h >> 32))
+}
+
+func (m *SymbolMap) findUninterned(key string) int {
+	if len(m.index) != 0 {
+		mask := uint32(len(m.index) - 1)
+		h := hashUninternedKey(key)
+		tag := h &^ symbolIndexPosMask
+		for slot := (h ^ (h >> 16)) & mask; ; slot = (slot + 1) & mask {
+			v := m.index[slot]
+			if v == 0 {
+				return -1
+			}
+			if v&^symbolIndexPosMask == tag {
+				if i := int((v & symbolIndexPosMask) - 1); m.entries[i].nameAtom == 0 && m.entries[i].Name() == key {
+					return i
+				}
+			}
+		}
+	}
+	for i, e := range m.entries {
+		if e.nameAtom == 0 && e.Name() == key {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *SymbolMap) Find(key string) int {
+	if m == nil {
+		return -1
+	}
+	if a, ok := core.LookupAtom(key); ok {
+		return m.FindAtom(a)
+	}
+	return m.findUninterned(key)
 }
 
 func (m *SymbolMap) Len() int {
@@ -254,11 +356,69 @@ func (m *SymbolMap) Len() int {
 	return len(m.entries)
 }
 
+func (m *SymbolMap) GetAtom(key core.Atom) *Symbol {
+	if i := m.FindAtom(key); i >= 0 {
+		return m.SymbolAt(i)
+	}
+	return nil
+}
+
 func (m *SymbolMap) Get(key string) *Symbol {
 	if i := m.Find(key); i >= 0 {
 		return m.SymbolAt(i)
 	}
 	return nil
+}
+
+func (m *SymbolMap) GetByKey(name string, atom core.Atom) *Symbol {
+	if atom != 0 {
+		return m.GetAtom(atom)
+	}
+	return m.Get(name)
+}
+
+func (m *SymbolMap) SetByKey(name string, atom core.Atom, symbol *Symbol) {
+	if atom != 0 {
+		m.SetAtom(atom, symbol)
+		return
+	}
+	m.Set(name, symbol)
+}
+
+func (m *SymbolMap) GetBySymbol(key *Symbol) *Symbol {
+	if a := key.nameAtom; a != 0 {
+		return m.GetAtom(a)
+	}
+	return m.Get(key.Name())
+}
+
+func (m *SymbolMap) GetByNode(key *Node) *Symbol {
+	if a := key.TextAtom(); a != 0 {
+		return m.GetAtom(a)
+	}
+	return m.Get(key.Text())
+}
+
+func (m *SymbolMap) SetBySymbol(key *Symbol, symbol *Symbol) {
+	if a := key.nameAtom; a != 0 {
+		m.SetAtom(a, symbol)
+		return
+	}
+	m.Set(key.Name(), symbol)
+}
+
+func (m *SymbolMap) AddIfAbsentBySymbol(key *Symbol, symbol *Symbol) bool {
+	if a := key.nameAtom; a != 0 {
+		return m.AddIfAbsentAtom(a, symbol)
+	}
+	return m.AddIfAbsent(key.Name(), symbol)
+}
+
+func (m *SymbolMap) LookupAtom(key core.Atom) (*Symbol, bool) {
+	if i := m.FindAtom(key); i >= 0 {
+		return m.SymbolAt(i), true
+	}
+	return nil, false
 }
 
 func (m *SymbolMap) Lookup(key string) (*Symbol, bool) {
@@ -270,27 +430,67 @@ func (m *SymbolMap) Lookup(key string) (*Symbol, bool) {
 
 // Set replaces the symbol of an existing key in place, keeping its position, or adds the key at the end.
 func (m *SymbolMap) Set(key string, symbol *Symbol) {
-	m.setOrAdd(key, symbol, true)
+	if a := core.InternAtom(key); a != 0 {
+		m.setOrAddAtom(a, symbol, true)
+		return
+	}
+	m.setOrAddUninterned(key, symbol, true)
+}
+
+func (m *SymbolMap) SetAtom(key core.Atom, symbol *Symbol) {
+	debug.Assert(key != 0, "SetAtom requires non-zero Atom")
+	m.setOrAddAtom(key, symbol, true)
 }
 
 // AddIfAbsent adds the symbol only if the key is not already present and returns true if the symbol was added.
 func (m *SymbolMap) AddIfAbsent(key string, symbol *Symbol) bool {
-	return m.setOrAdd(key, symbol, false)
+	if a := core.InternAtom(key); a != 0 {
+		return m.setOrAddAtom(a, symbol, false)
+	}
+	return m.setOrAddUninterned(key, symbol, false)
 }
 
-func (m *SymbolMap) setOrAdd(key string, symbol *Symbol, replace bool) bool {
-	if i := m.Find(key); i >= 0 {
+func (m *SymbolMap) AddIfAbsentAtom(key core.Atom, symbol *Symbol) bool {
+	debug.Assert(key != 0, "AddIfAbsentAtom requires non-zero Atom")
+	return m.setOrAddAtom(key, symbol, false)
+}
+
+func makeAtomEntry(key core.Atom, symbol *Symbol) *Symbol {
+	if symbol.nameAtom == key {
+		return symbol
+	}
+	proxy := NewSymbol()
+	proxy.flags = SymbolFlagsNameProxy
+	proxy.nameAtom = key
+	proxy.data.parent = symbol
+	return proxy
+}
+
+func makeUninternedEntry(key string, symbol *Symbol) *Symbol {
+	if symbol.nameAtom == 0 && symbol.Name() == key {
+		return symbol
+	}
+	proxy := NewSymbol()
+	proxy.flags = SymbolFlagsNameProxy
+	if key != "" {
+		proxy.data.extra = &symbolExtra{uninternedName: key}
+	}
+	proxy.data.parent = symbol
+	return proxy
+}
+
+func (m *SymbolMap) setOrAddAtom(key core.Atom, symbol *Symbol, replace bool) bool {
+	if i := m.FindAtom(key); i >= 0 {
 		if replace {
-			m.entries[i] = makeEntry(key, symbol)
+			m.entries[i] = makeAtomEntry(key, symbol)
 		}
 		return replace
 	}
 	i := len(m.entries)
 	if cap(m.entries) == 0 {
-		// Most tables hold one or two entries, so start with room for two rather than growing from one.
 		m.entries = make([]*Symbol, 0, 2)
 	}
-	m.entries = append(m.entries, makeEntry(key, symbol))
+	m.entries = append(m.entries, makeAtomEntry(key, symbol))
 	if len(m.index) != 0 && len(m.entries)*4 <= len(m.index)*3 {
 		m.insertIndex(key, i)
 	} else if len(m.entries) > symbolTableLinearMax {
@@ -299,41 +499,59 @@ func (m *SymbolMap) setOrAdd(key string, symbol *Symbol, replace bool) bool {
 	return true
 }
 
-func makeEntry(key string, symbol *Symbol) *Symbol {
-	if key == symbol.Name() {
-		return symbol
+func (m *SymbolMap) setOrAddUninterned(key string, symbol *Symbol, replace bool) bool {
+	if i := m.findUninterned(key); i >= 0 {
+		if replace {
+			m.entries[i] = makeUninternedEntry(key, symbol)
+		}
+		return replace
 	}
-	proxy := NewSymbol()
-	proxy.flags = SymbolFlagsNameProxy
-	proxy.data.name = key
-	proxy.data.parent = symbol
-	return proxy
+	i := len(m.entries)
+	if cap(m.entries) == 0 {
+		m.entries = make([]*Symbol, 0, 2)
+	}
+	m.entries = append(m.entries, makeUninternedEntry(key, symbol))
+	if len(m.index) != 0 && len(m.entries)*4 <= len(m.index)*3 {
+		m.insertIndexHash(hashUninternedKey(key), i)
+	} else if len(m.entries) > symbolTableLinearMax {
+		m.buildIndex()
+	}
+	return true
 }
 
 func indexSizeFor(n int) int {
-	size := 32
+	size := symbolIndexInitSlots
 	for size*3 < n*4 {
 		size *= 2
 	}
 	return size
 }
 
-func (m *SymbolMap) insertIndex(key string, i int) {
-	mask := uint64(len(m.index) - 1)
-	slot := maphash.String(symbolTableSeed, key) & mask
+func (m *SymbolMap) insertIndexHash(h uint32, i int) {
+	mask := uint32(len(m.index) - 1)
+	tag := h &^ symbolIndexPosMask
+	slot := (h ^ (h >> 16)) & mask
 	for m.index[slot] != 0 {
 		slot = (slot + 1) & mask
 	}
-	m.index[slot] = int32(i + 1)
+	m.index[slot] = tag | uint32(i+1)
+}
+
+func (m *SymbolMap) insertIndex(key core.Atom, i int) {
+	m.insertIndexHash(uint32(key)*symbolIndexHashMul, i)
 }
 
 func (m *SymbolMap) buildIndex() {
 	indexLen := indexSizeFor(len(m.entries))
 	if len(m.index) < indexLen {
-		m.index = make([]int32, indexLen)
+		m.index = make([]uint32, indexLen)
 	}
-	for i := range m.entries {
-		m.insertIndex(m.KeyAt(i), i)
+	for i, e := range m.entries {
+		if key := e.nameAtom; key != 0 {
+			m.insertIndex(key, i)
+		} else {
+			m.insertIndexHash(hashUninternedKey(e.Name()), i)
+		}
 	}
 }
 

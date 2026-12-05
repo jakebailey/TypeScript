@@ -1175,12 +1175,34 @@ func (t *StructuredType) getMember(name string) *ast.Symbol {
 	return t.getPropertyAt(index)
 }
 
+func (t *StructuredType) getMemberByKey(name string, atom core.Atom) *ast.Symbol {
+	if atom != 0 {
+		return t.getMemberAtom(atom)
+	}
+	return t.getMember(name)
+}
+
+func (t *StructuredType) getMemberAtom(name core.Atom) *ast.Symbol {
+	if t.members != nil {
+		return t.members.GetAtom(name)
+	}
+	lazy := t.getLazyState()
+	if lazy == nil {
+		return nil
+	}
+	index := lazy.layout.members.FindAtom(name)
+	if index < 0 {
+		return nil
+	}
+	return t.getPropertyAt(index)
+}
+
 func (t *StructuredType) getMembers() ast.SymbolTable {
 	if t.members == nil {
 		if properties := t.getProperties(); len(properties) != 0 {
 			t.members = ast.NewSymbolTableWithCapacity(len(properties))
 			for _, member := range properties {
-				t.members.Set(member.Name(), member)
+				t.members.SetByKey(member.Name(), member.NameAtom(), member)
 			}
 		}
 	}
@@ -1202,7 +1224,7 @@ func (t *StructuredType) getPropertyAt(index int) *ast.Symbol {
 		if baseIndex < 0 {
 			member = t.checker.instantiateSymbol(symbol, lazy.mapper)
 		} else {
-			member = t.checker.getPropertyOfType(lazy.baseTypes[baseIndex], symbol.Name())
+			member = t.checker.getPropertyOfTypeBySymbol(lazy.baseTypes[baseIndex], symbol)
 		}
 		t.properties[index] = member
 	}

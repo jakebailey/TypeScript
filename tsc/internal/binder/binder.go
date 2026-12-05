@@ -77,6 +77,7 @@ type Binder struct {
 	notConstEnumOnlyModules collections.Set[*ast.Symbol]
 	symbolWithDataArena     core.Arena[ast.SymbolWithData]
 	symbolExtraArena        ast.SymbolExtraArena
+	atomCache               *core.AtomCache
 	flowNodeArena           core.Arena[ast.FlowNode]
 	flowListArena           core.Arena[ast.FlowList]
 	singleDeclarationsArena core.Arena[*ast.Node]
@@ -106,7 +107,7 @@ func BindSourceFile(file *ast.SourceFile) {
 
 var binderPool = sync.Pool{
 	New: func() any {
-		b := &Binder{}
+		b := &Binder{atomCache: &core.AtomCache{}}
 		b.bindFunc = b.bind // Allocate closure once
 		return b
 	},
@@ -117,7 +118,7 @@ func getBinder() *Binder {
 }
 
 func putBinder(b *Binder) {
-	*b = Binder{bindFunc: b.bindFunc}
+	*b = Binder{bindFunc: b.bindFunc, atomCache: b.atomCache}
 	binderPool.Put(b)
 }
 
@@ -137,7 +138,7 @@ func (b *Binder) newSymbol(flags ast.SymbolFlags, name string) *ast.Symbol {
 	b.symbolCount++
 	result := b.symbolWithDataArena.New().Initialize()
 	result.SetFlags(flags)
-	result.SetName(name)
+	result.SetNameCached(name, b.atomCache)
 	return result
 }
 
@@ -196,7 +197,7 @@ func (b *Binder) declareSymbolEx(symbolTable ast.SymbolTable, parent *ast.Symbol
 		symbol = symbolTable.Get(name)
 		if symbol == nil {
 			symbol = b.newSymbol(ast.SymbolFlagsNone, name)
-			symbolTable.Set(name, symbol)
+			symbolTable.SetBySymbol(symbol, symbol)
 			if isReplaceableByMethod {
 				symbol.SetFlags(symbol.Flags() | ast.SymbolFlagsReplaceableByMethod)
 			}
@@ -208,7 +209,7 @@ func (b *Binder) declareSymbolEx(symbolTable ast.SymbolTable, parent *ast.Symbol
 				// Javascript constructor-declared symbols can be discarded in favor of
 				// prototype symbols like methods.
 				symbol = b.newSymbol(ast.SymbolFlagsNone, name)
-				symbolTable.Set(name, symbol)
+				symbolTable.SetBySymbol(symbol, symbol)
 			} else if !(includes&ast.SymbolFlagsVariable != 0 && symbol.Flags()&ast.SymbolFlagsAssignment != 0 ||
 				includes&ast.SymbolFlagsAssignment != 0 && symbol.Flags()&ast.SymbolFlagsVariable != 0) {
 				// Assignment declarations are allowed to merge with variables, no matter what other flags they have.

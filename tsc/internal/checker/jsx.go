@@ -750,9 +750,9 @@ func (c *Checker) createJsxAttributesTypeFromAttributesProperty(openingLikeEleme
 				links := c.valueSymbolLinks.Get(attributeSymbol)
 				links.resolvedType = exprType
 				links.target = member
-				attributesTable.Set(attributeSymbol.Name(), attributeSymbol)
+				attributesTable.SetBySymbol(attributeSymbol, attributeSymbol)
 				if allAttributesTable != nil {
-					allAttributesTable.Set(attributeSymbol.Name(), attributeSymbol)
+					allAttributesTable.SetBySymbol(attributeSymbol, attributeSymbol)
 				}
 				if attributeDecl.Name().Text() == jsxChildrenPropertyName {
 					explicitlySpecifyChildrenAttribute = true
