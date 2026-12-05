@@ -43,10 +43,36 @@ type FlowState struct {
 	initialType     *Type
 	flowContainer   *ast.Node
 	refKey          CacheHashKey
+	refRootAtom     core.Atom
+	refRootIsAccess bool
+	hasRefRoot      bool
 	depth           int
 	sharedFlowStart int
 	reduceLabels    []*ast.FlowReduceLabelData
 	next            *FlowState
+}
+
+func getFlowRefRoot(reference *ast.Node) (core.Atom, bool, bool) {
+	access := false
+	n := reference
+	for n != nil {
+		switch n.Kind {
+		case ast.KindParenthesizedExpression, ast.KindNonNullExpression:
+			n = n.Expression()
+		case ast.KindPropertyAccessExpression, ast.KindElementAccessExpression:
+			access = true
+			n = n.Expression()
+		case ast.KindIdentifier:
+			atom := n.AsIdentifier().TextAtom()
+			if atom == 0 {
+				return 0, false, false
+			}
+			return atom, access, true
+		default:
+			return 0, false, false
+		}
+	}
+	return 0, false, false
 }
 
 func (c *Checker) getFlowState() *FlowState {
@@ -93,6 +119,7 @@ func (c *Checker) getFlowTypeOfReferenceEx(reference *ast.Node, declaredType *Ty
 	f.declaredType = declaredType
 	f.initialType = core.Coalesce(initialType, declaredType)
 	f.flowContainer = flowContainer
+	f.refRootAtom, f.refRootIsAccess, f.hasRefRoot = getFlowRefRoot(reference)
 	f.sharedFlowStart = len(c.sharedFlows)
 	c.flowInvocationCount++
 	evolvedType := c.getTypeAtFlowNode(f, flowNode).t
@@ -144,6 +171,23 @@ func (c *Checker) getTypeAtFlowNode(f *FlowState, flow *ast.FlowNode) FlowType {
 		var t FlowType
 		switch {
 		case flags&ast.FlowFlagsAssignment != 0:
+			if f.hasRefRoot {
+				switch flags & ast.FlowFlagsAssignmentTargetMask {
+				case ast.FlowFlagsAssignmentNotIdentifier:
+					flow = flow.Antecedent
+					continue
+				case ast.FlowFlagsAssignmentName:
+					if flow.TargetAtom != f.refRootAtom {
+						flow = flow.Antecedent
+						continue
+					}
+				case ast.FlowFlagsAssignmentAccessRoot:
+					if !f.refRootIsAccess || flow.TargetAtom != f.refRootAtom {
+						flow = flow.Antecedent
+						continue
+					}
+				}
+			}
 			t = c.getTypeAtFlowAssignment(f, flow)
 			if t.isNil() {
 				flow = flow.Antecedent

@@ -1,6 +1,10 @@
 package ast
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+)
 
 // FlowFlags
 
@@ -23,15 +27,75 @@ const (
 	FlowFlagsNonNullish     FlowFlags = 1 << 13 // With FalseCondition, falsy but not nullish left operand of ?? or ??=
 	FlowFlagsLabel                    = FlowFlagsBranchLabel | FlowFlagsLoopLabel
 	FlowFlagsCondition                = FlowFlagsTrueCondition | FlowFlagsFalseCondition
+
+	// Assignment target classification stored on FlowFlagsAssignment nodes:
+	// 0 = Unknown (must check against every reference, e.g. for-in variable or uninterned identifier)
+	FlowFlagsAssignmentNotIdentifier FlowFlags = 1 << 14
+	FlowFlagsAssignmentName          FlowFlags = 2 << 14
+	FlowFlagsAssignmentAccessRoot    FlowFlags = 3 << 14
+	FlowFlagsAssignmentTargetMask    FlowFlags = 3 << 14
 )
 
 // FlowNode
 
 type FlowNode struct {
 	Flags       FlowFlags
+	TargetAtom  core.Atom // Root identifier atom for FlowFlagsAssignment (fits in alignment padding)
 	Node        *Node     // Associated AST node
 	Antecedent  *FlowNode // Antecedent for all but FlowLabel
 	Antecedents *FlowList // Linked list of antecedents for FlowLabel
+}
+
+// ComputeFlowAssignmentTarget classifies an assignment flow node's target for fast skipping during narrowing.
+func ComputeFlowAssignmentTarget(target *Node) (FlowFlags, core.Atom) {
+	access := false
+	for target != nil {
+		switch target.Kind {
+		case KindParenthesizedExpression, KindNonNullExpression:
+			target = target.Expression()
+		case KindPropertyAccessExpression, KindElementAccessExpression:
+			access = true
+			target = target.Expression()
+		case KindBinaryExpression:
+			b := target.AsBinaryExpression()
+			if IsAssignmentExpression(target, false) {
+				target = b.Left
+			} else if b.OperatorToken.Kind == KindCommaToken {
+				target = b.Right
+			} else {
+				return FlowFlagsAssignmentNotIdentifier, 0
+			}
+		case KindIdentifier:
+			atom := target.AsIdentifier().TextAtom()
+			if atom == 0 {
+				return 0, 0
+			}
+			if access {
+				return FlowFlagsAssignmentAccessRoot, atom
+			}
+			return FlowFlagsAssignmentName, atom
+		case KindVariableDeclaration, KindBindingElement:
+			if access {
+				return FlowFlagsAssignmentNotIdentifier, 0
+			}
+			// A for-in variable also narrows the iterated expression.
+			if target.Kind == KindVariableDeclaration && target.Parent != nil && target.Parent.Parent != nil && target.Parent.Parent.Kind == KindForInStatement {
+				return 0, 0
+			}
+			name := target.Name()
+			if name != nil && name.Kind == KindIdentifier {
+				atom := name.AsIdentifier().TextAtom()
+				if atom == 0 {
+					return 0, 0
+				}
+				return FlowFlagsAssignmentName, atom
+			}
+			return FlowFlagsAssignmentNotIdentifier, 0
+		default:
+			return FlowFlagsAssignmentNotIdentifier, 0
+		}
+	}
+	return FlowFlagsAssignmentNotIdentifier, 0
 }
 
 type FlowList struct {
