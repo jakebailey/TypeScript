@@ -554,6 +554,36 @@ function analyzeTables(spec: ParserSpec): TableAnalysis {
     ];
     for (const t of exprPrimaryContinueTokens) addFlag(t, "tokFlagExprPrimaryContinue");
 
+    // Type fast-path flags for parseType:
+    // - tokFlagTypeFastExit: delimiters that terminate a simple primitive/identifier type
+    //   without postfix operators, unions/intersections, conditionals, or type arguments.
+    // - tokFlagSimplePrimitiveType: keyword types that never take arguments or start compound types.
+    const typeFastExitTokens = [
+        "CommaToken",
+        "CloseParenToken",
+        "SemicolonToken",
+        "CloseBraceToken",
+        "CloseBracketToken",
+        "GreaterThanToken",
+        "EqualsToken",
+        "EqualsGreaterThanToken",
+    ];
+    const simplePrimitiveTypeTokens = [
+        "AnyKeyword",
+        "UnknownKeyword",
+        "StringKeyword",
+        "NumberKeyword",
+        "BigIntKeyword",
+        "SymbolKeyword",
+        "BooleanKeyword",
+        "UndefinedKeyword",
+        "NeverKeyword",
+        "ObjectKeyword",
+        "VoidKeyword",
+    ];
+    for (const t of typeFastExitTokens) addFlag(t, "tokFlagTypeFastExit");
+    for (const t of simplePrimitiveTypeTokens) addFlag(t, "tokFlagSimplePrimitiveType");
+
     return {
         terminatorTokenBits,
         negatedTerminatorContexts,
@@ -594,6 +624,8 @@ function generateTables(w: CodeWriter, spec: ParserSpec, tables: TableAnalysis) 
     w.write("tokFlagStartOfExprDirect");
     w.write("tokFlagExprFastExit");
     w.write("tokFlagExprPrimaryContinue");
+    w.write("tokFlagTypeFastExit");
+    w.write("tokFlagSimplePrimitiveType");
     w.write("tokFlagStartOfTypeDirect");
     w.write("tokFlagStartOfStmtDirect");
     w.write("tokFlagNotUpdateExpr");
@@ -1322,6 +1354,85 @@ function emitSteps(w: CodeWriter, steps: Step[], prod: ProductionSpec) {
 }
 
 function generateSpecializedHotProduction(w: CodeWriter, name: string): boolean {
+    if (name === "Type") {
+        // Fast path for non-qualified primitive keyword types and simple identifiers
+        // followed by a clear type terminator (',', ')', ';', '}', ']', '>', '=', '=>').
+        w.write("func (p *Parser) parseType() *ast.TypeNode {");
+        w.push();
+        w.write("if tokenPropFlags[p.token]&tokFlagSimplePrimitiveType != 0 && !p.scanner.HasUnicodeEscape() && !p.scanner.HasExtendedUnicodeEscape() {");
+        w.push();
+        w.write("scanState := p.scanner.Mark()");
+        w.write("diagLen := len(p.diagnostics)");
+        w.write("hasErr := p.hasParseError");
+        w.write("tok := p.token");
+        w.write("pos := p.nodePos()");
+        w.write("next := p.scanner.Scan()");
+        w.write("if tokenPropFlags[next]&tokFlagTypeFastExit != 0 {");
+        w.push();
+        w.write("p.token = next");
+        w.write("saveContextFlags := p.contextFlags");
+        w.write("p.contextFlags &^= ast.NodeFlagsTypeExcludesFlags");
+        w.write("res := p.finishNode(p.factory.NewKeywordTypeNode(tok), pos)");
+        w.write("p.contextFlags = saveContextFlags");
+        w.write("return res");
+        w.pop();
+        w.write("}");
+        w.write("p.scanner.Rewind(scanState)");
+        w.write("if len(p.diagnostics) != diagLen { p.diagnostics = p.diagnostics[:diagLen]; p.hasParseError = hasErr }");
+        w.pop();
+        w.write("} else if p.token == ast.KindIdentifier {");
+        w.push();
+        w.write("scanState := p.scanner.Mark()");
+        w.write("diagLen := len(p.diagnostics)");
+        w.write("hasErr := p.hasParseError");
+        w.write("pos := p.nodePos()");
+        w.write("text := p.scanner.TokenValue()");
+        w.write("next := p.scanner.Scan()");
+        w.write("if tokenPropFlags[next]&tokFlagTypeFastExit != 0 {");
+        w.push();
+        w.write("p.token = next");
+        w.write("saveContextFlags := p.contextFlags");
+        w.write("p.contextFlags &^= ast.NodeFlagsTypeExcludesFlags");
+        w.write("id := p.finishNode(p.newIdentifier(text), pos)");
+        w.write("res := p.finishNode(p.factory.NewTypeReferenceNode(id, nil), pos)");
+        w.write("p.contextFlags = saveContextFlags");
+        w.write("return res");
+        w.pop();
+        w.write("}");
+        w.write("p.scanner.Rewind(scanState)");
+        w.write("if len(p.diagnostics) != diagLen { p.diagnostics = p.diagnostics[:diagLen]; p.hasParseError = hasErr }");
+        w.pop();
+        w.write("}");
+        w.write("saveContextFlags := p.contextFlags");
+        w.write("p.contextFlags &^= ast.NodeFlagsTypeExcludesFlags");
+        w.write("var typeNode *ast.TypeNode");
+        w.write("if p.isStartOfFunctionTypeOrConstructorType() {");
+        w.push();
+        w.write("typeNode = p.parseFunctionOrConstructorType()");
+        w.pop();
+        w.write("} else {");
+        w.push();
+        w.write("pos := p.nodePos()");
+        w.write("typeNode = p.parseUnionTypeOrHigher()");
+        w.write("if !p.inDisallowConditionalTypesContext() && !p.hasPrecedingLineBreak() && p.parseOptional(ast.KindExtendsKeyword) {");
+        w.push();
+        w.write("extendsType := p.doInContext(ast.NodeFlagsDisallowConditionalTypesContext, true, (*Parser).parseType)");
+        w.write("p.parseExpected(ast.KindQuestionToken)");
+        w.write("trueType := p.doInContext(ast.NodeFlagsDisallowConditionalTypesContext, false, (*Parser).parseType)");
+        w.write("p.parseExpected(ast.KindColonToken)");
+        w.write("falseType := p.doInContext(ast.NodeFlagsDisallowConditionalTypesContext, false, (*Parser).parseType)");
+        w.write("typeNode = p.finishNode(p.factory.NewConditionalTypeNode(typeNode, extendsType, trueType, falseType), pos)");
+        w.pop();
+        w.write("}");
+        w.pop();
+        w.write("}");
+        w.write("p.contextFlags = saveContextFlags");
+        w.write("return typeNode");
+        w.pop();
+        w.write("}");
+        w.write();
+        return true;
+    }
     if (name === "BinaryExpressionOrHigher") {
         // Fast path for Identifier operands: skips Unary -> Update -> LHS -> Member -> Primary
         // when the following token is a clear delimiter or binary operator.

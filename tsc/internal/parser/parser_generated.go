@@ -50,6 +50,8 @@ const (
 	tokFlagStartOfExprDirect
 	tokFlagExprFastExit
 	tokFlagExprPrimaryContinue
+	tokFlagTypeFastExit
+	tokFlagSimplePrimitiveType
 	tokFlagStartOfTypeDirect
 	tokFlagStartOfStmtDirect
 	tokFlagNotUpdateExpr
@@ -79,21 +81,21 @@ var tokenPropFlags = [ast.KindCount]tokenPropFlag{
 	ast.KindSlashToken:                    tokFlagStartOfLHS,
 	ast.KindSlashEqualsToken:              tokFlagStartOfLHS,
 	ast.KindIdentifier:                    tokFlagStartOfLHS,
-	ast.KindAnyKeyword:                    tokFlagStartOfTypeDirect,
-	ast.KindUnknownKeyword:                tokFlagStartOfTypeDirect,
-	ast.KindStringKeyword:                 tokFlagStartOfTypeDirect,
-	ast.KindNumberKeyword:                 tokFlagStartOfTypeDirect,
-	ast.KindBigIntKeyword:                 tokFlagStartOfTypeDirect,
-	ast.KindBooleanKeyword:                tokFlagStartOfTypeDirect,
-	ast.KindSymbolKeyword:                 tokFlagStartOfTypeDirect,
-	ast.KindVoidKeyword:                   tokFlagStartOfTypeDirect | tokFlagNotUpdateExpr | tokFlagStartOfExprDirect,
-	ast.KindUndefinedKeyword:              tokFlagStartOfTypeDirect,
+	ast.KindAnyKeyword:                    tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
+	ast.KindUnknownKeyword:                tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
+	ast.KindStringKeyword:                 tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
+	ast.KindNumberKeyword:                 tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
+	ast.KindBigIntKeyword:                 tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
+	ast.KindBooleanKeyword:                tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
+	ast.KindSymbolKeyword:                 tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
+	ast.KindVoidKeyword:                   tokFlagStartOfTypeDirect | tokFlagNotUpdateExpr | tokFlagStartOfExprDirect | tokFlagSimplePrimitiveType,
+	ast.KindUndefinedKeyword:              tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
 	ast.KindTypeOfKeyword:                 tokFlagStartOfTypeDirect | tokFlagNotUpdateExpr | tokFlagStartOfExprDirect,
-	ast.KindNeverKeyword:                  tokFlagStartOfTypeDirect,
+	ast.KindNeverKeyword:                  tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
 	ast.KindLessThanToken:                 tokFlagStartOfTypeDirect | tokFlagStartOfExprDirect | tokFlagExprPrimaryContinue,
 	ast.KindBarToken:                      tokFlagStartOfTypeDirect,
 	ast.KindAmpersandToken:                tokFlagStartOfTypeDirect,
-	ast.KindObjectKeyword:                 tokFlagStartOfTypeDirect,
+	ast.KindObjectKeyword:                 tokFlagStartOfTypeDirect | tokFlagSimplePrimitiveType,
 	ast.KindAsteriskToken:                 tokFlagStartOfTypeDirect,
 	ast.KindQuestionToken:                 tokFlagStartOfTypeDirect,
 	ast.KindExclamationToken:              tokFlagStartOfTypeDirect | tokFlagNotUpdateExpr | tokFlagStartOfExprDirect | tokFlagExprPrimaryContinue,
@@ -101,7 +103,7 @@ var tokenPropFlags = [ast.KindCount]tokenPropFlag{
 	ast.KindImportKeyword:                 tokFlagStartOfTypeDirect,
 	ast.KindAssertsKeyword:                tokFlagStartOfTypeDirect,
 	ast.KindAtToken:                       tokFlagStartOfStmtDirect | tokFlagStartOfExprDirect,
-	ast.KindSemicolonToken:                tokFlagStartOfStmtDirect | tokFlagExprFastExit,
+	ast.KindSemicolonToken:                tokFlagStartOfStmtDirect | tokFlagExprFastExit | tokFlagTypeFastExit,
 	ast.KindVarKeyword:                    tokFlagStartOfStmtDirect,
 	ast.KindLetKeyword:                    tokFlagStartOfStmtDirect,
 	ast.KindUsingKeyword:                  tokFlagStartOfStmtDirect,
@@ -138,15 +140,18 @@ var tokenPropFlags = [ast.KindCount]tokenPropFlag{
 	ast.KindMinusMinusToken:               tokFlagStartOfExprDirect | tokFlagExprPrimaryContinue,
 	ast.KindYieldKeyword:                  tokFlagStartOfExprDirect,
 	ast.KindPrivateIdentifier:             tokFlagStartOfExprDirect,
-	ast.KindCommaToken:                    tokFlagExprFastExit,
-	ast.KindCloseParenToken:               tokFlagExprFastExit,
-	ast.KindCloseBraceToken:               tokFlagExprFastExit,
-	ast.KindCloseBracketToken:             tokFlagExprFastExit,
+	ast.KindCommaToken:                    tokFlagExprFastExit | tokFlagTypeFastExit,
+	ast.KindCloseParenToken:               tokFlagExprFastExit | tokFlagTypeFastExit,
+	ast.KindCloseBraceToken:               tokFlagExprFastExit | tokFlagTypeFastExit,
+	ast.KindCloseBracketToken:             tokFlagExprFastExit | tokFlagTypeFastExit,
 	ast.KindColonToken:                    tokFlagExprFastExit,
 	ast.KindDotToken:                      tokFlagExprPrimaryContinue,
 	ast.KindQuestionDotToken:              tokFlagExprPrimaryContinue,
 	ast.KindLessThanLessThanToken:         tokFlagExprPrimaryContinue,
 	ast.KindAsteriskAsteriskToken:         tokFlagExprPrimaryContinue,
+	ast.KindGreaterThanToken:              tokFlagTypeFastExit,
+	ast.KindEqualsToken:                   tokFlagTypeFastExit,
+	ast.KindEqualsGreaterThanToken:        tokFlagTypeFastExit,
 }
 
 var parsingContextTerminatorMask = [ast.KindCount]uint32{
@@ -2547,8 +2552,50 @@ func (p *Parser) parseModuleExportName(disallowKeywords bool) (node *ast.Node, n
 }
 
 func (p *Parser) parseType() *ast.TypeNode {
+	if tokenPropFlags[p.token]&tokFlagSimplePrimitiveType != 0 && !p.scanner.HasUnicodeEscape() && !p.scanner.HasExtendedUnicodeEscape() {
+		scanState := p.scanner.Mark()
+		diagLen := len(p.diagnostics)
+		hasErr := p.hasParseError
+		tok := p.token
+		pos := p.nodePos()
+		next := p.scanner.Scan()
+		if tokenPropFlags[next]&tokFlagTypeFastExit != 0 {
+			p.token = next
+			saveContextFlags := p.contextFlags
+			p.contextFlags &^= ast.NodeFlagsTypeExcludesFlags
+			res := p.finishNode(p.factory.NewKeywordTypeNode(tok), pos)
+			p.contextFlags = saveContextFlags
+			return res
+		}
+		p.scanner.Rewind(scanState)
+		if len(p.diagnostics) != diagLen {
+			p.diagnostics = p.diagnostics[:diagLen]
+			p.hasParseError = hasErr
+		}
+	} else if p.token == ast.KindIdentifier {
+		scanState := p.scanner.Mark()
+		diagLen := len(p.diagnostics)
+		hasErr := p.hasParseError
+		pos := p.nodePos()
+		text := p.scanner.TokenValue()
+		next := p.scanner.Scan()
+		if tokenPropFlags[next]&tokFlagTypeFastExit != 0 {
+			p.token = next
+			saveContextFlags := p.contextFlags
+			p.contextFlags &^= ast.NodeFlagsTypeExcludesFlags
+			id := p.finishNode(p.newIdentifier(text), pos)
+			res := p.finishNode(p.factory.NewTypeReferenceNode(id, nil), pos)
+			p.contextFlags = saveContextFlags
+			return res
+		}
+		p.scanner.Rewind(scanState)
+		if len(p.diagnostics) != diagLen {
+			p.diagnostics = p.diagnostics[:diagLen]
+			p.hasParseError = hasErr
+		}
+	}
 	saveContextFlags := p.contextFlags
-	p.setContextFlags(ast.NodeFlagsTypeExcludesFlags, false)
+	p.contextFlags &^= ast.NodeFlagsTypeExcludesFlags
 	var typeNode *ast.TypeNode
 	if p.isStartOfFunctionTypeOrConstructorType() {
 		typeNode = p.parseFunctionOrConstructorType()
