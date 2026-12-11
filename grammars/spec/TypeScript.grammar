@@ -365,9 +365,9 @@ ImportDeclarationOrImportEqualsDeclaration :
         Semicolon?
 
 ImportOrExportSpecifier :
-    ModuleExportName
-        (IdentifierName IdentifierName ModuleExportName? | ModuleExportName? | ModuleExportName?)?
-        (`as` ModuleExportName)?
+    `as` `as` ModuleExportName?
+    ModuleExportName?
+    ModuleExportName (`as` ModuleExportName)?
 
 Type :
     PrimaryType

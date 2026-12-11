@@ -1016,23 +1016,28 @@ rule ImportDeclarationOrImportEqualsDeclaration [spec="'import' ('type' | 'defer
   var saveHasAwaitIdentifier: bool = @hasAwaitId
   phaseModifierCandidate := @currentImportPhaseModifier()
   var identifier: Node
-  if isIdentifier() {
-    identifier = parseIdentifier()
-  }
   var phaseModifier: Kind = %Unknown
-  if var(identifier) != null && var(identifier.Text()) == "type" &&
-      (!'from' || (isIdentifier() && lookAhead(nextTokenIsFromKeywordOrEqualsToken))) &&
-      (isIdentifier() || tokenAfterImportDefinitelyProducesImportDeclaration()) {
-    phaseModifier = %TypeKeyword
-    identifier = null
-    if isIdentifier() {
-      identifier = parseIdentifier()
-    }
-  } else if var(identifier) != null && var(phaseModifierCandidate) != %Unknown &&
-      shouldParseImportPhaseModifier() {
-    phaseModifier = phaseModifierCandidate
-    identifier = null
-    if isIdentifier() {
+  if isIdentifier() {
+    if 'type' || var(@tokenValue) == "type" || var(phaseModifierCandidate) != %Unknown {
+      idPos := @pos
+      idText := @tokenValue
+      next()
+      if var(idText) == "type" &&
+          (!'from' || (isIdentifier() && lookAhead(nextTokenIsFromKeywordOrEqualsToken))) &&
+          (isIdentifier() || tokenAfterImportDefinitelyProducesImportDeclaration()) {
+        phaseModifier = %TypeKeyword
+        if isIdentifier() {
+          identifier = parseIdentifier()
+        }
+      } else if var(phaseModifierCandidate) != %Unknown && shouldParseImportPhaseModifier() {
+        phaseModifier = phaseModifierCandidate
+        if isIdentifier() {
+          identifier = parseIdentifier()
+        }
+      } else {
+        identifier = finish(@newIdentifier(idText), idPos)
+      }
+    } else {
       identifier = parseIdentifier()
     }
   }
@@ -1070,8 +1075,7 @@ rule ImportOrExportSpecifier (kind: Kind) -> (isTypeOnly: bool, propertyName: No
   var canParseAsKeyword: bool = true
   var disallowKeywords: bool = kind == %ImportSpecifier
   var nameOk: bool
-  (name, nameOk) = ModuleExportName(disallowKeywords)
-  if kind(name) == %Identifier && var(name.Text()) == "type" {
+  if 'type' || (%Identifier && var(@tokenValue) == "type") {
     // If the first token of an import specifier is 'type', there are a lot of possibilities,
     // especially if we see 'as' afterwards:
     //
@@ -1079,42 +1083,60 @@ rule ImportOrExportSpecifier (kind: Kind) -> (isTypeOnly: bool, propertyName: No
     // import { type as } from "mod";       - isTypeOnly: true,    name: as
     // import { type as as } from "mod";    - isTypeOnly: false,   name: as,    propertyName: type
     // import { type as as as } from "mod"; - isTypeOnly: true,    name: as,    propertyName: as
+    typePos := @pos
+    typeText := @tokenValue
+    next()
+    typeEnd := @pos
     if 'as' {
       // { type as ...? }
-      firstAs := parseIdentifierName()
+      firstAsPos := @pos
+      firstAsText := @tokenValue
+      next()
+      firstAsEnd := @pos
       if 'as' {
         // { type as as ...? }
-        secondAs := parseIdentifierName()
+        secondAsPos := @pos
+        secondAsText := @tokenValue
+        next()
+        secondAsEnd := @pos
         if canParseModuleExportName() {
           // { type as as something }
           // { type as as "something" }
           isTypeOnly = true
-          propertyName = firstAs
+          propertyName = @finishNodeWithEnd(@newIdentifier(firstAsText), firstAsPos, firstAsEnd)
           (name, nameOk) = ModuleExportName(disallowKeywords)
           canParseAsKeyword = false
         } else {
           // { type as as }
-          propertyName = name
-          name = secondAs
+          propertyName = @finishNodeWithEnd(@newIdentifier(typeText), typePos, typeEnd)
+          name = @finishNodeWithEnd(@newIdentifier(secondAsText), secondAsPos, secondAsEnd)
+          nameOk = true
           canParseAsKeyword = false
         }
       } else if canParseModuleExportName() {
         // { type as something }
         // { type as "something" }
-        propertyName = name
+        propertyName = @finishNodeWithEnd(@newIdentifier(typeText), typePos, typeEnd)
         canParseAsKeyword = false
         (name, nameOk) = ModuleExportName(disallowKeywords)
       } else {
         // { type as }
         isTypeOnly = true
-        name = firstAs
+        name = @finishNodeWithEnd(@newIdentifier(firstAsText), firstAsPos, firstAsEnd)
+        nameOk = true
       }
     } else if canParseModuleExportName() {
       // { type something ...? }
       // { type "something" ...? }
       isTypeOnly = true
       (name, nameOk) = ModuleExportName(disallowKeywords)
+    } else {
+      // { type }
+      name = @finishNodeWithEnd(@newIdentifier(typeText), typePos, typeEnd)
+      nameOk = true
     }
+  } else {
+    (name, nameOk) = ModuleExportName(disallowKeywords)
   }
   if var(canParseAsKeyword) && 'as' {
     propertyName = name

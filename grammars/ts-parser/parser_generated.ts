@@ -3856,24 +3856,32 @@ export class GeneratedParser extends ParserRuntime {
         let saveHasAwaitIdentifier: any = this.statementHasAwaitIdentifier;
         let phaseModifierCandidate = this.currentImportPhaseModifier();
         let identifier: any = null;
-        if (this.isIdentifier()) {
-            identifier = this.parseIdentifier();
-        }
         let phaseModifier: any = SyntaxKind.Unknown;
-        if ((identifier != null && identifier.Text() == "type" && (this.token !== SyntaxKind.FromKeyword || (this.isIdentifier() && this.lookAhead(p => p.nextTokenIsFromKeywordOrEqualsToken()))) && (this.isIdentifier() || this.tokenAfterImportDefinitelyProducesImportDeclaration()))) {
-            phaseModifier = SyntaxKind.TypeKeyword;
-            identifier = null;
-            if (this.isIdentifier()) {
-                identifier = this.parseIdentifier();
-            }
-        }
-        else {
-            if ((identifier != null && phaseModifierCandidate != SyntaxKind.Unknown && this.shouldParseImportPhaseModifier())) {
-                phaseModifier = phaseModifierCandidate;
-                identifier = null;
-                if (this.isIdentifier()) {
-                    identifier = this.parseIdentifier();
+        if (this.isIdentifier()) {
+            if ((this.token === SyntaxKind.TypeKeyword || this.scanner.TokenValue() == "type" || phaseModifierCandidate != SyntaxKind.Unknown)) {
+                let idPos = this.nodePos();
+                let idText: any = this.scanner.TokenValue();
+                this.nextToken();
+                if ((idText == "type" && (this.token !== SyntaxKind.FromKeyword || (this.isIdentifier() && this.lookAhead(p => p.nextTokenIsFromKeywordOrEqualsToken()))) && (this.isIdentifier() || this.tokenAfterImportDefinitelyProducesImportDeclaration()))) {
+                    phaseModifier = SyntaxKind.TypeKeyword;
+                    if (this.isIdentifier()) {
+                        identifier = this.parseIdentifier();
+                    }
                 }
+                else {
+                    if ((phaseModifierCandidate != SyntaxKind.Unknown && this.shouldParseImportPhaseModifier())) {
+                        phaseModifier = phaseModifierCandidate;
+                        if (this.isIdentifier()) {
+                            identifier = this.parseIdentifier();
+                        }
+                    }
+                    else {
+                        identifier = this.finishNode(this.newIdentifier(idText), idPos);
+                    }
+                }
+            }
+            else {
+                identifier = this.parseIdentifier();
             }
         }
         if ((identifier != null && this.tokenAfterImportedIdentifierAllowsImportEqualsDeclaration() && phaseModifier != SyntaxKind.DeferKeyword && phaseModifier != SyntaxKind.SourceKeyword)) {
@@ -3906,33 +3914,44 @@ export class GeneratedParser extends ParserRuntime {
         let canParseAsKeyword: any = true;
         let disallowKeywords: any = kind == SyntaxKind.ImportSpecifier;
         let nameOk: any = false;
-        [name, nameOk] = this.parseModuleExportName(disallowKeywords);
-        if ((name.Kind === SyntaxKind.Identifier && name.Text() == "type")) {
+        if ((this.token === SyntaxKind.TypeKeyword || (this.token === SyntaxKind.Identifier && this.scanner.TokenValue() == "type"))) {
+            let typePos = this.nodePos();
+            let typeText: any = this.scanner.TokenValue();
+            this.nextToken();
+            let typeEnd = this.nodePos();
             if (this.token === SyntaxKind.AsKeyword) {
-                let firstAs: any = this.parseIdentifierName();
+                let firstAsPos = this.nodePos();
+                let firstAsText: any = this.scanner.TokenValue();
+                this.nextToken();
+                let firstAsEnd = this.nodePos();
                 if (this.token === SyntaxKind.AsKeyword) {
-                    let secondAs: any = this.parseIdentifierName();
+                    let secondAsPos = this.nodePos();
+                    let secondAsText: any = this.scanner.TokenValue();
+                    this.nextToken();
+                    let secondAsEnd = this.nodePos();
                     if (this.canParseModuleExportName()) {
                         isTypeOnly = true;
-                        propertyName = firstAs;
+                        propertyName = this.finishNodeWithEnd(this.newIdentifier(firstAsText), firstAsPos, firstAsEnd);
                         [name, nameOk] = this.parseModuleExportName(disallowKeywords);
                         canParseAsKeyword = false;
                     }
                     else {
-                        propertyName = name;
-                        name = secondAs;
+                        propertyName = this.finishNodeWithEnd(this.newIdentifier(typeText), typePos, typeEnd);
+                        name = this.finishNodeWithEnd(this.newIdentifier(secondAsText), secondAsPos, secondAsEnd);
+                        nameOk = true;
                         canParseAsKeyword = false;
                     }
                 }
                 else {
                     if (this.canParseModuleExportName()) {
-                        propertyName = name;
+                        propertyName = this.finishNodeWithEnd(this.newIdentifier(typeText), typePos, typeEnd);
                         canParseAsKeyword = false;
                         [name, nameOk] = this.parseModuleExportName(disallowKeywords);
                     }
                     else {
                         isTypeOnly = true;
-                        name = firstAs;
+                        name = this.finishNodeWithEnd(this.newIdentifier(firstAsText), firstAsPos, firstAsEnd);
+                        nameOk = true;
                     }
                 }
             }
@@ -3941,7 +3960,14 @@ export class GeneratedParser extends ParserRuntime {
                     isTypeOnly = true;
                     [name, nameOk] = this.parseModuleExportName(disallowKeywords);
                 }
+                else {
+                    name = this.finishNodeWithEnd(this.newIdentifier(typeText), typePos, typeEnd);
+                    nameOk = true;
+                }
             }
+        }
+        else {
+            [name, nameOk] = this.parseModuleExportName(disallowKeywords);
         }
         if ((Boolean(canParseAsKeyword) && this.token === SyntaxKind.AsKeyword)) {
             propertyName = name;

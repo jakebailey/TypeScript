@@ -3220,23 +3220,29 @@ func (p *Parser) parseImportDeclarationOrImportEqualsDeclaration(pos int, jsdoc 
 	saveHasAwaitIdentifier := p.statementHasAwaitIdentifier
 	phaseModifierCandidate := p.currentImportPhaseModifier()
 	var identifier *ast.Node
-	if p.isIdentifier() {
-		identifier = p.parseIdentifier()
-	}
 	phaseModifier := ast.KindUnknown
-	if identifier != nil && identifier.Text() == "type" && (p.token != ast.KindFromKeyword || (p.isIdentifier() && p.lookAhead((*Parser).nextTokenIsFromKeywordOrEqualsToken))) && (p.isIdentifier() || p.tokenAfterImportDefinitelyProducesImportDeclaration()) {
-		phaseModifier = ast.KindTypeKeyword
-		identifier = nil
-		if p.isIdentifier() {
-			identifier = p.parseIdentifier()
-		}
-	} else {
-		if identifier != nil && phaseModifierCandidate != ast.KindUnknown && p.shouldParseImportPhaseModifier() {
-			phaseModifier = phaseModifierCandidate
-			identifier = nil
-			if p.isIdentifier() {
-				identifier = p.parseIdentifier()
+	if p.isIdentifier() {
+		if p.token == ast.KindTypeKeyword || p.scanner.TokenValue() == "type" || phaseModifierCandidate != ast.KindUnknown {
+			idPos := p.nodePos()
+			idText := p.scanner.TokenValue()
+			p.nextToken()
+			if idText == "type" && (p.token != ast.KindFromKeyword || (p.isIdentifier() && p.lookAhead((*Parser).nextTokenIsFromKeywordOrEqualsToken))) && (p.isIdentifier() || p.tokenAfterImportDefinitelyProducesImportDeclaration()) {
+				phaseModifier = ast.KindTypeKeyword
+				if p.isIdentifier() {
+					identifier = p.parseIdentifier()
+				}
+			} else {
+				if phaseModifierCandidate != ast.KindUnknown && p.shouldParseImportPhaseModifier() {
+					phaseModifier = phaseModifierCandidate
+					if p.isIdentifier() {
+						identifier = p.parseIdentifier()
+					}
+				} else {
+					identifier = p.finishNode(p.newIdentifier(idText), idPos)
+				}
 			}
+		} else {
+			identifier = p.parseIdentifier()
 		}
 	}
 	if identifier != nil && p.tokenAfterImportedIdentifierAllowsImportEqualsDeclaration() && phaseModifier != ast.KindDeferKeyword && phaseModifier != ast.KindSourceKeyword {
@@ -3268,38 +3274,54 @@ func (p *Parser) parseImportOrExportSpecifier(kind ast.Kind) (isTypeOnly bool, p
 	canParseAsKeyword := true
 	disallowKeywords := kind == ast.KindImportSpecifier
 	var nameOk bool
-	name, nameOk = p.parseModuleExportName(disallowKeywords)
-	if name.Kind == ast.KindIdentifier && name.Text() == "type" {
+	if p.token == ast.KindTypeKeyword || (p.token == ast.KindIdentifier && p.scanner.TokenValue() == "type") {
+		typePos := p.nodePos()
+		typeText := p.scanner.TokenValue()
+		p.nextToken()
+		typeEnd := p.nodePos()
 		if p.token == ast.KindAsKeyword {
-			firstAs := p.parseIdentifierName()
+			firstAsPos := p.nodePos()
+			firstAsText := p.scanner.TokenValue()
+			p.nextToken()
+			firstAsEnd := p.nodePos()
 			if p.token == ast.KindAsKeyword {
-				secondAs := p.parseIdentifierName()
+				secondAsPos := p.nodePos()
+				secondAsText := p.scanner.TokenValue()
+				p.nextToken()
+				secondAsEnd := p.nodePos()
 				if p.canParseModuleExportName() {
 					isTypeOnly = true
-					propertyName = firstAs
+					propertyName = p.finishNodeWithEnd(p.newIdentifier(firstAsText), firstAsPos, firstAsEnd)
 					name, nameOk = p.parseModuleExportName(disallowKeywords)
 					canParseAsKeyword = false
 				} else {
-					propertyName = name
-					name = secondAs
+					propertyName = p.finishNodeWithEnd(p.newIdentifier(typeText), typePos, typeEnd)
+					name = p.finishNodeWithEnd(p.newIdentifier(secondAsText), secondAsPos, secondAsEnd)
+					nameOk = true
 					canParseAsKeyword = false
 				}
 			} else {
 				if p.canParseModuleExportName() {
-					propertyName = name
+					propertyName = p.finishNodeWithEnd(p.newIdentifier(typeText), typePos, typeEnd)
 					canParseAsKeyword = false
 					name, nameOk = p.parseModuleExportName(disallowKeywords)
 				} else {
 					isTypeOnly = true
-					name = firstAs
+					name = p.finishNodeWithEnd(p.newIdentifier(firstAsText), firstAsPos, firstAsEnd)
+					nameOk = true
 				}
 			}
 		} else {
 			if p.canParseModuleExportName() {
 				isTypeOnly = true
 				name, nameOk = p.parseModuleExportName(disallowKeywords)
+			} else {
+				name = p.finishNodeWithEnd(p.newIdentifier(typeText), typePos, typeEnd)
+				nameOk = true
 			}
 		}
+	} else {
+		name, nameOk = p.parseModuleExportName(disallowKeywords)
 	}
 	if canParseAsKeyword && p.token == ast.KindAsKeyword {
 		propertyName = name
