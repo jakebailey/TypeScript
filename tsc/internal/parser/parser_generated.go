@@ -2180,6 +2180,9 @@ func (p *Parser) parseExportSpecifier() *ast.Node {
 }
 
 func (p *Parser) parseModifiersEx(allowDecorators bool, permitConstAsModifier bool, stopOnStartOfClassStaticBlock bool) *ast.ModifierList {
+	if !ast.IsModifierKind(p.token) && (!allowDecorators || p.token != ast.KindAtToken) && (!permitConstAsModifier || p.token != ast.KindConstKeyword) {
+		return nil
+	}
 	var hasLeadingModifier bool
 	var hasTrailingDecorator bool
 	var hasTrailingModifier bool
@@ -3342,8 +3345,11 @@ func (p *Parser) tryParseModifier(hasSeenStaticModifier bool, permitConstAsModif
 }
 
 func (p *Parser) parseContextualModifier(t ast.Kind) bool {
+	if p.token != t {
+		return false
+	}
 	state := p.mark()
-	if p.token == t && p.nextTokenCanFollowModifier() {
+	if p.nextTokenCanFollowModifier() {
 		return true
 	}
 	p.rewind(state)
@@ -3351,8 +3357,11 @@ func (p *Parser) parseContextualModifier(t ast.Kind) bool {
 }
 
 func (p *Parser) parseAnyContextualModifier() bool {
+	if !ast.IsModifierKind(p.token) {
+		return false
+	}
 	state := p.mark()
-	if ast.IsModifierKind(p.token) && p.nextTokenCanFollowModifier() {
+	if p.nextTokenCanFollowModifier() {
 		return true
 	}
 	p.rewind(state)

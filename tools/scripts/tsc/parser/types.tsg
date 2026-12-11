@@ -886,8 +886,11 @@ rule TryParseModifier [pos, cat=declaration] (
 }
 
 rule ParseContextualModifier [cat=helper] (t: Kind) -> bool {
+  if var(@token) != t {
+    return false
+  }
   mark state
-  if var(@token) == t && nextTokenCanFollowModifier() {
+  if nextTokenCanFollowModifier() {
     return true
   }
   rewind state
@@ -895,8 +898,11 @@ rule ParseContextualModifier [cat=helper] (t: Kind) -> bool {
 }
 
 rule ParseAnyContextualModifier [cat=helper] -> bool {
+  if !fn(isModifierKind, @token) {
+    return false
+  }
   mark state
-  if fn(isModifierKind, @token) && nextTokenCanFollowModifier() {
+  if nextTokenCanFollowModifier() {
     return true
   }
   rewind state

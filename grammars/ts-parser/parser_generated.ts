@@ -3579,6 +3579,9 @@ export class GeneratedParser extends ParserRuntime {
     }
 
     parseModifiersEx(allowDecorators: boolean, permitConstAsModifier: boolean, stopOnStartOfClassStaticBlock: boolean): any {
+        if ((!(this.isModifierKind(this.token)) && (!(Boolean(allowDecorators)) || this.token !== SyntaxKind.AtToken) && (!(Boolean(permitConstAsModifier)) || this.token !== SyntaxKind.ConstKeyword))) {
+            return null;
+        }
         let hasLeadingModifier: any = false;
         let hasTrailingDecorator: any = false;
         let hasTrailingModifier: any = false;
@@ -4861,8 +4864,11 @@ export class GeneratedParser extends ParserRuntime {
     }
 
     parseContextualModifier(t: number): boolean {
+        if (this.token != t) {
+            return false;
+        }
         const state = this.mark();
-        if ((this.token == t && this.nextTokenCanFollowModifier())) {
+        if (this.nextTokenCanFollowModifier()) {
             return true;
         }
         this.rewind(state);
@@ -4870,8 +4876,11 @@ export class GeneratedParser extends ParserRuntime {
     }
 
     parseAnyContextualModifier(): boolean {
+        if (!(this.isModifierKind(this.token))) {
+            return false;
+        }
         const state = this.mark();
-        if ((this.isModifierKind(this.token) && this.nextTokenCanFollowModifier())) {
+        if (this.nextTokenCanFollowModifier()) {
             return true;
         }
         this.rewind(state);
