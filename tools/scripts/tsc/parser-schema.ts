@@ -361,8 +361,6 @@ export const HOST_CONTRACT = {
         "skipRangeTrivia": { params: "loc: TextRange", returns: "TextRange", description: "Trim leading trivia from loc.Pos()" },
         "makeBinaryExpression": { params: "left: Node, op: Node, right: Node, pos: int", returns: "Node", description: "Construct and finish a BinaryExpression (checking CJS module indicators)" },
         "reportInvalidExponentiationLeftOperand": { params: "expr: Node, op: Kind", returns: "void", description: "Report unary-before-** grammar error" },
-        "convertEntityNameExpressionToEntityName": { params: "expr: Node", returns: "Node", description: "Convert PropertyAccessExpression chain into QualifiedName" },
-        "unparseExpressionWithTypeArguments": { params: "expr: Node, typeArgs: NodeList, parent: Node", returns: "void", description: "Reparent expression and type arguments unwrapped from ExpressionWithTypeArguments" },
         "tryReparseOptionalChain": { params: "expr: Node", returns: "bool", description: "Return true if expr is part of an optional chain" },
         "getTemplateLiteralRawText": { params: "start: int, end: int", returns: "string", description: "Compute raw template literal text with normalized CRLF" },
         "reScanTemplateToken": { params: "isTagged: bool", returns: "Kind", description: "Rescan template literal token or continuation after '}'" },

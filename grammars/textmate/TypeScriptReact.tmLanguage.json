@@ -5,7 +5,7 @@
   "fileTypes": [
     "tsx"
   ],
-  "comment": "Generated from tools/scripts/tsc/parser/ (264 grammar productions, 12 precedence levels).",
+  "comment": "Generated from tools/scripts/tsc/parser/ (265 grammar productions, 12 precedence levels).",
   "patterns": [
     {
       "include": "#statements"

@@ -253,7 +253,8 @@ HeritageClause :
     ExpressionWithTypeArguments TypeHeritageClauseElement?
 
 TypeHeritageClauseElement :
-    ExpressionWithTypeArguments
+    (Identifier (`.` RightSideOfDot)* (TryParseTypeArgumentsInExpression TypeArguments?)?)?
+        ExpressionWithTypeArguments
 
 ExpressionWithTypeArguments :
     LeftHandSideExpressionOrHigher TypeArguments
@@ -719,7 +720,7 @@ ElementAccessExpressionRest :
     PrimaryExpression `?.`? `[` Expressions `]`
 
 CallExpressionRest :
-    (MemberExpressionRest `?.`? (TryParseTypeArgumentsInExpression TaggedTemplateRest?)? ArgumentList?)*
+    (MemberExpressionRestEx (`?.`? (TryParseTypeArgumentsInExpression TaggedTemplateRest?)?)? ArgumentList?)*
 
 ArgumentList :
     `(` ((Expression | SpreadElement) (`,` (Expression | SpreadElement))* `,`?)? `)`
@@ -757,7 +758,7 @@ DecoratedExpression :
     ModifiersEx ClassDeclarationOrExpression
 
 NewExpressionOrNewDotTarget :
-    `new` (`.` IdentifierName)? PrimaryExpression MemberExpressionRest ArgumentList?
+    `new` (`.` IdentifierName)? PrimaryExpression MemberExpressionRestEx ArgumentList?
 
 RightSideOfDot :
     PrivateIdentifier
@@ -804,7 +805,7 @@ JsxChild :
     JsxExpression
 
 SuperExpression :
-    KeywordExpression (TryParseTypeArgumentsInExpression TaggedTemplateRest?)?
+    KeywordExpression (TryParseTypeArgumentsInExpression (TaggedTemplateRest | ArgumentList?)?)?
 
 PropertyAccessExpressionRest :
     RightSideOfDot

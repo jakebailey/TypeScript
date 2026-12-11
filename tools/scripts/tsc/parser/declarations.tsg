@@ -313,13 +313,43 @@ rule HeritageClause [pos, cat=declaration] (isInterface: bool) -> Node {
 }
 
 rule TypeHeritageClauseElement [pos, cat=declaration] -> HeritageClauseElement {
-  exprNode := ExpressionWithTypeArguments()
-  var expressionWithTypeArguments: ExpressionWithTypeArguments = exprNode.AsExpressionWithTypeArguments()
-  if !fn(isValidHeritageTypeReferenceExpression, expressionWithTypeArguments.Expression) {
-    return expressionWithTypeArguments.AsNode()
+  // Parse entity-name heritage clauses (`Foo`, `Foo.Bar`, `Foo<T>`, `Foo.Bar<T>`)
+  // directly as QualifiedName and TypeReferenceNode; fall back to
+  // ExpressionWithTypeArguments for arbitrary expressions.
+  if isIdentifier() {
+    mark state
+    var typeName: EntityName = Identifier()
+    var isEntityName: bool = true
+    while '.' {
+      next()
+      if !fn(tokenIsIdentifierOrKeyword, @token) {
+        isEntityName = false
+        break
+      }
+      right := @parseRightSideOfDot(true, false, true)
+      typeName = => QualifiedName(typeName, right) [noreturn]
+    }
+    if var(isEntityName) {
+      var typeArguments: NodeList
+      if '<' | '<<' {
+        typeArguments = TryParseTypeArgumentsInExpression()
+        if var(typeArguments) == null && ('<' | '<<') {
+          typeArguments = TypeArguments()
+        }
+      }
+      switch {
+        case '.', '?.', '[', '(', %NoSubstitutionTemplateLiteral, %TemplateHead, '<', '<<':
+        case '!':
+          if @hasLineBreak {
+            => TypeReferenceNode(typeName, typeArguments)
+          }
+        default:
+          => TypeReferenceNode(typeName, typeArguments)
+      }
+    }
+    rewind state
   }
-  typeName := @convertEntityNameExpressionToEntityName(expressionWithTypeArguments.Expression)
-  => TypeReferenceNode(typeName, expressionWithTypeArguments.TypeArguments)
+  return ExpressionWithTypeArguments()
 }
 
 rule ExpressionWithTypeArguments [pos, cat=declaration] -> Node {

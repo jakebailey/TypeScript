@@ -1374,21 +1374,6 @@ export class ParserRuntime {
         return this.finishNode(this.factory.NewSatisfiesExpression(left, typeNode), left.Pos());
     }
 
-    convertEntityNameExpressionToEntityName(expr: ASTNode): ASTNode {
-        if (expr && expr.Kind === this.kindByName.PropertyAccessExpression) {
-            const left = this.convertEntityNameExpressionToEntityName(expr.args[0]);
-            const right = expr.args[2];
-            const qn = this.factory.NewQualifiedName(left, right);
-            qn.Loc = expr.Loc;
-            return qn;
-        }
-        return expr;
-    }
-
-    unparseExpressionWithTypeArguments(expr: ASTNode): ASTNode {
-        return expr;
-    }
-
     tryReparseOptionalChain(_expr: ASTNode): ASTNode | null {
         return null;
     }

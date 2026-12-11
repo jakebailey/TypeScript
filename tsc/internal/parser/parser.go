@@ -880,18 +880,6 @@ func (p *Parser) parseOptionalTokenJSDoc(kind ast.Kind) *ast.Node {
 	return nil
 }
 
-func (p *Parser) convertEntityNameExpressionToEntityName(node *ast.Node) *ast.Node {
-	if ast.IsIdentifier(node) {
-		return node
-	}
-	propertyAccess := node.AsPropertyAccessExpression()
-	result := p.factory.NewQualifiedName(
-		p.convertEntityNameExpressionToEntityName(propertyAccess.Expression),
-		propertyAccess.Name(),
-	)
-	return p.finishNodeWithEnd(result, node.Pos(), node.End())
-}
-
 func (p *Parser) parseErrorForMissingSemicolonAfter(node *ast.Node) {
 	// Tagged template literals are sometimes used in places where only simple strings are allowed, i.e.:
 	//   module `M1` {
@@ -1075,18 +1063,6 @@ func (p *Parser) tryReparseOptionalChain(node *ast.Expression) bool {
 		}
 	}
 	return false
-}
-
-func (p *Parser) unparseExpressionWithTypeArguments(expression *ast.Node, typeArguments *ast.NodeList, result *ast.Node) {
-	// force overwrite the `.Parent` of the expression and type arguments to erase the fact that they may have originally been parsed as an ExpressionWithTypeArguments and be parented to such
-	if expression != nil {
-		expression.Parent = result
-	}
-	if typeArguments != nil {
-		for _, a := range typeArguments.Nodes {
-			a.Parent = result
-		}
-	}
 }
 
 func (p *Parser) createIdentifier(isIdentifier bool) *ast.Node {

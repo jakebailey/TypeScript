@@ -634,6 +634,16 @@ rule MemberExpressionRest [cat=expression, spec="object:PrimaryExpression ('.' |
   expression: Expression,
   allowOptionalChain: bool
 ) -> Expression {
+  (expr, _) := MemberExpressionRestEx(pos, expression, allowOptionalChain, false)
+  return expr
+}
+
+rule MemberExpressionRestEx [cat=helper] (
+  pos: int,
+  expression: Expression,
+  allowOptionalChain: bool,
+  deferTypeArgs: bool
+) -> (expr: Expression, typeArgs: NodeList) {
   loop {
     var questionDotToken: Node
     var isPropertyAccess: bool = false
@@ -653,19 +663,7 @@ rule MemberExpressionRest [cat=expression, spec="object:PrimaryExpression ('.' |
       continue
     }
     if isTemplateStartOfTaggedTemplate() {
-      // Absorb type arguments into TemplateExpression when preceding expression is ExpressionWithTypeArguments.
-      if var(questionDotToken) == null && fn(isExpressionWithTypeArguments, expression) {
-        var original: ExpressionWithTypeArguments = expression.AsExpressionWithTypeArguments()
-        expression = TaggedTemplateRest(
-          pos,
-          original.Expression,
-          questionDotToken,
-          original.TypeArguments
-        )
-        @unparseExpressionWithTypeArguments(original.Expression, original.TypeArguments, expression)
-      } else {
-        expression = TaggedTemplateRest(pos, expression, questionDotToken, null)
-      }
+      expression = TaggedTemplateRest(pos, expression, questionDotToken, null)
       continue
     }
     if var(questionDotToken) == null {
@@ -676,11 +674,32 @@ rule MemberExpressionRest [cat=expression, spec="object:PrimaryExpression ('.' |
       }
       typeArguments := tryParseTypeArgumentsInExpression()
       if var(typeArguments) != null {
+        if isTemplateStartOfTaggedTemplate() {
+          expression = TaggedTemplateRest(pos, expression, null, typeArguments)
+          continue
+        }
+        if var(deferTypeArgs) {
+          if var(allowOptionalChain) {
+            if '(' {
+              return (expression, typeArguments)
+            }
+          } else {
+            switch {
+              case '.', '[', '<', '<<':
+              case '!':
+                if @hasLineBreak {
+                  return (expression, typeArguments)
+                }
+              default:
+                return (expression, typeArguments)
+            }
+          }
+        }
         expression = => ExpressionWithTypeArguments(expression, typeArguments) [noreturn]
         continue
       }
     }
-    return expression
+    return (expression, null)
   }
 }
 
@@ -707,23 +726,20 @@ rule ElementAccessExpressionRest [cat=expression, spec="object:PrimaryExpression
 
 rule CallExpressionRest [cat=expression] (pos: int, expression: Expression) -> Expression {
   loop {
-    expression = MemberExpressionRest(pos, expression, true)
     var typeArguments: NodeList
-    questionDotToken := '?.'?token
-    if var(questionDotToken) != null {
-      typeArguments = tryParseTypeArgumentsInExpression()
-      if isTemplateStartOfTaggedTemplate() {
-        expression = TaggedTemplateRest(pos, expression, questionDotToken, typeArguments)
-        continue
+    (expression, typeArguments) = MemberExpressionRestEx(pos, expression, true, true)
+    var questionDotToken: Node
+    if var(typeArguments) == null {
+      questionDotToken = '?.'?token
+      if var(questionDotToken) != null {
+        typeArguments = tryParseTypeArgumentsInExpression()
+        if isTemplateStartOfTaggedTemplate() {
+          expression = TaggedTemplateRest(pos, expression, questionDotToken, typeArguments)
+          continue
+        }
       }
     }
     if var(typeArguments) != null || '(' {
-      // Absorb type arguments into CallExpression when preceding expression is ExpressionWithTypeArguments.
-      if var(questionDotToken) == null && kind(expression) == %ExpressionWithTypeArguments {
-        typeArguments = expression.TypeArgumentList()
-        expression = expression.AsExpressionWithTypeArguments().Expression
-      }
-      var inner: Expression = expression
       argumentList := ArgumentList()
       var isOptionalChain: bool = questionDotToken != null || @tryReparseOptionalChain(expression)
       expression = => CallExpression(
@@ -733,7 +749,6 @@ rule CallExpressionRest [cat=expression] (pos: int, expression: Expression) -> E
         argumentList,
         (isOptionalChain ? NodeFlags.OptionalChain : NodeFlags.None)
       ) [checkJS, checkCJS, noreturn]
-      @unparseExpressionWithTypeArguments(inner, typeArguments, expression)
       continue
     }
     if var(questionDotToken) != null {
@@ -947,13 +962,7 @@ rule NewExpressionOrNewDotTarget [pos, cat=expression] -> Node {
   }
   expressionPos := @pos
   primary := PrimaryExpression()
-  expression := MemberExpressionRest(expressionPos, primary, false)
-  var typeArguments: NodeList
-  // Absorb type arguments into NewExpression when preceding expression is ExpressionWithTypeArguments.
-  if kind(expression) == %ExpressionWithTypeArguments {
-    typeArguments = expression.TypeArgumentList()
-    expression = expression.AsExpressionWithTypeArguments().Expression
-  }
+  (expression, typeArguments) := MemberExpressionRestEx(expressionPos, primary, false, true)
   if '?.' {
     error Invalid_optional_chain_from_new_expression_Did_you_mean_to_call_0(getTextOfNode(@sourceText, expression, false))
   }
@@ -961,9 +970,7 @@ rule NewExpressionOrNewDotTarget [pos, cat=expression] -> Node {
   if '(' {
     argumentList = ArgumentList()
   }
-  result := => NewExpression(expression, typeArguments, argumentList) [checkJS, noreturn]
-  @unparseExpressionWithTypeArguments(expression, typeArguments, result)
-  return result
+  => NewExpression(expression, typeArguments, argumentList) [checkJS]
 }
 
 rule KeywordExpression [pos, cat=expression] -> Node {
@@ -1678,7 +1685,11 @@ rule SuperExpression [pos] -> Expression {
         return parseTaggedTemplateRest(pos, access, null, typeArguments)
       }
       error@span(startPos, @pos) X_super_may_not_use_type_arguments
-      expression = => ExpressionWithTypeArguments(expression, typeArguments)
+      if '(' {
+        argumentList := ArgumentList()
+        => CallExpression(expression, null, typeArguments, argumentList, NodeFlags.None) [checkJS, checkCJS]
+      }
+      expression = => ExpressionWithTypeArguments(expression, typeArguments) [noreturn]
     }
   }
   if '(' | '.' | '[' {

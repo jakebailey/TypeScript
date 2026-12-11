@@ -130,51 +130,51 @@ export const SyntaxKind = {
     ClassDeclaration: 118,
     ClassExpression: 119,
     HeritageClause: 120,
-    TypeReference: 121,
-    ExpressionWithTypeArguments: 122,
-    Constructor: 123,
-    MethodDeclaration: 124,
-    PropertyDeclaration: 125,
-    ModuleDeclaration: 126,
-    ImportEqualsDeclaration: 127,
-    ExternalModuleReference: 128,
-    ImportClause: 129,
-    ImportSpecifier: 130,
-    ExportAssignment: 131,
-    NamespaceExportDeclaration: 132,
-    ExportDeclaration: 133,
-    ExportSpecifier: 134,
-    FunctionDeclaration: 135,
-    SemicolonClassElement: 136,
-    GetAccessor: 137,
-    SetAccessor: 138,
-    ImportDeclaration: 139,
-    ConditionalType: 140,
-    TypeOperator: 141,
-    InferType: 142,
-    TypeParameter: 143,
-    JSDocNonNullableType: 144,
-    JSDocNullableType: 145,
-    IndexedAccessType: 146,
-    ThisType: 147,
-    TypePredicate: 148,
-    JSDocAllType: 149,
-    TypeQuery: 150,
-    MappedType: 151,
-    CallSignature: 152,
-    ConstructSignature: 153,
-    IndexSignature: 154,
-    TypeLiteral: 155,
-    TupleType: 156,
-    NamedTupleMember: 157,
-    ParenthesizedType: 158,
-    TemplateLiteralType: 159,
-    TemplateLiteralTypeSpan: 160,
-    JSDocVariadicType: 161,
-    JSDocOptionalType: 162,
-    PrefixUnaryExpression: 163,
-    LiteralType: 164,
-    QualifiedName: 165,
+    QualifiedName: 121,
+    TypeReference: 122,
+    ExpressionWithTypeArguments: 123,
+    Constructor: 124,
+    MethodDeclaration: 125,
+    PropertyDeclaration: 126,
+    ModuleDeclaration: 127,
+    ImportEqualsDeclaration: 128,
+    ExternalModuleReference: 129,
+    ImportClause: 130,
+    ImportSpecifier: 131,
+    ExportAssignment: 132,
+    NamespaceExportDeclaration: 133,
+    ExportDeclaration: 134,
+    ExportSpecifier: 135,
+    FunctionDeclaration: 136,
+    SemicolonClassElement: 137,
+    GetAccessor: 138,
+    SetAccessor: 139,
+    ImportDeclaration: 140,
+    ConditionalType: 141,
+    TypeOperator: 142,
+    InferType: 143,
+    TypeParameter: 144,
+    JSDocNonNullableType: 145,
+    JSDocNullableType: 146,
+    IndexedAccessType: 147,
+    ThisType: 148,
+    TypePredicate: 149,
+    JSDocAllType: 150,
+    TypeQuery: 151,
+    MappedType: 152,
+    CallSignature: 153,
+    ConstructSignature: 154,
+    IndexSignature: 155,
+    TypeLiteral: 156,
+    TupleType: 157,
+    NamedTupleMember: 158,
+    ParenthesizedType: 159,
+    TemplateLiteralType: 160,
+    TemplateLiteralTypeSpan: 161,
+    JSDocVariadicType: 162,
+    JSDocOptionalType: 163,
+    PrefixUnaryExpression: 164,
+    LiteralType: 165,
     ImportAttribute: 166,
     Parameter: 167,
     ComputedPropertyName: 168,
@@ -1874,13 +1874,6 @@ export class GeneratedParser extends ParserRuntime {
         return ((Boolean(isInterface) && token == SyntaxKind.ExtendsKeyword) || (!(Boolean(isInterface)) && token == SyntaxKind.ImplementsKeyword));
     }
 
-    isValidHeritageTypeReferenceExpression(node: any): boolean {
-        if (this.isIdentifierNode(node)) {
-            return this.nodeIsPresent(node);
-        }
-        return ((this.isPropertyAccessExpression(node) && !this.isOptionalChainNode(node)) && this.nodeIsPresent(node.Name())) && this.isValidHeritageTypeReferenceExpression(node.Expression());
-    }
-
     modifierListHasAsync(modifiers: any): boolean {
         return (modifiers != null && some(modifiers.Nodes, isAsyncModifier));
     }
@@ -3301,13 +3294,54 @@ export class GeneratedParser extends ParserRuntime {
 
     parseTypeHeritageClauseElement(): any {
         let pos = this.nodePos();
-        let exprNode = this.parseExpressionWithTypeArguments();
-        let expressionWithTypeArguments: any = exprNode.AsExpressionWithTypeArguments();
-        if (!(this.isValidHeritageTypeReferenceExpression(expressionWithTypeArguments.Expression))) {
-            return expressionWithTypeArguments.AsNode();
+        if (this.isIdentifier()) {
+            const state = this.mark();
+            let typeName: any = this.parseIdentifier();
+            let isEntityName: any = true;
+            while (this.token === SyntaxKind.DotToken) {
+                this.nextToken();
+                if (!(this.tokenIsIdentifierOrKeyword(this.token))) {
+                    isEntityName = false;
+                    break;
+                }
+                let right = this.parseRightSideOfDot(true, false, true);
+                typeName = this.finishNode(this.factory.NewQualifiedName(typeName, right), pos);
+            }
+            if (Boolean(isEntityName)) {
+                let typeArguments: any = null;
+                if ((this.token === SyntaxKind.LessThanToken || this.token === SyntaxKind.LessThanLessThanToken)) {
+                    typeArguments = this.tryParseTypeArgumentsInExpression();
+                    if ((typeArguments == null && (this.token === SyntaxKind.LessThanToken || this.token === SyntaxKind.LessThanLessThanToken))) {
+                        typeArguments = this.parseTypeArguments();
+                    }
+                }
+                switch (this.token) {
+                    case SyntaxKind.DotToken:
+                    case SyntaxKind.QuestionDotToken:
+                    case SyntaxKind.OpenBracketToken:
+                    case SyntaxKind.OpenParenToken:
+                    case SyntaxKind.NoSubstitutionTemplateLiteral:
+                    case SyntaxKind.TemplateHead:
+                    case SyntaxKind.LessThanToken:
+                    case SyntaxKind.LessThanLessThanToken:
+                    {
+                    break;
+                    }
+                    case SyntaxKind.ExclamationToken:
+                    {
+                    if (this.hasPrecedingLineBreak()) {
+                        return this.finishNode(this.factory.NewTypeReferenceNode(typeName, typeArguments), pos);
+                    }
+                    break;
+                    }
+                    default: {
+                    return this.finishNode(this.factory.NewTypeReferenceNode(typeName, typeArguments), pos);
+                    break; }
+                }
+            }
+            this.rewind(state);
         }
-        let typeName = this.convertEntityNameExpressionToEntityName(expressionWithTypeArguments.Expression);
-        return this.finishNode(this.factory.NewTypeReferenceNode(typeName, expressionWithTypeArguments.TypeArguments), pos);
+        return this.parseExpressionWithTypeArguments();
     }
 
     parseExpressionWithTypeArguments(): any {
@@ -5659,6 +5693,13 @@ export class GeneratedParser extends ParserRuntime {
     }
 
     parseMemberExpressionRest(pos: number, expression: any, allowOptionalChain: boolean): any {
+        let [expr, _unused1] = this.parseMemberExpressionRestEx(pos, expression, allowOptionalChain, false);
+        return expr;
+    }
+
+    parseMemberExpressionRestEx(pos: number, expression: any, allowOptionalChain: boolean, deferTypeArgs: boolean): [any, any] {
+        let expr: any = null;
+        let typeArgs: any = null;
         while (true) {
             let questionDotToken: any = null;
             let isPropertyAccess: any = false;
@@ -5678,14 +5719,7 @@ export class GeneratedParser extends ParserRuntime {
                 continue;
             }
             if (this.isTemplateStartOfTaggedTemplate()) {
-                if ((questionDotToken == null && this.isExpressionWithTypeArguments(expression))) {
-                    let original: any = expression.AsExpressionWithTypeArguments();
-                    expression = this.parseTaggedTemplateRest(pos, original.Expression, questionDotToken, original.TypeArguments);
-                    this.unparseExpressionWithTypeArguments(original.Expression, original.TypeArguments, expression);
-                }
-                else {
-                    expression = this.parseTaggedTemplateRest(pos, expression, questionDotToken, null);
-                }
+                expression = this.parseTaggedTemplateRest(pos, expression, questionDotToken, null);
                 continue;
             }
             if (questionDotToken == null) {
@@ -5696,11 +5730,43 @@ export class GeneratedParser extends ParserRuntime {
                 }
                 let typeArguments: any = this.tryParseTypeArgumentsInExpression();
                 if (typeArguments != null) {
+                    if (this.isTemplateStartOfTaggedTemplate()) {
+                        expression = this.parseTaggedTemplateRest(pos, expression, null, typeArguments);
+                        continue;
+                    }
+                    if (Boolean(deferTypeArgs)) {
+                        if (Boolean(allowOptionalChain)) {
+                            if (this.token === SyntaxKind.OpenParenToken) {
+                                return [expression, typeArguments];
+                            }
+                        }
+                        else {
+                            switch (this.token) {
+                                case SyntaxKind.DotToken:
+                                case SyntaxKind.OpenBracketToken:
+                                case SyntaxKind.LessThanToken:
+                                case SyntaxKind.LessThanLessThanToken:
+                                {
+                                break;
+                                }
+                                case SyntaxKind.ExclamationToken:
+                                {
+                                if (this.hasPrecedingLineBreak()) {
+                                    return [expression, typeArguments];
+                                }
+                                break;
+                                }
+                                default: {
+                                return [expression, typeArguments];
+                                break; }
+                            }
+                        }
+                    }
                     expression = this.finishNode(this.factory.NewExpressionWithTypeArguments(expression, typeArguments), pos);
                     continue;
                 }
             }
-            return expression;
+            return [expression, null];
         }
     }
 
@@ -5719,26 +5785,23 @@ export class GeneratedParser extends ParserRuntime {
 
     parseCallExpressionRest(pos: number, expression: any): any {
         while (true) {
-            expression = this.parseMemberExpressionRest(pos, expression, true);
             let typeArguments: any = null;
-            let questionDotToken = this.parseOptionalToken(SyntaxKind.QuestionDotToken);
-            if (questionDotToken != null) {
-                typeArguments = this.tryParseTypeArgumentsInExpression();
-                if (this.isTemplateStartOfTaggedTemplate()) {
-                    expression = this.parseTaggedTemplateRest(pos, expression, questionDotToken, typeArguments);
-                    continue;
+            [expression, typeArguments] = this.parseMemberExpressionRestEx(pos, expression, true, true);
+            let questionDotToken: any = null;
+            if (typeArguments == null) {
+                questionDotToken = this.parseOptionalToken(SyntaxKind.QuestionDotToken);
+                if (questionDotToken != null) {
+                    typeArguments = this.tryParseTypeArgumentsInExpression();
+                    if (this.isTemplateStartOfTaggedTemplate()) {
+                        expression = this.parseTaggedTemplateRest(pos, expression, questionDotToken, typeArguments);
+                        continue;
+                    }
                 }
             }
             if ((typeArguments != null || this.token === SyntaxKind.OpenParenToken)) {
-                if ((questionDotToken == null && expression.Kind === SyntaxKind.ExpressionWithTypeArguments)) {
-                    typeArguments = expression.TypeArgumentList();
-                    expression = expression.AsExpressionWithTypeArguments().Expression;
-                }
-                let inner: any = expression;
                 let argumentList = this.parseArgumentList();
                 let isOptionalChain: any = (questionDotToken != null) || this.tryReparseOptionalChain(expression);
                 expression = this.checkJSSyntax(this.finishNode(this.factory.NewCallExpression(expression, questionDotToken, typeArguments, argumentList, (isOptionalChain ? NodeFlags.OptionalChain : NodeFlags.None)), pos));
-                this.unparseExpressionWithTypeArguments(inner, typeArguments, expression);
                 continue;
             }
             if (questionDotToken != null) {
@@ -5947,12 +6010,7 @@ export class GeneratedParser extends ParserRuntime {
         }
         let expressionPos = this.nodePos();
         let primary = this.parsePrimaryExpression();
-        let expression = this.parseMemberExpressionRest(expressionPos, primary, false);
-        let typeArguments: any = null;
-        if (expression.Kind === SyntaxKind.ExpressionWithTypeArguments) {
-            typeArguments = expression.TypeArgumentList();
-            expression = expression.AsExpressionWithTypeArguments().Expression;
-        }
+        let [expression, typeArguments] = this.parseMemberExpressionRestEx(expressionPos, primary, false, true);
         if (this.token === SyntaxKind.QuestionDotToken) {
             this.parseErrorAtCurrentToken(Diagnostic.Invalid_optional_chain_from_new_expression_Did_you_mean_to_call_0, this.getTextOfNode(this.sourceText, expression, false));
         }
@@ -5960,9 +6018,7 @@ export class GeneratedParser extends ParserRuntime {
         if (this.token === SyntaxKind.OpenParenToken) {
             argumentList = this.parseArgumentList();
         }
-        let result = this.checkJSSyntax(this.finishNode(this.factory.NewNewExpression(expression, typeArguments, argumentList), pos));
-        this.unparseExpressionWithTypeArguments(expression, typeArguments, result);
-        return result;
+        return this.checkJSSyntax(this.finishNode(this.factory.NewNewExpression(expression, typeArguments, argumentList), pos));
     }
 
     parseKeywordExpression(): any {
@@ -6451,6 +6507,10 @@ export class GeneratedParser extends ParserRuntime {
                     return this.parseTaggedTemplateRest(pos, access, null, typeArguments);
                 }
                 this.parseErrorAtPosition(startPos, (this.nodePos()) - (startPos), Diagnostic.X_super_may_not_use_type_arguments);
+                if (this.token === SyntaxKind.OpenParenToken) {
+                    let argumentList = this.parseArgumentList();
+                    return this.checkJSSyntax(this.finishNode(this.factory.NewCallExpression(expression, null, typeArguments, argumentList, NodeFlags.None), pos));
+                }
                 expression = this.finishNode(this.factory.NewExpressionWithTypeArguments(expression, typeArguments), pos);
             }
         }

@@ -250,14 +250,6 @@ predicate isTypeHeritageClause [pure] (isInterface: bool, token: Kind):
   (var(isInterface) && var(token) == %ExtendsKeyword) ||
   (!var(isInterface) && var(token) == %ImplementsKeyword)
 
-predicate isValidHeritageTypeReferenceExpression [pure] (node: Node) {
-  if fn(isIdentifierNode, node) {
-    return nodeIsPresent(node)
-  }
-  return isPropertyAccessExpression(node) && !isOptionalChainNode(node) &&
-      nodeIsPresent(node.Name()) && isValidHeritageTypeReferenceExpression(node.Expression())
-}
-
 predicate modifierListHasAsync [pure] (modifiers: ModifierList):
   var(modifiers) != null && fn(some, modifiers.Nodes, isAsyncModifier)
 

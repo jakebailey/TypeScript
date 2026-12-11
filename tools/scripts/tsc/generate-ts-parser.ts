@@ -133,7 +133,6 @@ const TS_RUNTIME_METHODS = new Set([
     "isLetDeclaration",
     "isUsingDeclaration",
     "isAwaitUsingDeclaration",
-    "isValidHeritageTypeReferenceExpression",
     "modifierListHasAsync",
 ]);
 
