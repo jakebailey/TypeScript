@@ -33,6 +33,7 @@ import { outputs as contentMapperOutputs } from "./tools/scripts/tsc/generate-co
 import { outputs as encoderOutputs } from "./tools/scripts/tsc/generate-encoder.ts";
 import { outputs as enumOutputs } from "./tools/scripts/tsc/generate-enums.ts";
 import { outputs as goASTOutputs } from "./tools/scripts/tsc/generate-go-ast.ts";
+import { outputs as parserOutputs } from "./tools/scripts/tsc/generate-parser.ts";
 import { outputs as tsASTOutputs } from "./tools/scripts/tsc/generate-ts-ast.ts";
 import generateUnicodeData, { outputs as unicodeOutputs } from "./tsc/internal/stringutil/_scripts/generate-unicode-data.mts";
 
@@ -682,6 +683,18 @@ export const generateAST = task({
     run: runGenerateAST,
 });
 
+async function runGenerateParser() {
+    const { default: generate } = await import("./tools/scripts/tsc/generate-parser.ts");
+    generate(!!options.force);
+}
+
+export const generateParser = task({
+    name: "generate:parser",
+    description: "Generates Go parser tables/productions, TextMate grammars, Tree-sitter grammar, and Grammarkdown spec from tools/scripts/tsc/parser/. Pass --force to regenerate unchanged files.",
+    outputs: parserOutputs,
+    run: runGenerateParser,
+});
+
 async function runGenerateContentMapper() {
     const { default: generate } = await import("./tools/scripts/tsc/generate-contentmapper.ts");
     generate(!!options.force);
@@ -1171,6 +1184,63 @@ export const testBenchmarks = task({
     name: "test:benchmarks",
     description: "Runs Go benchmarks once; excluded from validate.",
     run: runTestBenchmarks,
+});
+
+export const testParserSpec = task({
+    name: "test:parser-spec",
+    description: "Runs the .tsg parser specification, TextMate baseline, and standalone TS parser tests.",
+    run: async () => {
+        await run("node", ["--test", "tools/scripts/tsc/parser.test.ts"]);
+    },
+});
+
+async function runTestTreesitter() {
+    const srcDir = path.join(__dirname, "grammars", "tree-sitter");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-treesitter-"));
+    try {
+        fs.cpSync(srcDir, tmpDir, { recursive: true });
+        for (const dialect of ["typescript", "tsx"]) {
+            const dialectDir = path.join(tmpDir, dialect);
+            fs.mkdirSync(path.join(dialectDir, "src"), { recursive: true });
+            fs.copyFileSync(path.join(tmpDir, "common", "scanner.c"), path.join(dialectDir, "src", "scanner.c"));
+
+            const genRes = await x("npx", ["--yes", "tree-sitter-cli@0.25.10", "generate", "--abi", "15"], {
+                nodeOptions: { cwd: dialectDir },
+            });
+            const genOut = `${genRes.stdout}${genRes.stderr}`.trim();
+            if (genRes.exitCode !== 0 || /warning:/i.test(genOut)) {
+                throw new Error(`tree-sitter generate (${dialect}) failed or warned:\n${genOut}`);
+            }
+
+            const cacheLib = path.join(os.homedir(), ".cache", "tree-sitter", "lib", `${dialect}.so`);
+            fs.rmSync(cacheLib, { force: true });
+
+            await run("npx", ["--yes", "tree-sitter-cli@0.25.10", "test"], { cwd: dialectDir });
+        }
+
+        const sampleTs = path.join(tmpDir, "sample.ts");
+        const sampleTsx = path.join(tmpDir, "sample.tsx");
+        fs.writeFileSync(sampleTs, "export class Foo<T> { async bar(x: T): Promise<number> { return await Promise.resolve(1); } }\n");
+        fs.writeFileSync(sampleTsx, 'export function App() { return <div className="a">{1}</div>; }\n');
+
+        for (const q of ["highlights.scm", "locals.scm", "tags.scm"]) {
+            await run("npx", ["--yes", "tree-sitter-cli@0.25.10", "query", path.join(tmpDir, "queries", q), sampleTs], {
+                cwd: path.join(tmpDir, "typescript"),
+            });
+        }
+        await run("npx", ["--yes", "tree-sitter-cli@0.25.10", "query", path.join(tmpDir, "tsx", "queries", "highlights.scm"), sampleTsx], {
+            cwd: path.join(tmpDir, "tsx"),
+        });
+    }
+    finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+}
+
+export const testTreesitter = task({
+    name: "test:treesitter",
+    description: "Compiles the generated Tree-sitter TS/TSX grammars (ABI 15) and runs corpus and query checks.",
+    run: runTestTreesitter,
 });
 
 async function runTestTools() {

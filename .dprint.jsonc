@@ -64,7 +64,10 @@
         "packages/typescript/tsconfig.tsbuildinfo",
         "packages/vscode-typescript/dist/**",
         "packages/vscode-typescript-nightly/dist/**",
-        "packages/typescript/vendor/**"
+        "packages/typescript/vendor/**",
+        "grammars/textmate/**",
+        "grammars/tree-sitter/**",
+        "grammars/ts-parser/parser_generated.ts"
     ],
     // Note: if adding new languages, make sure settings.template.json is updated too.
     "plugins": [
