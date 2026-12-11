@@ -48,6 +48,8 @@ const (
 	tokFlagContextualTypePrefix tokenPropFlag = 1 << iota
 	tokFlagStartOfLHS
 	tokFlagStartOfExprDirect
+	tokFlagExprFastExit
+	tokFlagExprPrimaryContinue
 	tokFlagStartOfTypeDirect
 	tokFlagStartOfStmtDirect
 	tokFlagNotUpdateExpr
@@ -66,10 +68,10 @@ var tokenPropFlags = [ast.KindCount]tokenPropFlag{
 	ast.KindNumericLiteral:                tokFlagStartOfLHS | tokFlagStartOfTypeDirect,
 	ast.KindBigIntLiteral:                 tokFlagStartOfLHS | tokFlagStartOfTypeDirect,
 	ast.KindStringLiteral:                 tokFlagStartOfLHS | tokFlagStartOfTypeDirect,
-	ast.KindNoSubstitutionTemplateLiteral: tokFlagStartOfLHS | tokFlagStartOfTypeDirect,
-	ast.KindTemplateHead:                  tokFlagStartOfLHS | tokFlagStartOfTypeDirect,
-	ast.KindOpenParenToken:                tokFlagStartOfLHS,
-	ast.KindOpenBracketToken:              tokFlagStartOfLHS | tokFlagStartOfTypeDirect,
+	ast.KindNoSubstitutionTemplateLiteral: tokFlagStartOfLHS | tokFlagStartOfTypeDirect | tokFlagExprPrimaryContinue,
+	ast.KindTemplateHead:                  tokFlagStartOfLHS | tokFlagStartOfTypeDirect | tokFlagExprPrimaryContinue,
+	ast.KindOpenParenToken:                tokFlagStartOfLHS | tokFlagExprPrimaryContinue,
+	ast.KindOpenBracketToken:              tokFlagStartOfLHS | tokFlagStartOfTypeDirect | tokFlagExprPrimaryContinue,
 	ast.KindOpenBraceToken:                tokFlagStartOfLHS | tokFlagStartOfTypeDirect | tokFlagStartOfStmtDirect,
 	ast.KindFunctionKeyword:               tokFlagStartOfLHS | tokFlagStartOfStmtDirect,
 	ast.KindClassKeyword:                  tokFlagStartOfLHS | tokFlagStartOfStmtDirect,
@@ -88,18 +90,18 @@ var tokenPropFlags = [ast.KindCount]tokenPropFlag{
 	ast.KindUndefinedKeyword:              tokFlagStartOfTypeDirect,
 	ast.KindTypeOfKeyword:                 tokFlagStartOfTypeDirect | tokFlagNotUpdateExpr | tokFlagStartOfExprDirect,
 	ast.KindNeverKeyword:                  tokFlagStartOfTypeDirect,
-	ast.KindLessThanToken:                 tokFlagStartOfTypeDirect | tokFlagStartOfExprDirect,
+	ast.KindLessThanToken:                 tokFlagStartOfTypeDirect | tokFlagStartOfExprDirect | tokFlagExprPrimaryContinue,
 	ast.KindBarToken:                      tokFlagStartOfTypeDirect,
 	ast.KindAmpersandToken:                tokFlagStartOfTypeDirect,
 	ast.KindObjectKeyword:                 tokFlagStartOfTypeDirect,
 	ast.KindAsteriskToken:                 tokFlagStartOfTypeDirect,
 	ast.KindQuestionToken:                 tokFlagStartOfTypeDirect,
-	ast.KindExclamationToken:              tokFlagStartOfTypeDirect | tokFlagNotUpdateExpr | tokFlagStartOfExprDirect,
+	ast.KindExclamationToken:              tokFlagStartOfTypeDirect | tokFlagNotUpdateExpr | tokFlagStartOfExprDirect | tokFlagExprPrimaryContinue,
 	ast.KindDotDotDotToken:                tokFlagStartOfTypeDirect,
 	ast.KindImportKeyword:                 tokFlagStartOfTypeDirect,
 	ast.KindAssertsKeyword:                tokFlagStartOfTypeDirect,
 	ast.KindAtToken:                       tokFlagStartOfStmtDirect | tokFlagStartOfExprDirect,
-	ast.KindSemicolonToken:                tokFlagStartOfStmtDirect,
+	ast.KindSemicolonToken:                tokFlagStartOfStmtDirect | tokFlagExprFastExit,
 	ast.KindVarKeyword:                    tokFlagStartOfStmtDirect,
 	ast.KindLetKeyword:                    tokFlagStartOfStmtDirect,
 	ast.KindUsingKeyword:                  tokFlagStartOfStmtDirect,
@@ -132,10 +134,19 @@ var tokenPropFlags = [ast.KindCount]tokenPropFlag{
 	ast.KindTildeToken:                    tokFlagNotUpdateExpr | tokFlagStartOfExprDirect,
 	ast.KindDeleteKeyword:                 tokFlagNotUpdateExpr | tokFlagStartOfExprDirect,
 	ast.KindAwaitKeyword:                  tokFlagNotUpdateExpr | tokFlagStartOfExprDirect,
-	ast.KindPlusPlusToken:                 tokFlagStartOfExprDirect,
-	ast.KindMinusMinusToken:               tokFlagStartOfExprDirect,
+	ast.KindPlusPlusToken:                 tokFlagStartOfExprDirect | tokFlagExprPrimaryContinue,
+	ast.KindMinusMinusToken:               tokFlagStartOfExprDirect | tokFlagExprPrimaryContinue,
 	ast.KindYieldKeyword:                  tokFlagStartOfExprDirect,
 	ast.KindPrivateIdentifier:             tokFlagStartOfExprDirect,
+	ast.KindCommaToken:                    tokFlagExprFastExit,
+	ast.KindCloseParenToken:               tokFlagExprFastExit,
+	ast.KindCloseBraceToken:               tokFlagExprFastExit,
+	ast.KindCloseBracketToken:             tokFlagExprFastExit,
+	ast.KindColonToken:                    tokFlagExprFastExit,
+	ast.KindDotToken:                      tokFlagExprPrimaryContinue,
+	ast.KindQuestionDotToken:              tokFlagExprPrimaryContinue,
+	ast.KindLessThanLessThanToken:         tokFlagExprPrimaryContinue,
+	ast.KindAsteriskAsteriskToken:         tokFlagExprPrimaryContinue,
 }
 
 var parsingContextTerminatorMask = [ast.KindCount]uint32{
@@ -3849,7 +3860,27 @@ func (p *Parser) parseConditionalExpressionRest(leftOperand *ast.Expression, pos
 
 func (p *Parser) parseBinaryExpressionOrHigher(precedence ast.OperatorPrecedence) *ast.Expression {
 	pos := p.nodePos()
-	leftOperand := p.parseUnaryExpressionOrHigher()
+	var leftOperand *ast.Expression
+	if p.token == ast.KindIdentifier {
+		leftOperand = p.parseIdentifier()
+		flags := tokenPropFlags[p.token]
+		if flags&tokFlagExprFastExit != 0 {
+			return leftOperand
+		}
+		if flags&tokFlagExprPrimaryContinue != 0 {
+			leftOperand = p.parseCallExpressionRest(pos, leftOperand)
+			if (p.token == ast.KindPlusPlusToken || p.token == ast.KindMinusMinusToken) && !p.hasPrecedingLineBreak() {
+				operator := p.token
+				p.nextToken()
+				leftOperand = p.finishNode(p.factory.NewPostfixUnaryExpression(leftOperand, operator), pos)
+			}
+			if p.token == ast.KindAsteriskAsteriskToken {
+				leftOperand = p.parseBinaryExpressionRest(ast.GetBinaryOperatorPrecedence(p.token), leftOperand, pos)
+			}
+		}
+	} else {
+		leftOperand = p.parseUnaryExpressionOrHigher()
+	}
 	return p.parseBinaryExpressionRest(precedence, leftOperand, pos)
 }
 

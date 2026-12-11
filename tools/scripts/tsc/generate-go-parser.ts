@@ -516,6 +516,44 @@ function analyzeTables(spec: ParserSpec): TableAnalysis {
         }
     }
 
+    // Expression fast-path flags for parseBinaryExpressionOrHigher:
+    // - tokFlagExprFastExit: delimiters that cannot continue an expression or binary operator.
+    // - tokFlagExprPrimaryContinue: tokens that can continue a primary Identifier
+    //   (member/call/tagged-template/type-arg/non-null/postfix-update/exponentiation).
+    const binaryOps = new Set<string>();
+    for (const level of spec.precedence.levels) {
+        for (const op of level.operators) {
+            binaryOps.add(typeof op === "string" ? op : op.kind);
+        }
+    }
+    const exprFastExitTokens = [
+        "CommaToken",
+        "CloseParenToken",
+        "SemicolonToken",
+        "CloseBraceToken",
+        "CloseBracketToken",
+        "ColonToken",
+    ];
+    for (const t of exprFastExitTokens) {
+        if (binaryOps.has(t)) throw new Error(`Fast-exit token ${t} is a binary operator in precedence.tsg`);
+        addFlag(t, "tokFlagExprFastExit");
+    }
+    const exprPrimaryContinueTokens = [
+        "DotToken",
+        "QuestionDotToken",
+        "OpenBracketToken",
+        "OpenParenToken",
+        "NoSubstitutionTemplateLiteral",
+        "TemplateHead",
+        "LessThanToken",
+        "LessThanLessThanToken",
+        "ExclamationToken",
+        "PlusPlusToken",
+        "MinusMinusToken",
+        "AsteriskAsteriskToken",
+    ];
+    for (const t of exprPrimaryContinueTokens) addFlag(t, "tokFlagExprPrimaryContinue");
+
     return {
         terminatorTokenBits,
         negatedTerminatorContexts,
@@ -554,6 +592,8 @@ function generateTables(w: CodeWriter, spec: ParserSpec, tables: TableAnalysis) 
     w.write("tokFlagContextualTypePrefix tokenPropFlag = 1 << iota");
     w.write("tokFlagStartOfLHS");
     w.write("tokFlagStartOfExprDirect");
+    w.write("tokFlagExprFastExit");
+    w.write("tokFlagExprPrimaryContinue");
     w.write("tokFlagStartOfTypeDirect");
     w.write("tokFlagStartOfStmtDirect");
     w.write("tokFlagNotUpdateExpr");
@@ -1281,7 +1321,59 @@ function emitSteps(w: CodeWriter, steps: Step[], prod: ProductionSpec) {
     emitStepList(steps);
 }
 
+function generateSpecializedHotProduction(w: CodeWriter, name: string): boolean {
+    if (name === "BinaryExpressionOrHigher") {
+        // Fast path for Identifier operands: skips Unary -> Update -> LHS -> Member -> Primary
+        // when the following token is a clear delimiter or binary operator.
+        w.write("func (p *Parser) parseBinaryExpressionOrHigher(precedence ast.OperatorPrecedence) *ast.Expression {");
+        w.push();
+        w.write("pos := p.nodePos()");
+        w.write("var leftOperand *ast.Expression");
+        w.write("if p.token == ast.KindIdentifier {");
+        w.push();
+        w.write("leftOperand = p.parseIdentifier()");
+        w.write("flags := tokenPropFlags[p.token]");
+        w.write("if flags&tokFlagExprFastExit != 0 {");
+        w.push();
+        w.write("return leftOperand");
+        w.pop();
+        w.write("}");
+        w.write("if flags&tokFlagExprPrimaryContinue != 0 {");
+        w.push();
+        w.write("leftOperand = p.parseCallExpressionRest(pos, leftOperand)");
+        w.write("if (p.token == ast.KindPlusPlusToken || p.token == ast.KindMinusMinusToken) && !p.hasPrecedingLineBreak() {");
+        w.push();
+        w.write("operator := p.token");
+        w.write("p.nextToken()");
+        w.write("leftOperand = p.finishNode(p.factory.NewPostfixUnaryExpression(leftOperand, operator), pos)");
+        w.pop();
+        w.write("}");
+        w.write("if p.token == ast.KindAsteriskAsteriskToken {");
+        w.push();
+        w.write("leftOperand = p.parseBinaryExpressionRest(ast.GetBinaryOperatorPrecedence(p.token), leftOperand, pos)");
+        w.pop();
+        w.write("}");
+        w.pop();
+        w.write("}");
+        w.pop();
+        w.write("} else {");
+        w.push();
+        w.write("leftOperand = p.parseUnaryExpressionOrHigher()");
+        w.pop();
+        w.write("}");
+        w.write("return p.parseBinaryExpressionRest(precedence, leftOperand, pos)");
+        w.pop();
+        w.write("}");
+        w.write();
+        return true;
+    }
+    return false;
+}
+
 function generateProduction(w: CodeWriter, name: string, prod: ProductionSpec) {
+    if (generateSpecializedHotProduction(w, name)) {
+        return;
+    }
     const goName = deriveCamelMethodName(name);
     const params = (prod.params ?? []).map(p => `${p.name} ${emitGoType(p.type)}`).join(", ");
     const hasPosParam = (prod.params ?? []).some(p => p.name === "pos");
