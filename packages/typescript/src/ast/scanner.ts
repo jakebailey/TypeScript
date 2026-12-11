@@ -10,6 +10,20 @@ import type {
     JsxTokenSyntaxKind,
     KeywordSyntaxKind,
 } from "./ast.ts";
+import {
+    charCodeToRegExpFlag,
+    lookupJSDocSingleCharToken,
+    lookupSingleCharEscape,
+    reScanGreaterThanToken,
+    scanJsxDelimiter,
+    scanPunctuationToken,
+    textToKeyword,
+    textToKeywordObj,
+    textToToken,
+    tokenStrings,
+} from "./scannerTables.generated.ts";
+
+export { textToKeywordObj };
 
 export type JSDocTokenKind = SyntaxKind.EndOfFile | SyntaxKind.WhitespaceTrivia | SyntaxKind.AtToken | SyntaxKind.NewLineTrivia | SyntaxKind.AsteriskToken | SyntaxKind.OpenBraceToken | SyntaxKind.CloseBraceToken | SyntaxKind.LessThanToken | SyntaxKind.GreaterThanToken | SyntaxKind.OpenBracketToken | SyntaxKind.CloseBracketToken | SyntaxKind.OpenParenToken | SyntaxKind.CloseParenToken | SyntaxKind.EqualsToken | SyntaxKind.CommaToken | SyntaxKind.DotToken | SyntaxKind.Identifier | SyntaxKind.BacktickToken | SyntaxKind.HashToken | SyntaxKind.Unknown | KeywordSyntaxKind;
 
@@ -88,176 +102,10 @@ export interface Scanner {
     tryScan<T>(callback: () => T): T;
 }
 
-export const textToKeywordObj: Record<string, KeywordSyntaxKind> = {
-    abstract: SyntaxKind.AbstractKeyword,
-    accessor: SyntaxKind.AccessorKeyword,
-    any: SyntaxKind.AnyKeyword,
-    as: SyntaxKind.AsKeyword,
-    asserts: SyntaxKind.AssertsKeyword,
-    assert: SyntaxKind.AssertKeyword,
-    bigint: SyntaxKind.BigIntKeyword,
-    boolean: SyntaxKind.BooleanKeyword,
-    break: SyntaxKind.BreakKeyword,
-    case: SyntaxKind.CaseKeyword,
-    catch: SyntaxKind.CatchKeyword,
-    class: SyntaxKind.ClassKeyword,
-    continue: SyntaxKind.ContinueKeyword,
-    const: SyntaxKind.ConstKeyword,
-    ["" + "constructor"]: SyntaxKind.ConstructorKeyword,
-    debugger: SyntaxKind.DebuggerKeyword,
-    declare: SyntaxKind.DeclareKeyword,
-    default: SyntaxKind.DefaultKeyword,
-    defer: SyntaxKind.DeferKeyword,
-    delete: SyntaxKind.DeleteKeyword,
-    do: SyntaxKind.DoKeyword,
-    else: SyntaxKind.ElseKeyword,
-    enum: SyntaxKind.EnumKeyword,
-    export: SyntaxKind.ExportKeyword,
-    extends: SyntaxKind.ExtendsKeyword,
-    false: SyntaxKind.FalseKeyword,
-    finally: SyntaxKind.FinallyKeyword,
-    for: SyntaxKind.ForKeyword,
-    from: SyntaxKind.FromKeyword,
-    function: SyntaxKind.FunctionKeyword,
-    get: SyntaxKind.GetKeyword,
-    if: SyntaxKind.IfKeyword,
-    implements: SyntaxKind.ImplementsKeyword,
-    import: SyntaxKind.ImportKeyword,
-    in: SyntaxKind.InKeyword,
-    infer: SyntaxKind.InferKeyword,
-    instanceof: SyntaxKind.InstanceOfKeyword,
-    interface: SyntaxKind.InterfaceKeyword,
-    intrinsic: SyntaxKind.IntrinsicKeyword,
-    is: SyntaxKind.IsKeyword,
-    keyof: SyntaxKind.KeyOfKeyword,
-    let: SyntaxKind.LetKeyword,
-    module: SyntaxKind.ModuleKeyword,
-    namespace: SyntaxKind.NamespaceKeyword,
-    never: SyntaxKind.NeverKeyword,
-    new: SyntaxKind.NewKeyword,
-    null: SyntaxKind.NullKeyword,
-    number: SyntaxKind.NumberKeyword,
-    object: SyntaxKind.ObjectKeyword,
-    package: SyntaxKind.PackageKeyword,
-    private: SyntaxKind.PrivateKeyword,
-    protected: SyntaxKind.ProtectedKeyword,
-    public: SyntaxKind.PublicKeyword,
-    override: SyntaxKind.OverrideKeyword,
-    out: SyntaxKind.OutKeyword,
-    readonly: SyntaxKind.ReadonlyKeyword,
-    require: SyntaxKind.RequireKeyword,
-    global: SyntaxKind.GlobalKeyword,
-    return: SyntaxKind.ReturnKeyword,
-    satisfies: SyntaxKind.SatisfiesKeyword,
-    set: SyntaxKind.SetKeyword,
-    source: SyntaxKind.SourceKeyword,
-    static: SyntaxKind.StaticKeyword,
-    string: SyntaxKind.StringKeyword,
-    super: SyntaxKind.SuperKeyword,
-    switch: SyntaxKind.SwitchKeyword,
-    symbol: SyntaxKind.SymbolKeyword,
-    this: SyntaxKind.ThisKeyword,
-    throw: SyntaxKind.ThrowKeyword,
-    true: SyntaxKind.TrueKeyword,
-    try: SyntaxKind.TryKeyword,
-    type: SyntaxKind.TypeKeyword,
-    typeof: SyntaxKind.TypeOfKeyword,
-    undefined: SyntaxKind.UndefinedKeyword,
-    unique: SyntaxKind.UniqueKeyword,
-    unknown: SyntaxKind.UnknownKeyword,
-    using: SyntaxKind.UsingKeyword,
-    var: SyntaxKind.VarKeyword,
-    void: SyntaxKind.VoidKeyword,
-    while: SyntaxKind.WhileKeyword,
-    with: SyntaxKind.WithKeyword,
-    yield: SyntaxKind.YieldKeyword,
-    async: SyntaxKind.AsyncKeyword,
-    await: SyntaxKind.AwaitKeyword,
-    of: SyntaxKind.OfKeyword,
-};
-
-const textToKeyword = new Map(Object.entries(textToKeywordObj));
-
 /** Returns the keyword represented by an identifier's decoded text, if any. */
 export function identifierToKeywordKind(node: Identifier): KeywordSyntaxKind | undefined {
     return textToKeyword.get(node.text);
 }
-
-const textToToken = new Map(Object.entries({
-    ...textToKeywordObj,
-    "{": SyntaxKind.OpenBraceToken,
-    "}": SyntaxKind.CloseBraceToken,
-    "(": SyntaxKind.OpenParenToken,
-    ")": SyntaxKind.CloseParenToken,
-    "[": SyntaxKind.OpenBracketToken,
-    "]": SyntaxKind.CloseBracketToken,
-    ".": SyntaxKind.DotToken,
-    "...": SyntaxKind.DotDotDotToken,
-    ";": SyntaxKind.SemicolonToken,
-    ",": SyntaxKind.CommaToken,
-    "<": SyntaxKind.LessThanToken,
-    ">": SyntaxKind.GreaterThanToken,
-    "<=": SyntaxKind.LessThanEqualsToken,
-    ">=": SyntaxKind.GreaterThanEqualsToken,
-    "==": SyntaxKind.EqualsEqualsToken,
-    "!=": SyntaxKind.ExclamationEqualsToken,
-    "===": SyntaxKind.EqualsEqualsEqualsToken,
-    "!==": SyntaxKind.ExclamationEqualsEqualsToken,
-    "=>": SyntaxKind.EqualsGreaterThanToken,
-    "+": SyntaxKind.PlusToken,
-    "-": SyntaxKind.MinusToken,
-    "**": SyntaxKind.AsteriskAsteriskToken,
-    "*": SyntaxKind.AsteriskToken,
-    "/": SyntaxKind.SlashToken,
-    "%": SyntaxKind.PercentToken,
-    "++": SyntaxKind.PlusPlusToken,
-    "--": SyntaxKind.MinusMinusToken,
-    "<<": SyntaxKind.LessThanLessThanToken,
-    "</": SyntaxKind.LessThanSlashToken,
-    ">>": SyntaxKind.GreaterThanGreaterThanToken,
-    ">>>": SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
-    "&": SyntaxKind.AmpersandToken,
-    "|": SyntaxKind.BarToken,
-    "^": SyntaxKind.CaretToken,
-    "!": SyntaxKind.ExclamationToken,
-    "~": SyntaxKind.TildeToken,
-    "&&": SyntaxKind.AmpersandAmpersandToken,
-    "||": SyntaxKind.BarBarToken,
-    "?": SyntaxKind.QuestionToken,
-    "??": SyntaxKind.QuestionQuestionToken,
-    "?.": SyntaxKind.QuestionDotToken,
-    ":": SyntaxKind.ColonToken,
-    "=": SyntaxKind.EqualsToken,
-    "+=": SyntaxKind.PlusEqualsToken,
-    "-=": SyntaxKind.MinusEqualsToken,
-    "*=": SyntaxKind.AsteriskEqualsToken,
-    "**=": SyntaxKind.AsteriskAsteriskEqualsToken,
-    "/=": SyntaxKind.SlashEqualsToken,
-    "%=": SyntaxKind.PercentEqualsToken,
-    "<<=": SyntaxKind.LessThanLessThanEqualsToken,
-    ">>=": SyntaxKind.GreaterThanGreaterThanEqualsToken,
-    ">>>=": SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
-    "&=": SyntaxKind.AmpersandEqualsToken,
-    "|=": SyntaxKind.BarEqualsToken,
-    "^=": SyntaxKind.CaretEqualsToken,
-    "||=": SyntaxKind.BarBarEqualsToken,
-    "&&=": SyntaxKind.AmpersandAmpersandEqualsToken,
-    "??=": SyntaxKind.QuestionQuestionEqualsToken,
-    "@": SyntaxKind.AtToken,
-    "#": SyntaxKind.HashToken,
-    "`": SyntaxKind.BacktickToken,
-} as Record<string, SyntaxKind>));
-
-const charCodeToRegExpFlag = new Map<number, RegularExpressionFlags>([
-    [CharacterCodes.d, RegularExpressionFlags.HasIndices],
-    [CharacterCodes.g, RegularExpressionFlags.Global],
-    [CharacterCodes.i, RegularExpressionFlags.IgnoreCase],
-    [CharacterCodes.m, RegularExpressionFlags.Multiline],
-    [CharacterCodes.s, RegularExpressionFlags.DotAll],
-    [CharacterCodes.u, RegularExpressionFlags.Unicode],
-    [CharacterCodes.v, RegularExpressionFlags.UnicodeSets],
-    [CharacterCodes.y, RegularExpressionFlags.Sticky],
-]);
 
 /**
  * Generated by scripts/regenerate-unicode-identifier-parts.mjs on node v22.1.0 with unicode 15.1
@@ -346,16 +194,6 @@ export function isUnicodeIdentifierStart(code: number): boolean {
 function isUnicodeIdentifierPart(code: number): boolean {
     return lookupInUnicodeMap(code, unicodeESNextIdentifierPart);
 }
-
-function makeReverseMap<T>(source: Map<T, number>): T[] {
-    const result: T[] = [];
-    source.forEach((value, name) => {
-        result[value] = name;
-    });
-    return result;
-}
-
-const tokenStrings = makeReverseMap(textToToken);
 
 export function tokenToString(t: SyntaxKind): string | undefined {
     return tokenStrings[t];
@@ -1266,6 +1104,10 @@ export function createScanner(
         }
         const ch = charCodeUnchecked(pos);
         pos++;
+        const singleEscape = lookupSingleCharEscape(ch);
+        if (singleEscape !== undefined) {
+            return singleEscape;
+        }
         switch (ch) {
             case CharacterCodes._0:
                 if (pos >= end || !isDigit(charCodeUnchecked(pos))) {
@@ -1299,22 +1141,6 @@ export function createScanner(
                     return String.fromCharCode(ch);
                 }
                 return text.substring(start, pos);
-            case CharacterCodes.b:
-                return "\b";
-            case CharacterCodes.t:
-                return "\t";
-            case CharacterCodes.n:
-                return "\n";
-            case CharacterCodes.v:
-                return "\v";
-            case CharacterCodes.f:
-                return "\f";
-            case CharacterCodes.r:
-                return "\r";
-            case CharacterCodes.singleQuote:
-                return "'";
-            case CharacterCodes.doubleQuote:
-                return '"';
             case CharacterCodes.u:
                 if (pos < end && charCodeUnchecked(pos) === CharacterCodes.openBrace) {
                     pos -= 2;
@@ -1595,57 +1421,18 @@ export function createScanner(
                         }
                         return token = SyntaxKind.WhitespaceTrivia;
                     }
-                case CharacterCodes.exclamation:
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        if (charCodeUnchecked(pos + 2) === CharacterCodes.equals) {
-                            return pos += 3, token = SyntaxKind.ExclamationEqualsEqualsToken;
-                        }
-                        return pos += 2, token = SyntaxKind.ExclamationEqualsToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.ExclamationToken;
                 case CharacterCodes.doubleQuote:
                 case CharacterCodes.singleQuote:
                     tokenValue = scanString();
                     return token = SyntaxKind.StringLiteral;
                 case CharacterCodes.backtick:
                     return token = scanTemplateAndSetTokenValue(/*shouldEmitInvalidEscapeError*/ false);
-                case CharacterCodes.percent:
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.PercentEqualsToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.PercentToken;
-                case CharacterCodes.ampersand:
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.ampersand) {
-                        if (charCodeUnchecked(pos + 2) === CharacterCodes.equals) {
-                            return pos += 3, token = SyntaxKind.AmpersandAmpersandEqualsToken;
-                        }
-                        return pos += 2, token = SyntaxKind.AmpersandAmpersandToken;
-                    }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.AmpersandEqualsToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.AmpersandToken;
-                case CharacterCodes.openParen:
-                    pos++;
-                    return token = SyntaxKind.OpenParenToken;
-                case CharacterCodes.closeParen:
-                    pos++;
-                    return token = SyntaxKind.CloseParenToken;
-                case CharacterCodes.asterisk:
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.AsteriskEqualsToken;
-                    }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.asterisk) {
-                        if (charCodeUnchecked(pos + 2) === CharacterCodes.equals) {
-                            return pos += 3, token = SyntaxKind.AsteriskAsteriskEqualsToken;
-                        }
-                        return pos += 2, token = SyntaxKind.AsteriskAsteriskToken;
-                    }
-                    pos++;
+                case CharacterCodes.asterisk: {
+                    const punct = scanPunctuationToken(text, pos, ch);
+                    pos += punct >> 16;
+                    const kind = (punct & 0xFFFF) as SyntaxKind;
                     if (
+                        kind === SyntaxKind.AsteriskToken &&
                         skipJsDocLeadingAsterisks &&
                         (tokenFlags & TokenFlags.PrecedingJSDocLeadingAsterisks) === 0 &&
                         (tokenFlags & TokenFlags.PrecedingLineBreak)
@@ -1653,38 +1440,17 @@ export function createScanner(
                         tokenFlags |= TokenFlags.PrecedingJSDocLeadingAsterisks;
                         continue;
                     }
-                    return token = SyntaxKind.AsteriskToken;
-                case CharacterCodes.plus:
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.plus) {
-                        return pos += 2, token = SyntaxKind.PlusPlusToken;
-                    }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.PlusEqualsToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.PlusToken;
-                case CharacterCodes.comma:
-                    pos++;
-                    return token = SyntaxKind.CommaToken;
-                case CharacterCodes.minus:
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.minus) {
-                        return pos += 2, token = SyntaxKind.MinusMinusToken;
-                    }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.MinusEqualsToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.MinusToken;
-                case CharacterCodes.dot:
+                    return token = kind;
+                }
+                case CharacterCodes.dot: {
                     if (isDigit(charCodeUnchecked(pos + 1))) {
                         scanNumber();
                         return token = SyntaxKind.NumericLiteral;
                     }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.dot && charCodeUnchecked(pos + 2) === CharacterCodes.dot) {
-                        return pos += 3, token = SyntaxKind.DotDotDotToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.DotToken;
+                    const punct = scanPunctuationToken(text, pos, ch);
+                    pos += punct >> 16;
+                    return token = (punct & 0xFFFF) as SyntaxKind;
+                }
                 case CharacterCodes.slash:
                     // Single-line comment
                     if (charCodeUnchecked(pos + 1) === CharacterCodes.slash) {
@@ -1753,12 +1519,11 @@ export function createScanner(
                         }
                     }
 
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.SlashEqualsToken;
+                    {
+                        const punct = scanPunctuationToken(text, pos, ch);
+                        pos += punct >> 16;
+                        return token = (punct & 0xFFFF) as SyntaxKind;
                     }
-
-                    pos++;
-                    return token = SyntaxKind.SlashToken;
 
                 case CharacterCodes._0:
                     if (pos + 2 < end && (charCodeUnchecked(pos + 1) === CharacterCodes.X || charCodeUnchecked(pos + 1) === CharacterCodes.x)) {
@@ -1802,13 +1567,7 @@ export function createScanner(
                 case CharacterCodes._8:
                 case CharacterCodes._9:
                     return token = scanNumber();
-                case CharacterCodes.colon:
-                    pos++;
-                    return token = SyntaxKind.ColonToken;
-                case CharacterCodes.semicolon:
-                    pos++;
-                    return token = SyntaxKind.SemicolonToken;
-                case CharacterCodes.lessThan:
+                case CharacterCodes.lessThan: {
                     if (isConflictMarkerTrivia(text, pos)) {
                         pos = scanConflictMarkerTrivia(text, pos);
                         if (skipTrivia) {
@@ -1817,16 +1576,6 @@ export function createScanner(
                         else {
                             return token = SyntaxKind.ConflictMarkerTrivia;
                         }
-                    }
-
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.lessThan) {
-                        if (charCodeUnchecked(pos + 2) === CharacterCodes.equals) {
-                            return pos += 3, token = SyntaxKind.LessThanLessThanEqualsToken;
-                        }
-                        return pos += 2, token = SyntaxKind.LessThanLessThanToken;
-                    }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.LessThanEqualsToken;
                     }
                     if (
                         languageVariant === LanguageVariant.JSX &&
@@ -1835,9 +1584,11 @@ export function createScanner(
                     ) {
                         return pos += 2, token = SyntaxKind.LessThanSlashToken;
                     }
-                    pos++;
-                    return token = SyntaxKind.LessThanToken;
-                case CharacterCodes.equals:
+                    const punct = scanPunctuationToken(text, pos, ch);
+                    pos += punct >> 16;
+                    return token = (punct & 0xFFFF) as SyntaxKind;
+                }
+                case CharacterCodes.equals: {
                     if (isConflictMarkerTrivia(text, pos)) {
                         pos = scanConflictMarkerTrivia(text, pos);
                         if (skipTrivia) {
@@ -1847,18 +1598,10 @@ export function createScanner(
                             return token = SyntaxKind.ConflictMarkerTrivia;
                         }
                     }
-
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        if (charCodeUnchecked(pos + 2) === CharacterCodes.equals) {
-                            return pos += 3, token = SyntaxKind.EqualsEqualsEqualsToken;
-                        }
-                        return pos += 2, token = SyntaxKind.EqualsEqualsToken;
-                    }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.greaterThan) {
-                        return pos += 2, token = SyntaxKind.EqualsGreaterThanToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.EqualsToken;
+                    const punct = scanPunctuationToken(text, pos, ch);
+                    pos += punct >> 16;
+                    return token = (punct & 0xFFFF) as SyntaxKind;
+                }
                 case CharacterCodes.greaterThan:
                     if (isConflictMarkerTrivia(text, pos)) {
                         pos = scanConflictMarkerTrivia(text, pos);
@@ -1872,34 +1615,7 @@ export function createScanner(
 
                     pos++;
                     return token = SyntaxKind.GreaterThanToken;
-                case CharacterCodes.question:
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.dot && !isDigit(charCodeUnchecked(pos + 2))) {
-                        return pos += 2, token = SyntaxKind.QuestionDotToken;
-                    }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.question) {
-                        if (charCodeUnchecked(pos + 2) === CharacterCodes.equals) {
-                            return pos += 3, token = SyntaxKind.QuestionQuestionEqualsToken;
-                        }
-                        return pos += 2, token = SyntaxKind.QuestionQuestionToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.QuestionToken;
-                case CharacterCodes.openBracket:
-                    pos++;
-                    return token = SyntaxKind.OpenBracketToken;
-                case CharacterCodes.closeBracket:
-                    pos++;
-                    return token = SyntaxKind.CloseBracketToken;
-                case CharacterCodes.caret:
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.CaretEqualsToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.CaretToken;
-                case CharacterCodes.openBrace:
-                    pos++;
-                    return token = SyntaxKind.OpenBraceToken;
-                case CharacterCodes.bar:
+                case CharacterCodes.bar: {
                     if (isConflictMarkerTrivia(text, pos)) {
                         pos = scanConflictMarkerTrivia(text, pos);
                         if (skipTrivia) {
@@ -1909,27 +1625,10 @@ export function createScanner(
                             return token = SyntaxKind.ConflictMarkerTrivia;
                         }
                     }
-
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.bar) {
-                        if (charCodeUnchecked(pos + 2) === CharacterCodes.equals) {
-                            return pos += 3, token = SyntaxKind.BarBarEqualsToken;
-                        }
-                        return pos += 2, token = SyntaxKind.BarBarToken;
-                    }
-                    if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                        return pos += 2, token = SyntaxKind.BarEqualsToken;
-                    }
-                    pos++;
-                    return token = SyntaxKind.BarToken;
-                case CharacterCodes.closeBrace:
-                    pos++;
-                    return token = SyntaxKind.CloseBraceToken;
-                case CharacterCodes.tilde:
-                    pos++;
-                    return token = SyntaxKind.TildeToken;
-                case CharacterCodes.at:
-                    pos++;
-                    return token = SyntaxKind.AtToken;
+                    const punct = scanPunctuationToken(text, pos, ch);
+                    pos += punct >> 16;
+                    return token = (punct & 0xFFFF) as SyntaxKind;
+                }
                 case CharacterCodes.backslash: {
                     const extendedCookedChar = peekExtendedUnicodeEscape();
                     if (extendedCookedChar >= 0 && isIdentifierStart(extendedCookedChar)) {
@@ -1987,6 +1686,11 @@ export function createScanner(
                     pos = end;
                     return token = SyntaxKind.NonTextFileMarkerTrivia;
                 default: {
+                    const punct = scanPunctuationToken(text, pos, ch);
+                    if (punct !== 0) {
+                        pos += punct >> 16;
+                        return token = (punct & 0xFFFF) as SyntaxKind;
+                    }
                     const identifierKind = scanIdentifier(ch);
                     if (identifierKind) {
                         return token = identifierKind;
@@ -2035,22 +1739,10 @@ export function createScanner(
 
     function reScanGreaterToken(): SyntaxKind {
         if (token === SyntaxKind.GreaterThanToken) {
-            if (charCodeUnchecked(pos) === CharacterCodes.greaterThan) {
-                if (charCodeUnchecked(pos + 1) === CharacterCodes.greaterThan) {
-                    if (charCodeUnchecked(pos + 2) === CharacterCodes.equals) {
-                        return pos += 3, token = SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken;
-                    }
-                    return pos += 2, token = SyntaxKind.GreaterThanGreaterThanGreaterThanToken;
-                }
-                if (charCodeUnchecked(pos + 1) === CharacterCodes.equals) {
-                    return pos += 2, token = SyntaxKind.GreaterThanGreaterThanEqualsToken;
-                }
-                pos++;
-                return token = SyntaxKind.GreaterThanGreaterThanToken;
-            }
-            if (charCodeUnchecked(pos) === CharacterCodes.equals) {
-                pos++;
-                return token = SyntaxKind.GreaterThanEqualsToken;
+            const r = reScanGreaterThanToken(text, pos);
+            if (r !== 0) {
+                pos += r >> 16;
+                return token = (r & 0xFFFF) as SyntaxKind;
             }
         }
         return token;
@@ -2234,18 +1926,10 @@ export function createScanner(
         }
 
         let char = charCodeUnchecked(pos);
-        if (char === CharacterCodes.lessThan) {
-            if (charCodeUnchecked(pos + 1) === CharacterCodes.slash) {
-                pos += 2;
-                return token = SyntaxKind.LessThanSlashToken;
-            }
-            pos++;
-            return token = SyntaxKind.LessThanToken;
-        }
-
-        if (char === CharacterCodes.openBrace) {
-            pos++;
-            return token = SyntaxKind.OpenBraceToken;
+        const delim = scanJsxDelimiter(text, pos, char);
+        if (delim !== 0) {
+            pos += delim >> 16;
+            return token = (delim & 0xFFFF) as JsxTokenSyntaxKind;
         }
 
         let firstNonWhitespace = 0;
@@ -2355,6 +2039,10 @@ export function createScanner(
 
         const ch = codePointUnchecked(pos);
         pos += charSize(ch);
+        const jsdocToken = lookupJSDocSingleCharToken(ch);
+        if (jsdocToken !== undefined) {
+            return token = jsdocToken as JSDocTokenKind;
+        }
         switch (ch) {
             case CharacterCodes.tab:
             case CharacterCodes.verticalTab:
@@ -2364,8 +2052,6 @@ export function createScanner(
                     pos++;
                 }
                 return token = SyntaxKind.WhitespaceTrivia;
-            case CharacterCodes.at:
-                return token = SyntaxKind.AtToken;
             case CharacterCodes.carriageReturn:
                 if (charCodeUnchecked(pos) === CharacterCodes.lineFeed) {
                     pos++;
@@ -2374,34 +2060,6 @@ export function createScanner(
             case CharacterCodes.lineFeed:
                 tokenFlags |= TokenFlags.PrecedingLineBreak;
                 return token = SyntaxKind.NewLineTrivia;
-            case CharacterCodes.asterisk:
-                return token = SyntaxKind.AsteriskToken;
-            case CharacterCodes.openBrace:
-                return token = SyntaxKind.OpenBraceToken;
-            case CharacterCodes.closeBrace:
-                return token = SyntaxKind.CloseBraceToken;
-            case CharacterCodes.openBracket:
-                return token = SyntaxKind.OpenBracketToken;
-            case CharacterCodes.closeBracket:
-                return token = SyntaxKind.CloseBracketToken;
-            case CharacterCodes.openParen:
-                return token = SyntaxKind.OpenParenToken;
-            case CharacterCodes.closeParen:
-                return token = SyntaxKind.CloseParenToken;
-            case CharacterCodes.lessThan:
-                return token = SyntaxKind.LessThanToken;
-            case CharacterCodes.greaterThan:
-                return token = SyntaxKind.GreaterThanToken;
-            case CharacterCodes.equals:
-                return token = SyntaxKind.EqualsToken;
-            case CharacterCodes.comma:
-                return token = SyntaxKind.CommaToken;
-            case CharacterCodes.dot:
-                return token = SyntaxKind.DotToken;
-            case CharacterCodes.backtick:
-                return token = SyntaxKind.BacktickToken;
-            case CharacterCodes.hash:
-                return token = SyntaxKind.HashToken;
             case CharacterCodes.backslash:
                 pos--;
                 {

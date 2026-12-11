@@ -3,7 +3,6 @@ package scanner
 import (
 	"fmt"
 	"iter"
-	"maps"
 	"strconv"
 	"strings"
 	"unicode"
@@ -40,207 +39,6 @@ const (
 )
 
 type ErrorCallback func(diagnostic *diagnostics.Message, start, length int, args ...any)
-
-var textToKeyword = map[string]ast.Kind{
-	"abstract":    ast.KindAbstractKeyword,
-	"accessor":    ast.KindAccessorKeyword,
-	"any":         ast.KindAnyKeyword,
-	"as":          ast.KindAsKeyword,
-	"asserts":     ast.KindAssertsKeyword,
-	"assert":      ast.KindAssertKeyword,
-	"bigint":      ast.KindBigIntKeyword,
-	"boolean":     ast.KindBooleanKeyword,
-	"break":       ast.KindBreakKeyword,
-	"case":        ast.KindCaseKeyword,
-	"catch":       ast.KindCatchKeyword,
-	"class":       ast.KindClassKeyword,
-	"continue":    ast.KindContinueKeyword,
-	"const":       ast.KindConstKeyword,
-	"constructor": ast.KindConstructorKeyword,
-	"debugger":    ast.KindDebuggerKeyword,
-	"declare":     ast.KindDeclareKeyword,
-	"default":     ast.KindDefaultKeyword,
-	"defer":       ast.KindDeferKeyword,
-	"delete":      ast.KindDeleteKeyword,
-	"do":          ast.KindDoKeyword,
-	"else":        ast.KindElseKeyword,
-	"enum":        ast.KindEnumKeyword,
-	"export":      ast.KindExportKeyword,
-	"extends":     ast.KindExtendsKeyword,
-	"false":       ast.KindFalseKeyword,
-	"finally":     ast.KindFinallyKeyword,
-	"for":         ast.KindForKeyword,
-	"from":        ast.KindFromKeyword,
-	"function":    ast.KindFunctionKeyword,
-	"get":         ast.KindGetKeyword,
-	"if":          ast.KindIfKeyword,
-	"implements":  ast.KindImplementsKeyword,
-	"import":      ast.KindImportKeyword,
-	"in":          ast.KindInKeyword,
-	"infer":       ast.KindInferKeyword,
-	"instanceof":  ast.KindInstanceOfKeyword,
-	"interface":   ast.KindInterfaceKeyword,
-	"intrinsic":   ast.KindIntrinsicKeyword,
-	"is":          ast.KindIsKeyword,
-	"keyof":       ast.KindKeyOfKeyword,
-	"let":         ast.KindLetKeyword,
-	"module":      ast.KindModuleKeyword,
-	"namespace":   ast.KindNamespaceKeyword,
-	"never":       ast.KindNeverKeyword,
-	"new":         ast.KindNewKeyword,
-	"null":        ast.KindNullKeyword,
-	"number":      ast.KindNumberKeyword,
-	"object":      ast.KindObjectKeyword,
-	"package":     ast.KindPackageKeyword,
-	"private":     ast.KindPrivateKeyword,
-	"protected":   ast.KindProtectedKeyword,
-	"public":      ast.KindPublicKeyword,
-	"override":    ast.KindOverrideKeyword,
-	"out":         ast.KindOutKeyword,
-	"readonly":    ast.KindReadonlyKeyword,
-	"require":     ast.KindRequireKeyword,
-	"global":      ast.KindGlobalKeyword,
-	"return":      ast.KindReturnKeyword,
-	"satisfies":   ast.KindSatisfiesKeyword,
-	"set":         ast.KindSetKeyword,
-	"source":      ast.KindSourceKeyword,
-	"static":      ast.KindStaticKeyword,
-	"string":      ast.KindStringKeyword,
-	"super":       ast.KindSuperKeyword,
-	"switch":      ast.KindSwitchKeyword,
-	"symbol":      ast.KindSymbolKeyword,
-	"this":        ast.KindThisKeyword,
-	"throw":       ast.KindThrowKeyword,
-	"true":        ast.KindTrueKeyword,
-	"try":         ast.KindTryKeyword,
-	"type":        ast.KindTypeKeyword,
-	"typeof":      ast.KindTypeOfKeyword,
-	"undefined":   ast.KindUndefinedKeyword,
-	"unique":      ast.KindUniqueKeyword,
-	"unknown":     ast.KindUnknownKeyword,
-	"using":       ast.KindUsingKeyword,
-	"var":         ast.KindVarKeyword,
-	"void":        ast.KindVoidKeyword,
-	"while":       ast.KindWhileKeyword,
-	"with":        ast.KindWithKeyword,
-	"yield":       ast.KindYieldKeyword,
-	"async":       ast.KindAsyncKeyword,
-	"await":       ast.KindAwaitKeyword,
-	"of":          ast.KindOfKeyword,
-}
-
-const (
-	minKeywordLength = 2
-	maxKeywordLength = 11
-)
-
-type keywordEntry struct {
-	text string
-	kind ast.Kind
-}
-
-// keywordHashMultiplier gives keywordHash no collisions over textToKeyword. If the keyword set changes,
-// search odd multipliers upwards from 0x9E3779B1 for a new one.
-const keywordHashMultiplier = 0x9E6867BF
-
-// keywordTable is a perfect hash of textToKeyword, indexed by keywordHash, so a lookup is one hash plus one comparison.
-var keywordTable = func() [256]keywordEntry {
-	var table [256]keywordEntry
-	for text, kind := range textToKeyword {
-		if len(text) < minKeywordLength || len(text) > maxKeywordLength || text[0] < 'a' || text[0] > 'z' {
-			panic("keyword " + text + " is outside the bounds checked by lookupKeyword")
-		}
-		entry := &table[keywordHash(text, keywordHashMultiplier)]
-		if entry.text != "" {
-			panic("keywordHashMultiplier collides on " + entry.text + " and " + text)
-		}
-		*entry = keywordEntry{text, kind}
-	}
-	return table
-}()
-
-// keywordHash requires len(s) >= 2.
-func keywordHash(s string, multiplier uint32) uint8 {
-	x := uint32(len(s)) | uint32(s[0])<<8 | uint32(s[1])<<16 | uint32(s[len(s)-1])<<24
-	return uint8((x * multiplier) >> 24)
-}
-
-func lookupKeyword(str string) ast.Kind {
-	if len(str) >= minKeywordLength && len(str) <= maxKeywordLength && str[0] >= 'a' && str[0] <= 'z' {
-		if entry := &keywordTable[keywordHash(str, keywordHashMultiplier)]; entry.text == str {
-			return entry.kind
-		}
-	}
-	return ast.KindUnknown
-}
-
-var textToToken = func() map[string]ast.Kind {
-	m := map[string]ast.Kind{
-		"{":    ast.KindOpenBraceToken,
-		"}":    ast.KindCloseBraceToken,
-		"(":    ast.KindOpenParenToken,
-		")":    ast.KindCloseParenToken,
-		"[":    ast.KindOpenBracketToken,
-		"]":    ast.KindCloseBracketToken,
-		".":    ast.KindDotToken,
-		"...":  ast.KindDotDotDotToken,
-		";":    ast.KindSemicolonToken,
-		",":    ast.KindCommaToken,
-		"<":    ast.KindLessThanToken,
-		">":    ast.KindGreaterThanToken,
-		"<=":   ast.KindLessThanEqualsToken,
-		">=":   ast.KindGreaterThanEqualsToken,
-		"==":   ast.KindEqualsEqualsToken,
-		"!=":   ast.KindExclamationEqualsToken,
-		"===":  ast.KindEqualsEqualsEqualsToken,
-		"!==":  ast.KindExclamationEqualsEqualsToken,
-		"=>":   ast.KindEqualsGreaterThanToken,
-		"+":    ast.KindPlusToken,
-		"-":    ast.KindMinusToken,
-		"**":   ast.KindAsteriskAsteriskToken,
-		"*":    ast.KindAsteriskToken,
-		"/":    ast.KindSlashToken,
-		"%":    ast.KindPercentToken,
-		"++":   ast.KindPlusPlusToken,
-		"--":   ast.KindMinusMinusToken,
-		"<<":   ast.KindLessThanLessThanToken,
-		"</":   ast.KindLessThanSlashToken,
-		">>":   ast.KindGreaterThanGreaterThanToken,
-		">>>":  ast.KindGreaterThanGreaterThanGreaterThanToken,
-		"&":    ast.KindAmpersandToken,
-		"|":    ast.KindBarToken,
-		"^":    ast.KindCaretToken,
-		"!":    ast.KindExclamationToken,
-		"~":    ast.KindTildeToken,
-		"&&":   ast.KindAmpersandAmpersandToken,
-		"||":   ast.KindBarBarToken,
-		"?":    ast.KindQuestionToken,
-		"??":   ast.KindQuestionQuestionToken,
-		"?.":   ast.KindQuestionDotToken,
-		":":    ast.KindColonToken,
-		"=":    ast.KindEqualsToken,
-		"+=":   ast.KindPlusEqualsToken,
-		"-=":   ast.KindMinusEqualsToken,
-		"*=":   ast.KindAsteriskEqualsToken,
-		"**=":  ast.KindAsteriskAsteriskEqualsToken,
-		"/=":   ast.KindSlashEqualsToken,
-		"%=":   ast.KindPercentEqualsToken,
-		"<<=":  ast.KindLessThanLessThanEqualsToken,
-		">>=":  ast.KindGreaterThanGreaterThanEqualsToken,
-		">>>=": ast.KindGreaterThanGreaterThanGreaterThanEqualsToken,
-		"&=":   ast.KindAmpersandEqualsToken,
-		"|=":   ast.KindBarEqualsToken,
-		"^=":   ast.KindCaretEqualsToken,
-		"||=":  ast.KindBarBarEqualsToken,
-		"&&=":  ast.KindAmpersandAmpersandEqualsToken,
-		"??=":  ast.KindQuestionQuestionEqualsToken,
-		"@":    ast.KindAtToken,
-		"#":    ast.KindHashToken,
-		"`":    ast.KindBacktickToken,
-	}
-	maps.Copy(m, textToKeyword)
-	return m
-}()
 
 type ScannerState struct {
 	pos                       int            // Current position in text (and ending position of current token)
@@ -564,55 +362,13 @@ func (s *Scanner) Scan() ast.Kind {
 				s.pos++
 			}
 			s.token = ast.KindNewLineTrivia
-		case '!':
-			if s.charAt(1) == '=' {
-				if s.charAt(2) == '=' {
-					s.pos += 3
-					s.token = ast.KindExclamationEqualsEqualsToken
-				} else {
-					s.pos += 2
-					s.token = ast.KindExclamationEqualsToken
-				}
-			} else {
-				s.pos++
-				s.token = ast.KindExclamationToken
-			}
+		case '!', '%', '&', '(', ')', '+', ',', '-', ':', ';', '?', '[', ']', '^', '{', '}', '~', '@':
+			s.scanPunctuation(ch)
 		case '"', '\'':
 			s.tokenValue = s.scanString(false /*jsxAttributeString*/)
 			s.token = ast.KindStringLiteral
 		case '`':
 			s.token = s.scanTemplateAndSetTokenValue(false /*shouldEmitInvalidEscapeError*/)
-		case '%':
-			if s.charAt(1) == '=' {
-				s.pos += 2
-				s.token = ast.KindPercentEqualsToken
-			} else {
-				s.pos++
-				s.token = ast.KindPercentToken
-			}
-		case '&':
-			next := s.charAt(1)
-			if next == '&' {
-				if s.charAt(2) == '=' {
-					s.pos += 3
-					s.token = ast.KindAmpersandAmpersandEqualsToken
-				} else {
-					s.pos += 2
-					s.token = ast.KindAmpersandAmpersandToken
-				}
-			} else if next == '=' {
-				s.pos += 2
-				s.token = ast.KindAmpersandEqualsToken
-			} else {
-				s.pos++
-				s.token = ast.KindAmpersandToken
-			}
-		case '(':
-			s.pos++
-			s.token = ast.KindOpenParenToken
-		case ')':
-			s.pos++
-			s.token = ast.KindCloseParenToken
 		case '*':
 			next := s.charAt(1)
 			if next == '=' {
@@ -635,33 +391,6 @@ func (s *Scanner) Scan() ast.Kind {
 					continue
 				}
 				s.token = ast.KindAsteriskToken
-			}
-		case '+':
-			next := s.charAt(1)
-			if next == '=' {
-				s.pos += 2
-				s.token = ast.KindPlusEqualsToken
-			} else if next == '+' {
-				s.pos += 2
-				s.token = ast.KindPlusPlusToken
-			} else {
-				s.pos++
-				s.token = ast.KindPlusToken
-			}
-		case ',':
-			s.pos++
-			s.token = ast.KindCommaToken
-		case '-':
-			next := s.charAt(1)
-			if next == '=' {
-				s.pos += 2
-				s.token = ast.KindMinusEqualsToken
-			} else if next == '-' {
-				s.pos += 2
-				s.token = ast.KindMinusMinusToken
-			} else {
-				s.pos++
-				s.token = ast.KindMinusToken
 			}
 		case '.':
 			next := s.charAt(1)
@@ -810,12 +539,6 @@ func (s *Scanner) Scan() ast.Kind {
 			fallthrough
 		case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 			s.token = s.scanNumber()
-		case ':':
-			s.pos++
-			s.token = ast.KindColonToken
-		case ';':
-			s.pos++
-			s.token = ast.KindSemicolonToken
 		case '<':
 			if s.charAt(1) == '<' && isConflictMarkerTrivia(s.text, s.pos) {
 				s.pos = scanConflictMarkerTrivia(s.text, s.pos, s.errorAt)
@@ -854,21 +577,7 @@ func (s *Scanner) Scan() ast.Kind {
 					return s.token
 				}
 			}
-			if s.charAt(1) == '=' {
-				if s.charAt(2) == '=' {
-					s.pos += 3
-					s.token = ast.KindEqualsEqualsEqualsToken
-				} else {
-					s.pos += 2
-					s.token = ast.KindEqualsEqualsToken
-				}
-			} else if s.charAt(1) == '>' {
-				s.pos += 2
-				s.token = ast.KindEqualsGreaterThanToken
-			} else {
-				s.pos++
-				s.token = ast.KindEqualsToken
-			}
+			s.scanPunctuation(ch)
 		case '>':
 			if s.charAt(1) == '>' && isConflictMarkerTrivia(s.text, s.pos) {
 				s.pos = scanConflictMarkerTrivia(s.text, s.pos, s.errorAt)
@@ -881,39 +590,6 @@ func (s *Scanner) Scan() ast.Kind {
 			}
 			s.pos++
 			s.token = ast.KindGreaterThanToken
-		case '?':
-			if s.charAt(1) == '.' && !stringutil.IsDigit(s.charAt(2)) {
-				s.pos += 2
-				s.token = ast.KindQuestionDotToken
-			} else if s.charAt(1) == '?' {
-				if s.charAt(2) == '=' {
-					s.pos += 3
-					s.token = ast.KindQuestionQuestionEqualsToken
-				} else {
-					s.pos += 2
-					s.token = ast.KindQuestionQuestionToken
-				}
-			} else {
-				s.pos++
-				s.token = ast.KindQuestionToken
-			}
-		case '[':
-			s.pos++
-			s.token = ast.KindOpenBracketToken
-		case ']':
-			s.pos++
-			s.token = ast.KindCloseBracketToken
-		case '^':
-			if s.charAt(1) == '=' {
-				s.pos += 2
-				s.token = ast.KindCaretEqualsToken
-			} else {
-				s.pos++
-				s.token = ast.KindCaretToken
-			}
-		case '{':
-			s.pos++
-			s.token = ast.KindOpenBraceToken
 		case '|':
 			if s.charAt(1) == '|' && isConflictMarkerTrivia(s.text, s.pos) {
 				s.pos = scanConflictMarkerTrivia(s.text, s.pos, s.errorAt)
@@ -924,30 +600,7 @@ func (s *Scanner) Scan() ast.Kind {
 					return s.token
 				}
 			}
-			if s.charAt(1) == '|' {
-				if s.charAt(2) == '=' {
-					s.pos += 3
-					s.token = ast.KindBarBarEqualsToken
-				} else {
-					s.pos += 2
-					s.token = ast.KindBarBarToken
-				}
-			} else if s.charAt(1) == '=' {
-				s.pos += 2
-				s.token = ast.KindBarEqualsToken
-			} else {
-				s.pos++
-				s.token = ast.KindBarToken
-			}
-		case '}':
-			s.pos++
-			s.token = ast.KindCloseBraceToken
-		case '~':
-			s.pos++
-			s.token = ast.KindTildeToken
-		case '@':
-			s.pos++
-			s.token = ast.KindAtToken
+			s.scanPunctuation(ch)
 		case '\\':
 			if s.scanIdentifier(0, identifierVariantStandard) {
 				s.token = GetIdentifierToken(s.tokenValue)
@@ -1059,57 +712,9 @@ func (s *Scanner) processCommentDirective(start int, end int, multiline bool) {
 	s.commentDirectives = append(s.commentDirectives, ast.CommentDirective{Loc: core.NewTextRange(start, end), Kind: kind})
 }
 
-func (s *Scanner) ReScanLessThanToken() ast.Kind {
-	if s.token == ast.KindLessThanLessThanToken {
-		s.pos = s.tokenStart + 1
-		s.token = ast.KindLessThanToken
-	}
-	return s.token
-}
-
-func (s *Scanner) ReScanGreaterThanToken() ast.Kind {
-	if s.token == ast.KindGreaterThanToken {
-		s.reScanGreaterThanTokenInner()
-	}
-	return s.token
-}
-
-func (s *Scanner) reScanGreaterThanTokenInner() {
-	s.pos = s.tokenStart + 1
-	if s.char() == '>' {
-		if s.charAt(1) == '>' {
-			if s.charAt(2) == '=' {
-				s.pos += 3
-				s.token = ast.KindGreaterThanGreaterThanGreaterThanEqualsToken
-			} else {
-				s.pos += 2
-				s.token = ast.KindGreaterThanGreaterThanGreaterThanToken
-			}
-		} else if s.charAt(1) == '=' {
-			s.pos += 2
-			s.token = ast.KindGreaterThanGreaterThanEqualsToken
-		} else {
-			s.pos++
-			s.token = ast.KindGreaterThanGreaterThanToken
-		}
-	} else if s.char() == '=' {
-		s.pos++
-		s.token = ast.KindGreaterThanEqualsToken
-	}
-}
-
 func (s *Scanner) ReScanTemplateToken(isTaggedTemplate bool) ast.Kind {
 	s.pos = s.tokenStart
 	s.token = s.scanTemplateAndSetTokenValue(!isTaggedTemplate)
-	return s.token
-}
-
-func (s *Scanner) ReScanAsteriskEqualsToken() ast.Kind {
-	if s.token != ast.KindAsteriskEqualsToken {
-		panic("'ReScanAsteriskEqualsToken' should only be called on a '*='")
-	}
-	s.pos = s.tokenStart + 1
-	s.token = ast.KindEqualsToken
 	return s.token
 }
 
@@ -1271,101 +876,6 @@ func (s *Scanner) ReScanSlashToken(reportErrors ...bool) ast.Kind {
 	return s.token
 }
 
-func (s *Scanner) ReScanJsxToken(allowMultilineJsxText bool) ast.Kind {
-	s.pos = s.fullStartPos
-	s.tokenStart = s.fullStartPos
-	s.token = s.ScanJsxTokenEx(allowMultilineJsxText)
-	return s.token
-}
-
-func (s *Scanner) ReScanHashToken() ast.Kind {
-	if s.token == ast.KindPrivateIdentifier {
-		s.pos = s.tokenStart + 1
-		s.token = ast.KindHashToken
-	}
-	return s.token
-}
-
-func (s *Scanner) ReScanQuestionToken() ast.Kind {
-	if s.token != ast.KindQuestionQuestionToken {
-		panic("'reScanQuestionToken' should only be called on a '??'")
-	}
-	s.pos = s.tokenStart + 1
-	s.token = ast.KindQuestionToken
-	return s.token
-}
-
-func (s *Scanner) ScanJsxToken() ast.Kind {
-	return s.ScanJsxTokenEx(true /*allowMultilineJsxText*/)
-}
-
-func (s *Scanner) ScanJsxTokenEx(allowMultilineJsxText bool) ast.Kind {
-	s.fullStartPos = s.pos
-	s.tokenStart = s.pos
-	ch := s.char()
-	switch {
-	case ch < 0:
-		s.token = ast.KindEndOfFile
-	case ch == '<':
-		if s.charAt(1) == '/' {
-			s.pos += 2
-			s.token = ast.KindLessThanSlashToken
-		} else {
-			s.pos++
-			s.token = ast.KindLessThanToken
-		}
-	case ch == '{':
-		s.pos++
-		s.token = ast.KindOpenBraceToken
-	default:
-		// First non-whitespace character on this line.
-		firstNonWhitespace := 0
-		// These initial values are special because the first line is:
-		// firstNonWhitespace = 0 to indicate that we want leading whitespace
-		for {
-			ch, size := s.charAndSize()
-			if size == 0 || ch == '{' {
-				break
-			}
-			if ch == '<' {
-				if isConflictMarkerTrivia(s.text, s.pos) {
-					s.pos = scanConflictMarkerTrivia(s.text, s.pos, s.errorAt)
-					s.token = ast.KindConflictMarkerTrivia
-					return s.token
-				}
-				break
-			}
-			if ch == '>' {
-				s.errorAt(diagnostics.Unexpected_token_Did_you_mean_or_gt, s.pos, 1)
-			} else if ch == '}' {
-				s.errorAt(diagnostics.Unexpected_token_Did_you_mean_or_rbrace, s.pos, 1)
-			}
-			// FirstNonWhitespace is 0, then we only see whitespaces so far. If we see a linebreak, we want to ignore that whitespaces.
-			// i.e (- : whitespace)
-			//      <div>----
-			//      </div> becomes <div></div>
-			//
-			//      <div>----</div> becomes <div>----</div>
-			if stringutil.IsLineBreak(ch) && firstNonWhitespace == 0 {
-				firstNonWhitespace = -1
-			} else if !allowMultilineJsxText && stringutil.IsLineBreak(ch) && firstNonWhitespace > 0 {
-				// Stop JsxText on each line during formatting. This allows the formatter to
-				// indent each line correctly.
-				break
-			} else if !stringutil.IsWhiteSpaceLike(ch) {
-				firstNonWhitespace = s.pos
-			}
-			s.pos += size
-		}
-		s.tokenValue = s.text[s.fullStartPos:s.pos]
-		s.token = ast.KindJsxText
-		if firstNonWhitespace == -1 {
-			s.token = ast.KindJsxTextAllWhiteSpaces
-		}
-	}
-	return s.token
-}
-
 // Scans a JSX identifier; these differ from normal identifiers in that they allow dashes
 func (s *Scanner) ScanJsxIdentifier() ast.Kind {
 	// '#' is not a valid JSX identifier character, so a private identifier is left for the parser to report.
@@ -1379,31 +889,6 @@ func (s *Scanner) ScanJsxIdentifier() ast.Kind {
 		s.token = GetIdentifierToken(s.tokenValue)
 	}
 	return s.token
-}
-
-func (s *Scanner) ScanJsxAttributeValue() ast.Kind {
-	s.fullStartPos = s.pos
-	// Skip whitespace between '=' and the value so tokenStart lands on the
-	// opening quote, not on trivia.
-	for ch, size := s.charAndSize(); size > 0 && stringutil.IsWhiteSpaceLike(ch); ch, size = s.charAndSize() {
-		s.pos += size
-	}
-	s.tokenStart = s.pos
-	switch s.char() {
-	case '"', '\'':
-		s.tokenValue = s.scanString(true /*jsxAttributeString*/)
-		s.token = ast.KindStringLiteral
-		return s.token
-	default:
-		// If this scans anything other than `{`, it's a parse error.
-		return s.Scan()
-	}
-}
-
-func (s *Scanner) ReScanJsxAttributeValue() ast.Kind {
-	s.pos = s.fullStartPos
-	s.tokenStart = s.fullStartPos
-	return s.ScanJsxAttributeValue()
 }
 
 /** In addition to the usual JSDoc ast.Kinds, can also return ast.KindJSDocCommentTextToken */
@@ -1449,90 +934,6 @@ func (s *Scanner) CanFollowJSDocAt() bool {
 	}
 	ch, _ := utf8.DecodeRuneInString(s.text[s.pos:])
 	return IsIdentifierStart(ch) || stringutil.IsWhiteSpaceSingleLine(ch) || stringutil.IsLineBreak(ch)
-}
-
-func (s *Scanner) ScanJSDocToken() ast.Kind {
-	s.fullStartPos = s.pos
-	s.tokenFlags = ast.TokenFlagsNone
-	if s.pos >= len(s.text) {
-		s.token = ast.KindEndOfFile
-		return s.token
-	}
-
-	s.tokenStart = s.pos
-	ch, size := s.charAndSize()
-	s.pos += size
-	switch ch {
-	case '\t', '\v', '\f', ' ':
-		for ch2, size2 := s.charAndSize(); size2 > 0 && stringutil.IsWhiteSpaceSingleLine(ch2); ch2, size2 = s.charAndSize() {
-			s.pos += size2
-		}
-		s.token = ast.KindWhitespaceTrivia
-		return s.token
-	case '@':
-		s.token = ast.KindAtToken
-		return s.token
-	case '\r':
-		if s.char() == '\n' {
-			s.pos++
-		}
-		fallthrough
-	case '\n':
-		s.tokenFlags |= ast.TokenFlagsPrecedingLineBreak
-		s.token = ast.KindNewLineTrivia
-		return s.token
-	case '*':
-		s.token = ast.KindAsteriskToken
-		return s.token
-	case '{':
-		s.token = ast.KindOpenBraceToken
-		return s.token
-	case '}':
-		s.token = ast.KindCloseBraceToken
-		return s.token
-	case '[':
-		s.token = ast.KindOpenBracketToken
-		return s.token
-	case ']':
-		s.token = ast.KindCloseBracketToken
-		return s.token
-	case '(':
-		s.token = ast.KindOpenParenToken
-		return s.token
-	case ')':
-		s.token = ast.KindCloseParenToken
-		return s.token
-	case '<':
-		s.token = ast.KindLessThanToken
-		return s.token
-	case '>':
-		s.token = ast.KindGreaterThanToken
-		return s.token
-	case '=':
-		s.token = ast.KindEqualsToken
-		return s.token
-	case ',':
-		s.token = ast.KindCommaToken
-		return s.token
-	case '.':
-		s.token = ast.KindDotToken
-		return s.token
-	case '`':
-		s.token = ast.KindBacktickToken
-		return s.token
-	case '#':
-		s.token = ast.KindHashToken
-		return s.token
-	}
-
-	s.pos = s.tokenStart
-	if s.scanIdentifier(0, identifierVariantJSX) {
-		s.token = GetIdentifierToken(s.tokenValue)
-		return s.token
-	}
-	s.pos = s.tokenStart + size
-	s.token = ast.KindUnknown
-	return s.token
 }
 
 func (s *Scanner) scanIdentifier(prefixLength int, variant identifierVariant) bool {
@@ -1749,6 +1150,11 @@ func (s *Scanner) scanEscapeSequence(flags EscapeSequenceScanningFlags) string {
 		return ""
 	}
 	s.pos++
+	if int(ch) < len(singleCharEscape) {
+		if esc := singleCharEscape[ch]; esc != "" {
+			return esc
+		}
+	}
 	switch ch {
 	case '0':
 		// Although '0' preceding any digit is treated as LegacyOctalEscapeSequence,
@@ -1794,22 +1200,6 @@ func (s *Scanner) scanEscapeSequence(flags EscapeSequenceScanningFlags) string {
 			return string(ch)
 		}
 		return s.text[start:s.pos]
-	case 'b':
-		return "\b"
-	case 't':
-		return "\t"
-	case 'n':
-		return "\n"
-	case 'v':
-		return "\v"
-	case 'f':
-		return "\f"
-	case 'r':
-		return "\r"
-	case '\'':
-		return "'"
-	case '"':
-		return "\""
 	case 'u':
 		// '\uDDDD' and '\u{DDDDDD}'
 		extended := s.char() == '{'
@@ -2301,14 +1691,6 @@ func IsIdentifierPartEx(ch rune, languageVariant core.LanguageVariant) bool {
 		ch >= utf8.RuneSelf && stringutil.IsUnicodeIdentifierPart(ch) ||
 		languageVariant == core.LanguageVariantJSX && ch == '-' // ":" is part of JSXNamespacedName, but not JSXIdentifier.
 }
-
-var tokenToText = func() [ast.KindCount]string {
-	var result [ast.KindCount]string
-	for text, kind := range textToToken {
-		result[kind] = text
-	}
-	return result
-}()
 
 func TokenToString(token ast.Kind) string {
 	return tokenToText[token]

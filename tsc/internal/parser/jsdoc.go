@@ -104,37 +104,6 @@ func (p *Parser) withJSDoc(node *ast.Node, info jsdocScannerInfo) []*ast.Node {
 	return nil
 }
 
-func (p *Parser) parseJSDocTypeExpression(mayOmitBraces bool) *ast.Node {
-	pos := p.nodePos()
-	var hasBrace bool
-	if mayOmitBraces {
-		hasBrace = p.parseOptional(ast.KindOpenBraceToken)
-	} else {
-		hasBrace = p.parseExpected(ast.KindOpenBraceToken)
-	}
-	saveContextFlags := p.contextFlags
-	p.setContextFlags(ast.NodeFlagsJSDoc, true)
-	t := p.parseJSDocType()
-	p.contextFlags = saveContextFlags
-	if hasBrace {
-		p.parseExpectedJSDoc(ast.KindCloseBraceToken)
-	}
-
-	return p.finishNode(p.factory.NewJSDocTypeExpression(t), pos)
-}
-
-func (p *Parser) parseJSDocNameReference() *ast.Node {
-	pos := p.nodePos()
-	hasBrace := p.parseOptional(ast.KindOpenBraceToken)
-	entityName := p.parseJSDocLinkName()
-	if hasBrace {
-		p.parseExpectedJSDoc(ast.KindCloseBraceToken)
-	}
-	p.scanner.ResetPos(p.scanner.TokenFullStart())
-	p.nextTokenJSDoc()
-	return p.finishNode(p.factory.NewJSDocNameReference(entityName), pos)
-}
-
 // Pass end=-1 to parse the text to the end
 func (p *Parser) parseJSDocComment(parent *ast.Node, start int, end int, fullStart int) *ast.Node {
 	if end == -1 {
@@ -403,19 +372,6 @@ func removeTrailingWhitespace(comments []string) []string {
 	return comments[:end]
 }
 
-func (p *Parser) isNextNonwhitespaceTokenEndOfFile() bool {
-	// We must use infinite lookahead, as there could be any number of newlines :(
-	for {
-		p.nextTokenJSDoc()
-		if p.token == ast.KindEndOfFile {
-			return true
-		}
-		if !(p.token == ast.KindWhitespaceTrivia || p.token == ast.KindNewLineTrivia) {
-			return false
-		}
-	}
-}
-
 func (p *Parser) skipWhitespace() {
 	if p.token == ast.KindWhitespaceTrivia || p.token == ast.KindNewLineTrivia {
 		if p.lookAhead((*Parser).isNextNonwhitespaceTokenEndOfFile) {
@@ -455,80 +411,6 @@ func (p *Parser) skipWhitespaceOrAsterisk() string {
 	} else {
 		return ""
 	}
-}
-
-func (p *Parser) parseTag(tags []*ast.Node, margin int) *ast.Node {
-	if p.token != ast.KindAtToken {
-		panic("should be called only at the start of a tag")
-	}
-	start := p.scanner.TokenStart()
-	p.nextTokenJSDoc()
-
-	tagName := p.parseJSDocIdentifierName(diagnostics.Identifier_expected)
-	indentText := p.skipWhitespaceOrAsterisk()
-
-	var tag *ast.Node
-	switch tagName.Text() {
-	case "implements":
-		tag = p.parseImplementsTag(start, tagName, margin, indentText)
-	case "augments", "extends":
-		tag = p.parseAugmentsTag(start, tagName, margin, indentText)
-	case "public":
-		tag = p.parseSimpleTag(start, func(tagName *ast.IdentifierNode, comments *ast.NodeList) *ast.Node {
-			return p.factory.NewJSDocPublicTag(tagName, comments)
-		}, tagName, margin, indentText)
-	case "private":
-		tag = p.parseSimpleTag(start, func(tagName *ast.IdentifierNode, comments *ast.NodeList) *ast.Node {
-			return p.factory.NewJSDocPrivateTag(tagName, comments)
-		}, tagName, margin, indentText)
-	case "protected":
-		tag = p.parseSimpleTag(start, func(tagName *ast.IdentifierNode, comments *ast.NodeList) *ast.Node {
-			return p.factory.NewJSDocProtectedTag(tagName, comments)
-		}, tagName, margin, indentText)
-	case "readonly":
-		tag = p.parseSimpleTag(start, func(tagName *ast.IdentifierNode, comments *ast.NodeList) *ast.Node {
-			return p.factory.NewJSDocReadonlyTag(tagName, comments)
-		}, tagName, margin, indentText)
-	case "override":
-		tag = p.parseSimpleTag(start, func(tagName *ast.IdentifierNode, comments *ast.NodeList) *ast.Node {
-			return p.factory.NewJSDocOverrideTag(tagName, comments)
-		}, tagName, margin, indentText)
-	case "deprecated":
-		p.hasDeprecatedTag = true
-		tag = p.parseSimpleTag(start, func(tagName *ast.IdentifierNode, comments *ast.NodeList) *ast.Node {
-			return p.factory.NewJSDocDeprecatedTag(tagName, comments)
-		}, tagName, margin, indentText)
-	case "this":
-		tag = p.parseThisTag(start, tagName, margin, indentText)
-	case "arg", "argument", "param":
-		tag = p.parseParameterOrPropertyTag(start, tagName, propertyLikeParseParameter, margin)
-	case "return", "returns":
-		tag = p.parseReturnTag(tags, start, tagName, margin, indentText)
-	case "template":
-		tag = p.parseTemplateTag(start, tagName, margin, indentText)
-	case "type":
-		tag = p.parseTypeTag(tags, start, tagName, margin, indentText)
-	case "typedef":
-		tag = p.parseTypedefTag(start, tagName, margin, indentText)
-	case "callback":
-		tag = p.parseCallbackTag(start, tagName, margin, indentText)
-	case "overload":
-		tag = p.parseOverloadTag(start, tagName, margin, indentText)
-	case "satisfies":
-		tag = p.parseSatisfiesTag(start, tagName, margin, indentText)
-	case "see":
-		tag = p.parseSeeTag(start, tagName, margin, indentText)
-	case "exception", "throws":
-		tag = p.parseThrowsTag(start, tagName, margin, indentText)
-	case "import":
-		tag = p.parseImportTag(start, tagName, margin, indentText)
-	default:
-		tag = p.parseUnknownTag(start, tagName, margin, indentText)
-	}
-	if tag == nil {
-		panic("tag should not be nil")
-	}
-	return tag
 }
 
 func (p *Parser) parseTrailingTagComments(pos int, end int, margin int, indentText string) *ast.NodeList {
@@ -739,48 +621,6 @@ func (p *Parser) parseJSDocLink(start int) *ast.Node {
 	return p.finishNodeWithEnd(create, start, p.scanner.TokenEnd())
 }
 
-func (p *Parser) parseJSDocLinkName() *ast.Node {
-	if tokenIsIdentifierOrKeyword(p.token) {
-		pos := p.nodePos()
-		name := p.parseIdentifierName()
-		for p.parseOptional(ast.KindDotToken) {
-			var right *ast.IdentifierNode
-			if p.token == ast.KindPrivateIdentifier {
-				right = p.createMissingIdentifier()
-			} else {
-				right = p.parseIdentifierName()
-			}
-			name = p.finishNode(p.factory.NewQualifiedName(name, right), pos)
-		}
-		for p.token == ast.KindPrivateIdentifier {
-			p.scanner.ReScanHashToken()
-			p.nextTokenJSDoc()
-			name = p.finishNode(p.factory.NewQualifiedName(name, p.parseIdentifier()), pos)
-		}
-		return name
-	}
-	return nil
-}
-
-func (p *Parser) parseJSDocLinkPrefix() (string, bool) {
-	p.skipWhitespaceOrAsterisk()
-	if p.token == ast.KindOpenBraceToken && p.nextTokenJSDoc() == ast.KindAtToken && tokenIsIdentifierOrKeyword(p.nextTokenJSDoc()) {
-		kind := p.scanner.TokenValue()
-		if isJSDocLinkTag(kind) {
-			return kind, true
-		}
-	}
-	return "NONE", false
-}
-
-func isJSDocLinkTag(kind string) bool {
-	return kind == "link" || kind == "linkcode" || kind == "linkplain"
-}
-
-func (p *Parser) parseUnknownTag(start int, tagName *ast.IdentifierNode, indent int, indentText string) *ast.Node {
-	return p.finishNode(p.factory.NewJSDocUnknownTag(tagName, p.parseTrailingTagComments(start, p.nodePos(), indent, indentText)), start)
-}
-
 func (p *Parser) tryParseTypeExpression() *ast.Node {
 	p.skipWhitespaceOrAsterisk()
 	// An inline link starts the tag's description, not a type annotation.
@@ -789,120 +629,6 @@ func (p *Parser) tryParseTypeExpression() *ast.Node {
 	} else {
 		return nil
 	}
-}
-
-func (p *Parser) parseBracketNameInPropertyAndParamTag(target propertyLikeParse) (name *ast.EntityName, isBracketed bool) {
-	// Looking for something like '[foo]', 'foo', '[foo.bar]' or 'foo.bar'
-	isBracketed = p.parseOptionalJsdoc(ast.KindOpenBracketToken)
-	if isBracketed {
-		p.skipWhitespace()
-	}
-	// a markdown-quoted name: `arg` is not legal jsdoc, but occurs in the wild
-	isBackquoted := p.parseOptionalJsdoc(ast.KindBacktickToken)
-	name = p.parseJSDocEntityName(core.IfElse(target == propertyLikeParseParameter, nil, diagnostics.Identifier_expected))
-	if isBackquoted {
-		p.parseExpectedTokenJSDoc(ast.KindBacktickToken)
-	}
-	if isBracketed {
-		p.skipWhitespace()
-		// May have an optional default, e.g. '[foo = 42]'
-		if p.parseOptionalToken(ast.KindEqualsToken) != nil {
-			p.parseExpression()
-		}
-
-		p.parseExpected(ast.KindCloseBracketToken)
-	}
-
-	return name, isBracketed
-}
-
-func isObjectOrObjectArrayTypeReference(node *ast.TypeNode) bool {
-	switch node.Kind {
-	case ast.KindObjectKeyword:
-		return true
-	case ast.KindArrayType:
-		return isObjectOrObjectArrayTypeReference(node.AsArrayTypeNode().ElementType)
-	default:
-		if ast.IsTypeReferenceNode(node) {
-			ref := node.AsTypeReferenceNode()
-			return ast.IsIdentifier(ref.TypeName) && ref.TypeName.Text() == "Object" && ref.TypeArguments == nil
-		}
-		return false
-	}
-}
-
-func (p *Parser) parseParameterOrPropertyTag(start int, tagName *ast.IdentifierNode, target propertyLikeParse, indent int) *ast.Node {
-	typeExpression := p.tryParseTypeExpression()
-	isNameFirst := typeExpression == nil
-	p.skipWhitespaceOrAsterisk()
-
-	name, isBracketed := p.parseBracketNameInPropertyAndParamTag(target)
-	indentText := p.skipWhitespaceOrAsterisk()
-
-	if isNameFirst {
-		typeExpression = p.tryParseTypeExpression()
-	}
-
-	comment := p.parseTrailingTagComments(start, p.nodePos(), indent, indentText)
-
-	nestedTypeLiteral := p.parseNestedTypeLiteral(typeExpression, name, target, indent)
-	if nestedTypeLiteral != nil {
-		typeExpression = nestedTypeLiteral
-		isNameFirst = true
-	}
-	var result *ast.Node /* JSDocPropertyTag | JSDocParameterTag */
-	kind := core.IfElse(target == propertyLikeParseProperty, ast.KindJSDocPropertyTag, ast.KindJSDocParameterTag)
-	result = p.factory.NewJSDocParameterOrPropertyTag(kind, tagName, name, isBracketed, typeExpression, isNameFirst, comment)
-	return p.finishNode(result, start)
-}
-
-func (p *Parser) parseNestedTypeLiteral(typeExpression *ast.Node, name *ast.EntityName, target propertyLikeParse, indent int) *ast.Node {
-	if typeExpression != nil && isObjectOrObjectArrayTypeReference(typeExpression.Type()) {
-		pos := p.nodePos()
-		var children []*ast.Node
-		for {
-			state := p.mark()
-			child := p.parseChildParameterOrPropertyTag(target, indent, name)
-			if child == nil {
-				p.rewind(state)
-				break
-			}
-			switch child.Kind {
-			case ast.KindJSDocParameterTag, ast.KindJSDocPropertyTag:
-				children = append(children, child)
-			case ast.KindJSDocTemplateTag:
-				p.parseErrorAtRange(child.TagName().Loc, diagnostics.A_JSDoc_template_tag_may_not_follow_a_typedef_callback_or_overload_tag)
-			}
-		}
-		if children != nil {
-			literal := p.finishNode(p.factory.NewJSDocTypeLiteral(children, typeExpression.Type().Kind == ast.KindArrayType), pos)
-			return p.finishNode(p.factory.NewJSDocTypeExpression(literal), pos)
-		}
-	}
-	return nil
-}
-
-func (p *Parser) parseReturnTag(previousTags []*ast.Node, start int, tagName *ast.IdentifierNode, indent int, indentText string) *ast.Node {
-	if core.Some(previousTags, ast.IsJSDocReturnTag) {
-		p.parseErrorAt(tagName.Pos(), p.scanner.TokenStart(), diagnostics.X_0_tag_already_specified, tagName.Text())
-	}
-
-	typeExpression := p.tryParseTypeExpression()
-	return p.finishNode(p.factory.NewJSDocReturnTag(tagName, typeExpression, p.parseTrailingTagComments(start, p.nodePos(), indent, indentText)), start)
-}
-
-// pass indent=-1 to skip parsing trailing comments (as when a type tag is nested in a typedef)
-func (p *Parser) parseTypeTag(previousTags []*ast.Node, start int, tagName *ast.IdentifierNode, indent int, indentText string) *ast.Node {
-	if core.Some(previousTags, ast.IsJSDocTypeTag) {
-		p.parseErrorAt(tagName.Pos(), p.scanner.TokenStart(), diagnostics.X_0_tag_already_specified, tagName.Text())
-	}
-
-	typeExpression := p.parseJSDocTypeExpression(true)
-	var comments *ast.NodeList
-	if indent != -1 {
-		comments = p.parseTrailingTagComments(start, p.nodePos(), indent, indentText)
-	}
-	return p.finishNode(p.factory.NewJSDocTypeTag(tagName, typeExpression, comments), start)
 }
 
 func (p *Parser) parseSeeTag(start int, tagName *ast.IdentifierNode, indent int, indentText string) *ast.Node {
@@ -914,100 +640,6 @@ func (p *Parser) parseSeeTag(start int, tagName *ast.IdentifierNode, indent int,
 	}
 	comments := p.parseTrailingTagComments(start, p.nodePos(), indent, indentText)
 	return p.finishNode(p.factory.NewJSDocSeeTag(tagName, nameExpression, comments), start)
-}
-
-func (p *Parser) parseImplementsTag(start int, tagName *ast.IdentifierNode, margin int, indentText string) *ast.Node {
-	className := p.parseJSDocHeritageTypeReference()
-	return p.finishNode(p.factory.NewJSDocImplementsTag(tagName, className, p.parseTrailingTagComments(start, p.nodePos(), margin, indentText)), start)
-}
-
-func (p *Parser) parseAugmentsTag(start int, tagName *ast.IdentifierNode, margin int, indentText string) *ast.Node {
-	className := p.parseJSDocHeritageTypeReference()
-	return p.finishNode(p.factory.NewJSDocAugmentsTag(tagName, className, p.parseTrailingTagComments(start, p.nodePos(), margin, indentText)), start)
-}
-
-func (p *Parser) parseSatisfiesTag(start int, tagName *ast.IdentifierNode, margin int, indentText string) *ast.Node {
-	typeExpression := p.parseJSDocTypeExpression(false)
-	comments := p.parseTrailingTagComments(start, p.nodePos(), margin, indentText)
-	return p.finishNode(p.factory.NewJSDocSatisfiesTag(tagName, typeExpression, comments), start)
-}
-
-func (p *Parser) parseThrowsTag(start int, tagName *ast.IdentifierNode, margin int, indentText string) *ast.Node {
-	typeExpression := p.tryParseTypeExpression()
-	comment := p.parseTrailingTagComments(start, p.nodePos(), margin, indentText)
-	return p.finishNode(p.factory.NewJSDocThrowsTag(tagName, typeExpression, comment), start)
-}
-
-func (p *Parser) parseImportTag(start int, tagName *ast.IdentifierNode, margin int, indentText string) *ast.Node {
-	afterImportTagPos := p.scanner.TokenFullStart()
-
-	var identifier *ast.IdentifierNode
-	if p.isIdentifier() {
-		identifier = p.parseIdentifier()
-	}
-
-	importClause := p.tryParseImportClause(identifier, afterImportTagPos, ast.KindTypeKeyword, true /*skipJSDocLeadingAsterisks*/)
-	moduleSpecifier := p.parseModuleSpecifier()
-	attributes := p.tryParseImportAttributes()
-
-	comments := p.parseTrailingTagComments(start, p.nodePos(), margin, indentText)
-	return p.finishNode(p.factory.NewJSDocImportTag(tagName, importClause, moduleSpecifier, attributes, comments), start)
-}
-
-func (p *Parser) parseJSDocHeritageTypeReference() *ast.Node {
-	usedBrace := p.parseOptional(ast.KindOpenBraceToken)
-	pos := p.nodePos()
-	var typeName *ast.EntityName = p.parseJSDocIdentifierName(diagnostics.Identifier_expected)
-	for p.parseOptional(ast.KindDotToken) {
-		name := p.parseJSDocIdentifierName(diagnostics.Identifier_expected)
-		typeName = p.finishNode(p.factory.NewQualifiedName(typeName, name), pos)
-	}
-	p.scanner.SetSkipJSDocLeadingAsterisks(true)
-	typeArguments := p.parseTypeArguments()
-	p.scanner.SetSkipJSDocLeadingAsterisks(false)
-	node := p.finishNode(p.factory.NewTypeReferenceNode(typeName, typeArguments), pos)
-	if usedBrace {
-		p.skipWhitespace()
-		p.parseExpected(ast.KindCloseBraceToken)
-	}
-	return node
-}
-
-func (p *Parser) parseSimpleTag(start int, createTag func(tagName *ast.IdentifierNode, comment *ast.NodeList) *ast.Node, tagName *ast.IdentifierNode, margin int, indentText string) *ast.Node {
-	return p.finishNode(createTag(tagName, p.parseTrailingTagComments(start, p.nodePos(), margin, indentText)), start)
-}
-
-func (p *Parser) parseThisTag(start int, tagName *ast.IdentifierNode, margin int, indentText string) *ast.Node {
-	typeExpression := p.parseJSDocTypeExpression(true)
-	p.skipWhitespace()
-	result := p.factory.NewJSDocThisTag(tagName, typeExpression, p.parseTrailingTagComments(start, p.nodePos(), margin, indentText))
-	return p.finishNode(result, start)
-}
-
-func (p *Parser) parseJSDocTypeNameWithNamespace(nested bool) *ast.Node {
-	start := p.scanner.TokenStart()
-	if !tokenIsIdentifierOrKeyword(p.token) {
-		return nil
-	}
-	typeNameOrNamespaceName := p.parseJSDocIdentifierName(nil)
-	if p.parseOptionalJsdoc(ast.KindDotToken) {
-		body := p.parseJSDocTypeNameWithNamespace(true /*nested*/)
-		jsDocNamespaceNode := p.factory.NewModuleDeclaration(
-			nil,                      /*modifiers*/
-			ast.KindNamespaceKeyword, /*keyword*/
-			typeNameOrNamespaceName,
-			nil, /*attributes*/
-			body,
-		)
-		if nested {
-			jsDocNamespaceNode.Flags |= ast.NodeFlagsNestedNamespace
-		}
-		return p.finishNode(jsDocNamespaceNode, start)
-	}
-	if nested {
-		typeNameOrNamespaceName.Flags |= ast.NodeFlagsIdentifierIsInJSDocNamespace
-	}
-	return typeNameOrNamespaceName
 }
 
 func (p *Parser) parseTypedefTag(start int, tagName *ast.IdentifierNode, indent int, indentText string) *ast.Node {
@@ -1094,78 +726,6 @@ func (p *Parser) parseTypedefTag(start int, tagName *ast.IdentifierNode, indent 
 	return typedefTag
 }
 
-func (p *Parser) parseCallbackTagParameters(indent int) *ast.NodeList {
-	var child *ast.Node
-	var parameters []*ast.Node
-	pos := p.nodePos()
-	for {
-		state := p.mark()
-		child = p.parseChildParameterOrPropertyTag(propertyLikeParseCallbackParameter, indent, nil)
-		if child == nil {
-			p.rewind(state)
-			break
-		}
-		if child.Kind == ast.KindJSDocTemplateTag {
-			p.parseErrorAtRange(child.TagName().Loc, diagnostics.A_JSDoc_template_tag_may_not_follow_a_typedef_callback_or_overload_tag)
-		} else {
-			parameters = append(parameters, child)
-		}
-	}
-	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), parameters)
-}
-
-func (p *Parser) parseJSDocSignature(start int, indent int) *ast.Node {
-	parameters := p.parseCallbackTagParameters(indent)
-	var returnTag *ast.Node
-	state := p.mark()
-	if p.parseOptionalJsdoc(ast.KindAtToken) {
-		tag := p.parseTag(nil, indent)
-		if tag.Kind == ast.KindJSDocReturnTag {
-			returnTag = tag
-		}
-	}
-	if returnTag == nil {
-		p.rewind(state)
-	}
-	return p.finishNode(p.factory.NewJSDocSignature(nil, parameters, returnTag), start)
-}
-
-func (p *Parser) parseCallbackTag(start int, tagName *ast.IdentifierNode, indent int, indentText string) *ast.Node {
-	fullName := p.parseJSDocTypeNameWithNamespace(false /*nested*/)
-	if fullName == nil {
-		fullName = p.parseJSDocIdentifierName(diagnostics.Identifier_expected)
-	}
-	p.skipWhitespace()
-	comment := p.parseTagComments(indent, nil)
-	typeExpression := p.parseJSDocSignature(p.nodePos(), indent)
-	if comment == nil {
-		comment = p.parseTrailingTagComments(start, p.nodePos(), indent, indentText)
-	}
-	var end int
-	if comment != nil {
-		end = p.nodePos()
-	} else {
-		end = typeExpression.End()
-	}
-	return p.finishNodeWithEnd(p.factory.NewJSDocCallbackTag(tagName, typeExpression, fullName, comment), start, end)
-}
-
-func (p *Parser) parseOverloadTag(start int, tagName *ast.IdentifierNode, indent int, indentText string) *ast.Node {
-	p.skipWhitespace()
-	comment := p.parseTagComments(indent, nil)
-	typeExpression := p.parseJSDocSignature(start, indent)
-	if comment == nil {
-		comment = p.parseTrailingTagComments(start, p.nodePos(), indent, indentText)
-	}
-	var end int
-	if comment != nil {
-		end = p.nodePos()
-	} else {
-		end = typeExpression.End()
-	}
-	return p.finishNodeWithEnd(p.factory.NewJSDocOverloadTag(tagName, typeExpression, comment), start, end)
-}
-
 func textsEqual(a *ast.EntityName, b *ast.EntityName) bool {
 	for !ast.IsIdentifier(a) || !ast.IsIdentifier(b) {
 		if !ast.IsIdentifier(a) && !ast.IsIdentifier(b) && a.AsQualifiedName().Right.Text() == b.AsQualifiedName().Right.Text() {
@@ -1247,32 +807,6 @@ func (p *Parser) tryParseChildTag(target propertyLikeParse, indent int) *ast.Nod
 	return p.parseParameterOrPropertyTag(start, tagName, target, indent)
 }
 
-func (p *Parser) parseTemplateTagTypeParameter() *ast.Node {
-	typeParameterPos := p.nodePos()
-	isBracketed := p.parseOptionalJsdoc(ast.KindOpenBracketToken)
-	if isBracketed {
-		p.skipWhitespace()
-	}
-
-	modifiers := p.parseModifiersEx(false, true /*permitConstAsModifier*/, false)
-	name := p.parseJSDocIdentifierName(diagnostics.Unexpected_token_A_type_parameter_name_was_expected_without_curly_braces)
-	var defaultType *ast.Node
-	if isBracketed {
-		p.skipWhitespace()
-		p.parseExpected(ast.KindEqualsToken)
-		saveContextFlags := p.contextFlags
-		p.setContextFlags(ast.NodeFlagsJSDoc, true)
-		defaultType = p.parseJSDocType()
-		p.contextFlags = saveContextFlags
-		p.parseExpected(ast.KindCloseBracketToken)
-	}
-
-	if ast.NodeIsMissing(name) {
-		return nil
-	}
-	return p.finishNode(p.factory.NewTypeParameterDeclaration(modifiers, name, nil /*constraint*/, nil /*expression*/, defaultType), typeParameterPos)
-}
-
 func (p *Parser) parseTemplateTagTypeParameters() *ast.TypeParameterList {
 	typeParameters := ast.TypeParameterList{}
 	for ok := true; ok; ok = p.parseOptionalJsdoc(ast.KindCommaToken) { // do-while loop
@@ -1284,68 +818,4 @@ func (p *Parser) parseTemplateTagTypeParameters() *ast.TypeParameterList {
 		p.skipWhitespaceOrAsterisk()
 	}
 	return &typeParameters
-}
-
-func (p *Parser) parseTemplateTag(start int, tagName *ast.IdentifierNode, indent int, indentText string) *ast.Node {
-	// The template tag looks like one of the following:
-	//   @template T,U,V
-	//   @template {Constraint} T
-	//
-	// According to the [closure docs](https://github.com/google/closure-compiler/wiki/Generic-Types#multiple-bounded-template-types):
-	//   > Multiple bounded generics cannot be declared on the same line. For the sake of clarity, if multiple templates share the same
-	//   > type bound they must be declared on separate lines.
-	//
-	// TODO: Determine whether we should enforce this in the checker.
-	// TODO: Consider moving the `constraint` to the first type parameter as we could then remove `getEffectiveConstraintOfTypeParameter`.
-	// TODO: Consider only parsing a single type parameter if there is a constraint.
-	var constraint *ast.Node
-	if p.token == ast.KindOpenBraceToken {
-		constraint = p.parseJSDocTypeExpression(false)
-	}
-	typeParameters := p.parseTemplateTagTypeParameters()
-	result := p.factory.NewJSDocTemplateTag(tagName, constraint, typeParameters, p.parseTrailingTagComments(start, p.nodePos(), indent, indentText))
-	return p.finishNode(result, start)
-}
-
-func (p *Parser) parseOptionalJsdoc(t ast.Kind) bool {
-	if p.token == t {
-		p.nextTokenJSDoc()
-		return true
-	}
-	return false
-}
-
-func (p *Parser) parseJSDocEntityName(diagnosticMessage *diagnostics.Message) *ast.EntityName {
-	var entity *ast.EntityName = p.parseJSDocIdentifierName(diagnosticMessage)
-	if p.parseOptional(ast.KindOpenBracketToken) {
-		p.parseExpected(ast.KindCloseBracketToken)
-		// Note that y[] is accepted as an entity name, but the postfix brackets are not saved for checking.
-		// Technically usejsdoc.org requires them for specifying a property of a type equivalent to Array<{ x: ...}>
-		// but it's not worth it to enforce that restriction.
-	}
-	for p.parseOptional(ast.KindDotToken) {
-		name := p.parseJSDocIdentifierName(diagnostics.Identifier_expected)
-		if p.parseOptional(ast.KindOpenBracketToken) {
-			p.parseExpected(ast.KindCloseBracketToken)
-		}
-		pos := entity.Pos()
-		entity = p.finishNode(p.factory.NewQualifiedName(entity, name), pos)
-	}
-	return entity
-}
-
-func (p *Parser) parseJSDocIdentifierName(diagnosticMessage *diagnostics.Message) *ast.IdentifierNode {
-	if !tokenIsIdentifierOrKeyword(p.token) {
-		if diagnosticMessage != nil {
-			p.parseErrorAtCurrentToken(diagnosticMessage)
-		} else if isReservedWord(p.token) {
-			p.parseErrorAtCurrentToken(diagnostics.Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here, p.scanner.TokenText())
-		}
-		return p.finishNode(p.newIdentifier(""), p.nodePos())
-	}
-	pos := p.scanner.TokenStart()
-	end := p.scanner.TokenEnd()
-	text := p.scanner.TokenValue()
-	p.nextTokenJSDoc()
-	return p.finishNodeWithEnd(p.newIdentifier(text), pos, end)
 }

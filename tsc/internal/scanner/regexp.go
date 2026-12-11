@@ -31,17 +31,6 @@ const (
 	regularExpressionFlagsModifiers      regularExpressionFlags = regularExpressionFlagsIgnoreCase | regularExpressionFlagsMultiline | regularExpressionFlagsDotAll
 )
 
-var charCodeToRegExpFlag = map[rune]regularExpressionFlags{
-	'd': regularExpressionFlagsHasIndices,
-	'g': regularExpressionFlagsGlobal,
-	'i': regularExpressionFlagsIgnoreCase,
-	'm': regularExpressionFlagsMultiline,
-	's': regularExpressionFlagsDotAll,
-	'u': regularExpressionFlagsUnicode,
-	'v': regularExpressionFlagsUnicodeSets,
-	'y': regularExpressionFlagsSticky,
-}
-
 var regExpFlagToFirstAvailableLanguageVersion = map[regularExpressionFlags]core.ScriptTarget{
 	regularExpressionFlagsHasIndices:  core.ScriptTargetES2022,
 	regularExpressionFlagsDotAll:      core.ScriptTargetES2018,
