@@ -117,12 +117,12 @@ rule BracketNameInPropertyAndParamTag [cat=helper] (target: PropertyLikeParse) -
   isBackquoted := parseOptionalJsdoc(%BacktickToken)
   name = JSDocEntityName((target == PropertyLikeParse.Parameter ? null : Diagnostic.Identifier_expected))
   if var(isBackquoted) {
-    @parseExpectedTokenJSDoc(%BacktickToken)
+    @parseExpectedJSDoc(%BacktickToken)
   }
   if var(isBracketed) {
     @skipWhitespace()
     // May have an optional default, e.g. '[foo = 42]'
-    if fn(@parseOptionalToken, %EqualsToken) != null {
+    if fn(@parseOptional, %EqualsToken) {
       Expression()
     }
     ']'

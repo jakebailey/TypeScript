@@ -253,7 +253,7 @@ rule ClassStaticBlockDeclaration [cat=declaration, ts=class_static_block] (
   jsdoc: JSDocInfo,
   modifiers: ModifierList
 ) -> Node {
-  token('static')
+  'static'
   body := ClassStaticBlockBody()
   => ClassStaticBlockDeclaration(modifiers, body) [jsdoc]
 }

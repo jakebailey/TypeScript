@@ -2604,7 +2604,7 @@ func (p *Parser) parseNamedExports() *ast.Node {
 }
 
 func (p *Parser) parseClassStaticBlockDeclaration(pos int, jsdoc jsdocScannerInfo, modifiers *ast.ModifierList) *ast.Node {
-	p.parseExpectedToken(ast.KindStaticKeyword)
+	p.parseExpected(ast.KindStaticKeyword)
 	body := p.parseClassStaticBlockBody()
 	result := p.finishNode(p.factory.NewClassStaticBlockDeclaration(modifiers, body), pos)
 	p.withJSDoc(result, jsdoc)
@@ -4885,6 +4885,17 @@ func (p *Parser) parseJsxElementName() *ast.Expression {
 func (p *Parser) parseJsxTagName() *ast.Expression {
 	pos := p.nodePos()
 	p.scanJsxIdentifier()
+	if p.token == ast.KindThisKeyword && !p.scanner.HasUnicodeEscape() && !p.scanner.HasExtendedUnicodeEscape() {
+		p.nextToken()
+		thisEnd := p.nodePos()
+		if p.parseOptional(ast.KindColonToken) {
+			tagName := p.finishNodeWithEnd(p.newIdentifier("this"), pos, thisEnd)
+			p.scanJsxIdentifier()
+			name := p.parseJsxIdentifierName()
+			return p.finishNode(p.factory.NewJsxNamespacedName(tagName, name), pos)
+		}
+		return p.finishNode(p.factory.NewKeywordExpression(ast.KindThisKeyword), pos)
+	}
 	isThis := p.token == ast.KindThisKeyword
 	tagName := p.parseJsxIdentifierName()
 	if p.parseOptional(ast.KindColonToken) {
@@ -5818,11 +5829,11 @@ func (p *Parser) parseBracketNameInPropertyAndParamTag(target propertyLikeParse)
 	isBackquoted := p.parseOptionalJsdoc(ast.KindBacktickToken)
 	name = p.parseJSDocEntityName(core.IfElse(target == propertyLikeParseParameter, nil, diagnostics.Identifier_expected))
 	if isBackquoted {
-		p.parseExpectedTokenJSDoc(ast.KindBacktickToken)
+		p.parseExpectedJSDoc(ast.KindBacktickToken)
 	}
 	if isBracketed {
 		p.skipWhitespace()
-		if p.parseOptionalToken(ast.KindEqualsToken) != nil {
+		if p.parseOptional(ast.KindEqualsToken) {
 			p.parseExpression()
 		}
 		p.parseExpected(ast.KindCloseBracketToken)

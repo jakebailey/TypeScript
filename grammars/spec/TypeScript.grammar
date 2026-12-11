@@ -696,7 +696,7 @@ JsxElementName :
     JsxMemberExpression
 
 JsxTagName :
-    JsxIdentifierName (`:` JsxIdentifierName)?
+    (`this` (`:` JsxIdentifierName)?)? JsxIdentifierName (`:` JsxIdentifierName)?
 
 JsxIdentifierName :
     PrivateIdentifier

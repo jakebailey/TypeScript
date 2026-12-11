@@ -428,6 +428,17 @@ rule JsxElementName [pos, cat=jsx, spec="JsxIdentifier | JsxNamespaceName | JsxM
 
 rule JsxTagName [pos, cat=jsx] -> Expression {
   rescan(JsxIdentifier)
+  if 'this' && !fn(@scanner.HasUnicodeEscape) && !fn(@scanner.HasExtendedUnicodeEscape) {
+    next()
+    thisEnd := @pos
+    if opt(':') {
+      tagName := @finishNodeWithEnd(@newIdentifier("this"), pos, thisEnd)
+      rescan(JsxIdentifier)
+      name := JsxIdentifierName()
+      => JsxNamespacedName(tagName, name)
+    }
+    => KeywordExpression(%ThisKeyword)
+  }
   var isThis: bool = @token == %ThisKeyword
   tagName := JsxIdentifierName()
   if opt(':') {

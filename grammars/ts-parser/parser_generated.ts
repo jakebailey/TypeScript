@@ -3238,7 +3238,7 @@ export class GeneratedParser extends ParserRuntime {
     }
 
     parseClassStaticBlockDeclaration(pos: number, jsdoc: number, modifiers: any): any {
-        this.parseExpectedToken(SyntaxKind.StaticKeyword);
+        this.parseExpected(SyntaxKind.StaticKeyword);
         let body = this.parseClassStaticBlockBody();
         return this.withJSDoc(this.finishNode(this.factory.NewClassStaticBlockDeclaration(modifiers, body), pos), jsdoc);
     }
@@ -5653,6 +5653,17 @@ export class GeneratedParser extends ParserRuntime {
     parseJsxTagName(): any {
         let pos = this.nodePos();
         this.scanJsxIdentifier();
+        if ((this.token === SyntaxKind.ThisKeyword && !(this.scanner.HasUnicodeEscape()) && !(this.scanner.HasExtendedUnicodeEscape()))) {
+            this.nextToken();
+            let thisEnd = this.nodePos();
+            if (this.parseOptional(SyntaxKind.ColonToken)) {
+                let tagName = this.finishNodeWithEnd(this.newIdentifier("this"), pos, thisEnd);
+                this.scanJsxIdentifier();
+                let name = this.parseJsxIdentifierName();
+                return this.finishNode(this.factory.NewJsxNamespacedName(tagName, name), pos);
+            }
+            return this.finishNode(this.factory.NewKeywordExpression(SyntaxKind.ThisKeyword), pos);
+        }
         let isThis: any = this.token == SyntaxKind.ThisKeyword;
         let tagName = this.parseJsxIdentifierName();
         if (this.parseOptional(SyntaxKind.ColonToken)) {
@@ -6713,11 +6724,11 @@ export class GeneratedParser extends ParserRuntime {
         let isBackquoted: any = this.parseOptionalJsdoc(SyntaxKind.BacktickToken);
         name = this.parseJSDocEntityName((target == PropertyLikeParse.Parameter ? null : Diagnostic.Identifier_expected));
         if (Boolean(isBackquoted)) {
-            this.parseExpectedTokenJSDoc(SyntaxKind.BacktickToken);
+            this.parseExpectedJSDoc(SyntaxKind.BacktickToken);
         }
         if (Boolean(isBracketed)) {
             this.skipWhitespace();
-            if (this.parseOptionalToken(SyntaxKind.EqualsToken) != null) {
+            if (this.parseOptional(SyntaxKind.EqualsToken)) {
                 this.parseExpression();
             }
             this.parseExpected(SyntaxKind.CloseBracketToken);
