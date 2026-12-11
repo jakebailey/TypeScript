@@ -1062,13 +1062,13 @@ function emitSteps(w: CodeWriter, steps: Step[], prod: ProductionSpec) {
                 const elemFn = /^[A-Z]/.test(l.element) ? deriveCamelMethodName(l.element) : l.element;
                 let call: string;
                 if (l.kind === "list") {
-                    call = `p.parseList(${goCtx}, (*Parser).${elemFn})`;
+                    call = `p.parseList_${goCtx}_${elemFn}()`;
                 }
                 else if (l.kind === "delimited") {
-                    call = `p.parseDelimitedList(${goCtx}, (*Parser).${elemFn})`;
+                    call = `p.parseDelimited_${goCtx}_${elemFn}()`;
                 }
                 else {
-                    call = `p.parseBracketedList(${goCtx}, (*Parser).${elemFn}, ast.Kind${l.open}, ast.Kind${l.close})`;
+                    call = `p.parseBracketed_${goCtx}_${elemFn}_${l.open}_${l.close}()`;
                 }
                 if (l.return) {
                     w.write(`return ${call}`);
@@ -1353,7 +1353,289 @@ function emitSteps(w: CodeWriter, steps: Step[], prod: ProductionSpec) {
     emitStepList(steps);
 }
 
+function generateSpecializedListHelpers(w: CodeWriter, spec: ParserSpec, tables: TableAnalysis) {
+    const listSpecs = new Map<string, { kind: "list" | "delimited" | "bracketed"; context: string; elemFn: string; open?: string; close?: string; }>();
+    const walk = (o: unknown) => {
+        if (!o || typeof o !== "object") return;
+        if (Array.isArray(o)) {
+            o.forEach(walk);
+            return;
+        }
+        const r = o as Record<string, unknown>;
+        if (r.list && typeof r.list === "object") {
+            const l = r.list as { kind: "list" | "delimited" | "bracketed"; context: string; element: string; open?: string; close?: string; };
+            const elemFn = /^[A-Z]/.test(l.element) ? deriveCamelMethodName(l.element) : l.element;
+            const key = `${l.kind}:${l.context}:${elemFn}:${l.open ?? ""}:${l.close ?? ""}`;
+            if (!listSpecs.has(key)) listSpecs.set(key, { kind: l.kind, context: l.context, elemFn, open: l.open, close: l.close });
+            if (l.kind === "bracketed") {
+                const dKey = `delimited:${l.context}:${elemFn}::`;
+                if (!listSpecs.has(dKey)) listSpecs.set(dKey, { kind: "delimited", context: l.context, elemFn });
+            }
+        }
+        for (const v of Object.values(r)) walk(v);
+    };
+    walk(spec.productions);
+
+    const emitTerminatorExpr = (ctx: string): string => {
+        const goCtx = goContextName(ctx);
+        const ctxSpec = spec.contexts[ctx];
+        if (!ctxSpec) return `p.isListTerminator(${goCtx})`;
+        if (tables.dynamicTerminatorContexts.includes(ctx)) {
+            return `p.token == ast.KindEndOfFile || (${emitCondition(ctxSpec.terminator)})`;
+        }
+        const excludedTok = tables.negatedTerminatorContexts.get(ctx);
+        if (excludedTok) {
+            return `p.token == ast.KindEndOfFile || p.token != ast.Kind${excludedTok}`;
+        }
+        return `parsingContextTerminatorMask[p.token]&(1<<uint(${goCtx})) != 0`;
+    };
+
+    const hasInlineableElementCond = (c: Condition): boolean => {
+        if ("switch" in c) return false;
+        if ("flag" in c && c.flag === "inErrorRecovery") return false;
+        if ("not" in c) return hasInlineableElementCond(c.not);
+        if ("and" in c) return c.and.every(hasInlineableElementCond);
+        if ("or" in c) return c.or.every(hasInlineableElementCond);
+        return true;
+    };
+
+    const emitElementExpr = (ctx: string): string => {
+        const goCtx = goContextName(ctx);
+        const ctxSpec = spec.contexts[ctx];
+        if (ctxSpec && hasInlineableElementCond(ctxSpec.element)) {
+            return emitCondition(ctxSpec.element);
+        }
+        return `p.isListElement(${goCtx}, false)`;
+    };
+
+    for (const key of [...listSpecs.keys()].sort()) {
+        const s = listSpecs.get(key)!;
+        const goCtx = goContextName(s.context);
+        if (s.kind === "list") {
+            w.write(`func (p *Parser) parseList_${goCtx}_${s.elemFn}() *ast.NodeList {`);
+            w.push();
+            w.write("pos := p.nodePos()");
+            w.write("saveParsingContexts := p.parsingContexts");
+            w.write(`p.parsingContexts |= 1 << ${goCtx}`);
+            w.write("outerReparseList := p.reparseList");
+            w.write("p.reparseList = nil");
+            w.write("var stackBuf [16]*ast.Node");
+            w.write("list := stackBuf[:0]");
+            w.write(`for !(${emitTerminatorExpr(s.context)}) {`);
+            w.push();
+            w.write(`if ${emitElementExpr(s.context)} {`);
+            w.push();
+            w.write(`elt := p.${s.elemFn}()`);
+            w.write("if len(p.reparseList) != 0 {");
+            w.push();
+            w.write("for _, e := range p.reparseList {");
+            w.push();
+            if (goCtx !== "PCSourceElements" && goCtx !== "PCBlockStatements") {
+                w.write("if ast.IsJSTypeAliasDeclaration(e) || ast.IsJSImportDeclaration(e) {");
+                w.push();
+                w.write("outerReparseList = append(outerReparseList, e)");
+                w.pop();
+                w.write("} else {");
+                w.push();
+                w.write("list = append(list, e)");
+                w.pop();
+                w.write("}");
+            }
+            else {
+                w.write("list = append(list, e)");
+            }
+            w.pop();
+            w.write("}");
+            w.write("p.reparseList = nil");
+            w.pop();
+            w.write("}");
+            w.write("list = append(list, elt)");
+            w.write("continue");
+            w.pop();
+            w.write("}");
+            w.write(`if p.abortParsingListOrMoveToNextToken(${goCtx}) {`);
+            w.push();
+            w.write("break");
+            w.pop();
+            w.write("}");
+            w.pop();
+            w.write("}");
+            w.write("p.reparseList = outerReparseList");
+            w.write("p.parsingContexts = saveParsingContexts");
+            w.write("return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))");
+            w.pop();
+            w.write("}");
+            w.write();
+        }
+        else if (s.kind === "delimited") {
+            w.write(`func (p *Parser) parseDelimited_${goCtx}_${s.elemFn}() *ast.NodeList {`);
+            w.push();
+            w.write("pos := p.nodePos()");
+            w.write("saveParsingContexts := p.parsingContexts");
+            w.write(`p.parsingContexts |= 1 << ${goCtx}`);
+            w.write("var stackBuf [16]*ast.Node");
+            w.write("list := stackBuf[:0]");
+            w.write("for {");
+            w.push();
+            w.write(`if ${emitElementExpr(s.context)} {`);
+            w.push();
+            w.write("startPos := p.nodePos()");
+            w.write(`element := p.${s.elemFn}()`);
+            w.write("if element == nil {");
+            w.push();
+            w.write("p.parsingContexts = saveParsingContexts");
+            w.write("return nil");
+            w.pop();
+            w.write("}");
+            w.write("list = append(list, element)");
+            w.write("if p.parseOptional(ast.KindCommaToken) {");
+            w.push();
+            w.write("continue");
+            w.pop();
+            w.write("}");
+            w.write(`if ${emitTerminatorExpr(s.context)} {`);
+            w.push();
+            w.write("break");
+            w.pop();
+            w.write("}");
+            if (goCtx === "PCEnumMembers") {
+                w.write("if p.token != ast.KindCommaToken {");
+                w.push();
+                w.write("p.parseErrorAtCurrentToken(diagnostics.An_enum_member_name_must_be_followed_by_a_or)");
+                w.pop();
+                w.write("} else {");
+                w.push();
+                w.write("p.parseExpected(ast.KindCommaToken)");
+                w.pop();
+                w.write("}");
+            }
+            else {
+                w.write("p.parseExpected(ast.KindCommaToken)");
+            }
+            if (goCtx === "PCObjectLiteralMembers" || goCtx === "PCImportAttributes") {
+                w.write("if p.token == ast.KindSemicolonToken && !p.hasPrecedingLineBreak() {");
+                w.push();
+                w.write("p.nextToken()");
+                w.pop();
+                w.write("}");
+            }
+            w.write("if startPos == p.nodePos() {");
+            w.push();
+            w.write("p.nextToken()");
+            w.pop();
+            w.write("}");
+            w.write("continue");
+            w.pop();
+            w.write("}");
+            w.write(`if ${emitTerminatorExpr(s.context)} {`);
+            w.push();
+            w.write("break");
+            w.pop();
+            w.write("}");
+            w.write(`if p.abortParsingListOrMoveToNextToken(${goCtx}) {`);
+            w.push();
+            w.write("break");
+            w.pop();
+            w.write("}");
+            w.pop();
+            w.write("}");
+            w.write("p.parsingContexts = saveParsingContexts");
+            w.write("return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))");
+            w.pop();
+            w.write("}");
+            w.write();
+        }
+        else {
+            w.write(`func (p *Parser) parseBracketed_${goCtx}_${s.elemFn}_${s.open}_${s.close}() *ast.NodeList {`);
+            w.push();
+            w.write(`if p.parseExpected(ast.Kind${s.open}) {`);
+            w.push();
+            w.write(`result := p.parseDelimited_${goCtx}_${s.elemFn}()`);
+            w.write(`p.parseExpected(ast.Kind${s.close})`);
+            w.write("return result");
+            w.pop();
+            w.write("}");
+            w.write("return p.createMissingList()");
+            w.pop();
+            w.write("}");
+            w.write();
+        }
+    }
+}
+
 function generateSpecializedHotProduction(w: CodeWriter, name: string): boolean {
+    if (name === "ParametersWorker") {
+        // Monomorphized PCParameters loop: avoids per-call closure and heap slice setup.
+        w.write("func (p *Parser) parseParametersWorker(flags ParseFlags, allowAmbiguity bool) *ast.NodeList {");
+        w.push();
+        w.write("inAwaitContext := p.contextFlags&ast.NodeFlagsAwaitContext != 0");
+        w.write("saveContextFlags := p.contextFlags");
+        w.write("p.setContextFlags(ast.NodeFlagsYieldContext, flags&ParseFlagsYield != 0)");
+        w.write("p.setContextFlags(ast.NodeFlagsAwaitContext, flags&ParseFlagsAwait != 0)");
+        w.write("pos := p.nodePos()");
+        w.write("saveParsingContexts := p.parsingContexts");
+        w.write("p.parsingContexts |= 1 << PCParameters");
+        w.write("var stackBuf [16]*ast.Node");
+        w.write("list := stackBuf[:0]");
+        w.write("isType := flags&ParseFlagsType != 0");
+        w.write("for {");
+        w.push();
+        w.write("if p.isStartOfParameter(false) {");
+        w.push();
+        w.write("startPos := p.nodePos()");
+        w.write("element := p.parseParameterEx(inAwaitContext, allowAmbiguity)");
+        w.write("if element == nil {");
+        w.push();
+        w.write("p.parsingContexts = saveParsingContexts");
+        w.write("p.contextFlags = saveContextFlags");
+        w.write("return nil");
+        w.pop();
+        w.write("}");
+        w.write("if !isType {");
+        w.push();
+        w.write("p.checkJSSyntax(element)");
+        w.pop();
+        w.write("}");
+        w.write("list = append(list, element)");
+        w.write("if p.parseOptional(ast.KindCommaToken) {");
+        w.push();
+        w.write("continue");
+        w.pop();
+        w.write("}");
+        w.write("if parsingContextTerminatorMask[p.token]&(1<<uint(PCParameters)) != 0 {");
+        w.push();
+        w.write("break");
+        w.pop();
+        w.write("}");
+        w.write("p.parseExpected(ast.KindCommaToken)");
+        w.write("if startPos == p.nodePos() {");
+        w.push();
+        w.write("p.nextToken()");
+        w.pop();
+        w.write("}");
+        w.write("continue");
+        w.pop();
+        w.write("}");
+        w.write("if parsingContextTerminatorMask[p.token]&(1<<uint(PCParameters)) != 0 {");
+        w.push();
+        w.write("break");
+        w.pop();
+        w.write("}");
+        w.write("if p.abortParsingListOrMoveToNextToken(PCParameters) {");
+        w.push();
+        w.write("break");
+        w.pop();
+        w.write("}");
+        w.pop();
+        w.write("}");
+        w.write("p.parsingContexts = saveParsingContexts");
+        w.write("p.contextFlags = saveContextFlags");
+        w.write("return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))");
+        w.pop();
+        w.write("}");
+        w.write();
+        return true;
+    }
     if (name === "Type") {
         // Fast path for non-qualified primitive keyword types and simple identifiers
         // followed by a clear type terminator (',', ')', ';', '}', ']', '>', '=', '=>').
@@ -1529,6 +1811,7 @@ export function buildGoParserSource(spec: ParserSpec): string {
 
     generateTables(w, spec, tables);
     generateParsingContextMethods(w, spec, tables);
+    generateSpecializedListHelpers(w, spec, tables);
 
     for (const [name, pred] of Object.entries(spec.predicates)) {
         generatePredicate(w, name, pred);

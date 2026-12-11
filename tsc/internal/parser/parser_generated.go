@@ -369,6 +369,758 @@ func (p *Parser) isListTerminator(kind ParsingContext) bool {
 	return false
 }
 
+func (p *Parser) parseBracketed_PCImportOrExportSpecifiers_parseExportSpecifier_OpenBraceToken_CloseBraceToken() *ast.NodeList {
+	if p.parseExpected(ast.KindOpenBraceToken) {
+		result := p.parseDelimited_PCImportOrExportSpecifiers_parseExportSpecifier()
+		p.parseExpected(ast.KindCloseBraceToken)
+		return result
+	}
+	return p.createMissingList()
+}
+
+func (p *Parser) parseBracketed_PCImportOrExportSpecifiers_parseImportSpecifier_OpenBraceToken_CloseBraceToken() *ast.NodeList {
+	if p.parseExpected(ast.KindOpenBraceToken) {
+		result := p.parseDelimited_PCImportOrExportSpecifiers_parseImportSpecifier()
+		p.parseExpected(ast.KindCloseBraceToken)
+		return result
+	}
+	return p.createMissingList()
+}
+
+func (p *Parser) parseBracketed_PCParameters_parseParameter_OpenBracketToken_CloseBracketToken() *ast.NodeList {
+	if p.parseExpected(ast.KindOpenBracketToken) {
+		result := p.parseDelimited_PCParameters_parseParameter()
+		p.parseExpected(ast.KindCloseBracketToken)
+		return result
+	}
+	return p.createMissingList()
+}
+
+func (p *Parser) parseBracketed_PCTupleElementTypes_parseTupleElementNameOrTupleElementType_OpenBracketToken_CloseBracketToken() *ast.NodeList {
+	if p.parseExpected(ast.KindOpenBracketToken) {
+		result := p.parseDelimited_PCTupleElementTypes_parseTupleElementNameOrTupleElementType()
+		p.parseExpected(ast.KindCloseBracketToken)
+		return result
+	}
+	return p.createMissingList()
+}
+
+func (p *Parser) parseBracketed_PCTypeArguments_parseType_LessThanToken_GreaterThanToken() *ast.NodeList {
+	if p.parseExpected(ast.KindLessThanToken) {
+		result := p.parseDelimited_PCTypeArguments_parseType()
+		p.parseExpected(ast.KindGreaterThanToken)
+		return result
+	}
+	return p.createMissingList()
+}
+
+func (p *Parser) parseBracketed_PCTypeParameters_parseTypeParameter_LessThanToken_GreaterThanToken() *ast.NodeList {
+	if p.parseExpected(ast.KindLessThanToken) {
+		result := p.parseDelimited_PCTypeParameters_parseTypeParameter()
+		p.parseExpected(ast.KindGreaterThanToken)
+		return result
+	}
+	return p.createMissingList()
+}
+
+func (p *Parser) parseDelimited_PCArgumentExpressions_parseArgumentExpression() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCArgumentExpressions
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if p.token == ast.KindDotDotDotToken || p.isStartOfExpression() {
+			startPos := p.nodePos()
+			element := p.parseArgumentExpression()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCArgumentExpressions)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCArgumentExpressions)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCArgumentExpressions) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCArrayBindingElements_parseArrayBindingElement() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCArrayBindingElements
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if (p.token == ast.KindCommaToken || p.token == ast.KindDotDotDotToken) || p.isBindingIdentifierOrPrivateIdentifierOrPattern() {
+			startPos := p.nodePos()
+			element := p.parseArrayBindingElement()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCArrayBindingElements)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCArrayBindingElements)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCArrayBindingElements) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCArrayLiteralMembers_parseArgumentOrArrayLiteralElement() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCArrayLiteralMembers
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if (p.token == ast.KindCommaToken || p.token == ast.KindDotToken || p.token == ast.KindDotDotDotToken) || p.isStartOfExpression() {
+			startPos := p.nodePos()
+			element := p.parseArgumentOrArrayLiteralElement()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCArrayLiteralMembers)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCArrayLiteralMembers)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCArrayLiteralMembers) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCEnumMembers_parseEnumMember() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCEnumMembers
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if p.token == ast.KindOpenBracketToken || p.isLiteralPropertyName() {
+			startPos := p.nodePos()
+			element := p.parseEnumMember()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCEnumMembers)) != 0 {
+				break
+			}
+			if p.token != ast.KindCommaToken {
+				p.parseErrorAtCurrentToken(diagnostics.An_enum_member_name_must_be_followed_by_a_or)
+			} else {
+				p.parseExpected(ast.KindCommaToken)
+			}
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCEnumMembers)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCEnumMembers) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCImportAttributes_parseImportAttribute() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCImportAttributes
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if p.isImportAttributeName() {
+			startPos := p.nodePos()
+			element := p.parseImportAttribute()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCImportAttributes)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if p.token == ast.KindSemicolonToken && !p.hasPrecedingLineBreak() {
+				p.nextToken()
+			}
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCImportAttributes)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCImportAttributes) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCImportOrExportSpecifiers_parseExportSpecifier() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCImportOrExportSpecifiers
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if p.isListElement(PCImportOrExportSpecifiers, false) {
+			startPos := p.nodePos()
+			element := p.parseExportSpecifier()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCImportOrExportSpecifiers)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCImportOrExportSpecifiers)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCImportOrExportSpecifiers) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCImportOrExportSpecifiers_parseImportSpecifier() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCImportOrExportSpecifiers
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if p.isListElement(PCImportOrExportSpecifiers, false) {
+			startPos := p.nodePos()
+			element := p.parseImportSpecifier()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCImportOrExportSpecifiers)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCImportOrExportSpecifiers)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCImportOrExportSpecifiers) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCObjectBindingElements_parseObjectBindingElement() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCObjectBindingElements
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if (p.token == ast.KindOpenBracketToken || p.token == ast.KindDotDotDotToken) || p.isLiteralPropertyName() {
+			startPos := p.nodePos()
+			element := p.parseObjectBindingElement()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCObjectBindingElements)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCObjectBindingElements)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCObjectBindingElements) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCObjectLiteralMembers_parseObjectLiteralElement() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCObjectLiteralMembers
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if (p.token == ast.KindOpenBracketToken || p.token == ast.KindAsteriskToken || p.token == ast.KindDotDotDotToken || p.token == ast.KindDotToken) || p.isLiteralPropertyName() {
+			startPos := p.nodePos()
+			element := p.parseObjectLiteralElement()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCObjectLiteralMembers)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if p.token == ast.KindSemicolonToken && !p.hasPrecedingLineBreak() {
+				p.nextToken()
+			}
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCObjectLiteralMembers)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCObjectLiteralMembers) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCParameters_parseParameter() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCParameters
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if p.isStartOfParameter(false) {
+			startPos := p.nodePos()
+			element := p.parseParameter()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCParameters)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCParameters)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCParameters) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCTupleElementTypes_parseTupleElementNameOrTupleElementType() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCTupleElementTypes
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if p.token == ast.KindCommaToken || p.isStartOfType(false) {
+			startPos := p.nodePos()
+			element := p.parseTupleElementNameOrTupleElementType()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCTupleElementTypes)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCTupleElementTypes)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCTupleElementTypes) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCTypeArguments_parseType() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCTypeArguments
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if p.token == ast.KindCommaToken || p.isStartOfType(false) {
+			startPos := p.nodePos()
+			element := p.parseType()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if p.token == ast.KindEndOfFile || p.token != ast.KindCommaToken {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if p.token == ast.KindEndOfFile || p.token != ast.KindCommaToken {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCTypeArguments) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseDelimited_PCTypeParameters_parseTypeParameter() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCTypeParameters
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for {
+		if (p.token == ast.KindInKeyword || p.token == ast.KindConstKeyword) || p.isIdentifier() {
+			startPos := p.nodePos()
+			element := p.parseTypeParameter()
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				return nil
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCTypeParameters)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
+		}
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCTypeParameters)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCTypeParameters) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseList_PCBlockStatements_parseStatement() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCBlockStatements
+	outerReparseList := p.reparseList
+	p.reparseList = nil
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for !(parsingContextTerminatorMask[p.token]&(1<<uint(PCBlockStatements)) != 0) {
+		if p.isListElement(PCBlockStatements, false) {
+			elt := p.parseStatement()
+			if len(p.reparseList) != 0 {
+				for _, e := range p.reparseList {
+					list = append(list, e)
+				}
+				p.reparseList = nil
+			}
+			list = append(list, elt)
+			continue
+		}
+		if p.abortParsingListOrMoveToNextToken(PCBlockStatements) {
+			break
+		}
+	}
+	p.reparseList = outerReparseList
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseList_PCClassMembers_parseClassElement() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCClassMembers
+	outerReparseList := p.reparseList
+	p.reparseList = nil
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for !(parsingContextTerminatorMask[p.token]&(1<<uint(PCClassMembers)) != 0) {
+		if p.isListElement(PCClassMembers, false) {
+			elt := p.parseClassElement()
+			if len(p.reparseList) != 0 {
+				for _, e := range p.reparseList {
+					if ast.IsJSTypeAliasDeclaration(e) || ast.IsJSImportDeclaration(e) {
+						outerReparseList = append(outerReparseList, e)
+					} else {
+						list = append(list, e)
+					}
+				}
+				p.reparseList = nil
+			}
+			list = append(list, elt)
+			continue
+		}
+		if p.abortParsingListOrMoveToNextToken(PCClassMembers) {
+			break
+		}
+	}
+	p.reparseList = outerReparseList
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseList_PCJsxAttributes_parseJsxAttribute() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCJsxAttributes
+	outerReparseList := p.reparseList
+	p.reparseList = nil
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for !(parsingContextTerminatorMask[p.token]&(1<<uint(PCJsxAttributes)) != 0) {
+		if tokenIsIdentifierOrKeyword(p.token) || p.token == ast.KindOpenBraceToken {
+			elt := p.parseJsxAttribute()
+			if len(p.reparseList) != 0 {
+				for _, e := range p.reparseList {
+					if ast.IsJSTypeAliasDeclaration(e) || ast.IsJSImportDeclaration(e) {
+						outerReparseList = append(outerReparseList, e)
+					} else {
+						list = append(list, e)
+					}
+				}
+				p.reparseList = nil
+			}
+			list = append(list, elt)
+			continue
+		}
+		if p.abortParsingListOrMoveToNextToken(PCJsxAttributes) {
+			break
+		}
+	}
+	p.reparseList = outerReparseList
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseList_PCSwitchClauseStatements_parseStatement() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCSwitchClauseStatements
+	outerReparseList := p.reparseList
+	p.reparseList = nil
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for !(parsingContextTerminatorMask[p.token]&(1<<uint(PCSwitchClauseStatements)) != 0) {
+		if p.isListElement(PCSwitchClauseStatements, false) {
+			elt := p.parseStatement()
+			if len(p.reparseList) != 0 {
+				for _, e := range p.reparseList {
+					if ast.IsJSTypeAliasDeclaration(e) || ast.IsJSImportDeclaration(e) {
+						outerReparseList = append(outerReparseList, e)
+					} else {
+						list = append(list, e)
+					}
+				}
+				p.reparseList = nil
+			}
+			list = append(list, elt)
+			continue
+		}
+		if p.abortParsingListOrMoveToNextToken(PCSwitchClauseStatements) {
+			break
+		}
+	}
+	p.reparseList = outerReparseList
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseList_PCSwitchClauses_parseCaseOrDefaultClause() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCSwitchClauses
+	outerReparseList := p.reparseList
+	p.reparseList = nil
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for !(parsingContextTerminatorMask[p.token]&(1<<uint(PCSwitchClauses)) != 0) {
+		if p.token == ast.KindCaseKeyword || p.token == ast.KindDefaultKeyword {
+			elt := p.parseCaseOrDefaultClause()
+			if len(p.reparseList) != 0 {
+				for _, e := range p.reparseList {
+					if ast.IsJSTypeAliasDeclaration(e) || ast.IsJSImportDeclaration(e) {
+						outerReparseList = append(outerReparseList, e)
+					} else {
+						list = append(list, e)
+					}
+				}
+				p.reparseList = nil
+			}
+			list = append(list, elt)
+			continue
+		}
+		if p.abortParsingListOrMoveToNextToken(PCSwitchClauses) {
+			break
+		}
+	}
+	p.reparseList = outerReparseList
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
+func (p *Parser) parseList_PCTypeMembers_parseTypeMember() *ast.NodeList {
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCTypeMembers
+	outerReparseList := p.reparseList
+	p.reparseList = nil
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	for !(parsingContextTerminatorMask[p.token]&(1<<uint(PCTypeMembers)) != 0) {
+		if p.lookAhead((*Parser).scanTypeMemberStart) {
+			elt := p.parseTypeMember()
+			if len(p.reparseList) != 0 {
+				for _, e := range p.reparseList {
+					if ast.IsJSTypeAliasDeclaration(e) || ast.IsJSImportDeclaration(e) {
+						outerReparseList = append(outerReparseList, e)
+					} else {
+						list = append(list, e)
+					}
+				}
+				p.reparseList = nil
+			}
+			list = append(list, elt)
+			continue
+		}
+		if p.abortParsingListOrMoveToNextToken(PCTypeMembers) {
+			break
+		}
+	}
+	p.reparseList = outerReparseList
+	p.parsingContexts = saveParsingContexts
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
+}
+
 func (p *Parser) isLiteralPropertyName() bool {
 	return (tokenIsIdentifierOrKeyword(p.token) || (p.token == ast.KindStringLiteral || p.token == ast.KindNumericLiteral || p.token == ast.KindBigIntLiteral))
 }
@@ -1240,7 +1992,7 @@ func (p *Parser) parseBlock(ignoreMissingOpenBrace bool, diagnosticMessage *diag
 	openParsed := p.parseExpectedWithDiagnostic(ast.KindOpenBraceToken, diagnosticMessage, true)
 	if openParsed || ignoreMissingOpenBrace {
 		multiline = p.hasPrecedingLineBreak()
-		statements = p.parseList(PCBlockStatements, (*Parser).parseStatement)
+		statements = p.parseList_PCBlockStatements_parseStatement()
 		p.parseExpectedMatchingBrackets(ast.KindOpenBraceToken, ast.KindCloseBraceToken, openParsed, openPos)
 	} else {
 		result := p.finishNode(p.factory.NewBlock(p.createMissingList(), multiline), pos)
@@ -1380,7 +2132,7 @@ func (p *Parser) parseCaseClause() *ast.Node {
 	p.parseExpected(ast.KindCaseKeyword)
 	expression := p.parseExpressionAllowIn()
 	p.parseExpected(ast.KindColonToken)
-	statements := p.parseList(PCSwitchClauseStatements, (*Parser).parseStatement)
+	statements := p.parseList_PCSwitchClauseStatements_parseStatement()
 	result := p.finishNode(p.factory.NewCaseClause(expression, statements), pos)
 	p.withJSDoc(result, jsdoc)
 	return result
@@ -1391,7 +2143,7 @@ func (p *Parser) parseDefaultClause() *ast.Node {
 	jsdoc := p.jsdocScannerInfo()
 	p.parseExpected(ast.KindDefaultKeyword)
 	p.parseExpected(ast.KindColonToken)
-	statements := p.parseList(PCSwitchClauseStatements, (*Parser).parseStatement)
+	statements := p.parseList_PCSwitchClauseStatements_parseStatement()
 	result := p.finishNode(p.factory.NewDefaultClause(statements), pos)
 	p.withJSDoc(result, jsdoc)
 	return result
@@ -1408,7 +2160,7 @@ func (p *Parser) parseCaseBlock() *ast.Node {
 	pos := p.nodePos()
 	jsdoc := p.jsdocScannerInfo()
 	p.parseExpected(ast.KindOpenBraceToken)
-	clauses := p.parseList(PCSwitchClauses, (*Parser).parseCaseOrDefaultClause)
+	clauses := p.parseList_PCSwitchClauses_parseCaseOrDefaultClause()
 	p.parseExpected(ast.KindCloseBraceToken)
 	result := p.finishNode(p.factory.NewCaseBlock(clauses), pos)
 	p.withJSDoc(result, jsdoc)
@@ -1684,7 +2436,7 @@ func (p *Parser) parseArrayBindingPattern() *ast.Node {
 	var elements *ast.NodeList
 	saveContextFlags := p.contextFlags
 	p.setContextFlags(ast.NodeFlagsDisallowInContext, false)
-	elements = p.parseDelimitedList(PCArrayBindingElements, (*Parser).parseArrayBindingElement)
+	elements = p.parseDelimited_PCArrayBindingElements_parseArrayBindingElement()
 	p.contextFlags = saveContextFlags
 	p.parseExpected(ast.KindCloseBracketToken)
 	return p.finishNode(p.factory.NewBindingPattern(ast.KindArrayBindingPattern, elements), pos)
@@ -1709,7 +2461,7 @@ func (p *Parser) parseObjectBindingPattern() *ast.Node {
 	var elements *ast.NodeList
 	saveContextFlags := p.contextFlags
 	p.setContextFlags(ast.NodeFlagsDisallowInContext, false)
-	elements = p.parseDelimitedList(PCObjectBindingElements, (*Parser).parseObjectBindingElement)
+	elements = p.parseDelimited_PCObjectBindingElements_parseObjectBindingElement()
 	p.contextFlags = saveContextFlags
 	p.parseExpected(ast.KindCloseBraceToken)
 	return p.finishNode(p.factory.NewBindingPattern(ast.KindObjectBindingPattern, elements), pos)
@@ -1795,7 +2547,7 @@ func (p *Parser) parseEnumDeclaration(pos int, jsdoc jsdocScannerInfo, modifiers
 	if p.parseExpected(ast.KindOpenBraceToken) {
 		saveContextFlags := p.contextFlags
 		p.setContextFlags(ast.NodeFlagsYieldContext|ast.NodeFlagsAwaitContext, false)
-		members = p.parseDelimitedList(PCEnumMembers, (*Parser).parseEnumMember)
+		members = p.parseDelimited_PCEnumMembers_parseEnumMember()
 		p.contextFlags = saveContextFlags
 		p.parseExpected(ast.KindCloseBraceToken)
 	} else {
@@ -1811,7 +2563,7 @@ func (p *Parser) parseModuleBlock() *ast.Node {
 	pos := p.nodePos()
 	var statements *ast.NodeList
 	if p.parseExpected(ast.KindOpenBraceToken) {
-		statements = p.parseList(PCBlockStatements, (*Parser).parseStatement)
+		statements = p.parseList_PCBlockStatements_parseStatement()
 		p.parseExpected(ast.KindCloseBraceToken)
 	} else {
 		statements = p.createMissingList()
@@ -1843,7 +2595,7 @@ func (p *Parser) parseNamespaceImport() *ast.Node {
 
 func (p *Parser) parseNamedImports() *ast.Node {
 	pos := p.nodePos()
-	imports := p.parseBracketedList(PCImportOrExportSpecifiers, (*Parser).parseImportSpecifier, ast.KindOpenBraceToken, ast.KindCloseBraceToken)
+	imports := p.parseBracketed_PCImportOrExportSpecifiers_parseImportSpecifier_OpenBraceToken_CloseBraceToken()
 	return p.finishNode(p.factory.NewNamedImports(imports), pos)
 }
 
@@ -1854,7 +2606,7 @@ func (p *Parser) parseNamespaceExport(pos int) *ast.Node {
 
 func (p *Parser) parseNamedExports() *ast.Node {
 	pos := p.nodePos()
-	exports := p.parseBracketedList(PCImportOrExportSpecifiers, (*Parser).parseExportSpecifier, ast.KindOpenBraceToken, ast.KindCloseBraceToken)
+	exports := p.parseBracketed_PCImportOrExportSpecifiers_parseExportSpecifier_OpenBraceToken_CloseBraceToken()
 	return p.finishNode(p.factory.NewNamedExports(exports), pos)
 }
 
@@ -2305,7 +3057,7 @@ func (p *Parser) parseClassDeclarationOrExpression(pos int, jsdoc jsdocScannerIn
 	}
 	heritageClauses = p.parseHeritageClauses(false)
 	if p.parseExpected(ast.KindOpenBraceToken) {
-		members = p.parseList(PCClassMembers, (*Parser).parseClassElement)
+		members = p.parseList_PCClassMembers_parseClassElement()
 		p.parseExpected(ast.KindCloseBraceToken)
 	} else {
 		members = p.createMissingList()
@@ -2813,7 +3565,7 @@ func (p *Parser) parseTypeArgumentsOfTypeReference() *ast.NodeList {
 
 func (p *Parser) parseTypeArguments() *ast.NodeList {
 	if p.token == ast.KindLessThanToken {
-		return p.parseBracketedList(PCTypeArguments, (*Parser).parseType, ast.KindLessThanToken, ast.KindGreaterThanToken)
+		return p.parseBracketed_PCTypeArguments_parseType_LessThanToken_GreaterThanToken()
 	}
 	return nil
 }
@@ -2855,7 +3607,7 @@ func (p *Parser) parseMappedType() *ast.Node {
 	}
 	typeNode := p.parseTypeAnnotation()
 	p.parseSemicolon()
-	members := p.parseList(PCTypeMembers, (*Parser).parseTypeMember)
+	members := p.parseList_PCTypeMembers_parseTypeMember()
 	p.parseExpected(ast.KindCloseBraceToken)
 	return p.finishNode(p.factory.NewMappedTypeNode(readonlyToken, typeParameter, nameType, questionToken, typeNode, members), pos)
 }
@@ -2892,7 +3644,7 @@ func (p *Parser) parseTypeMember() *ast.Node {
 
 func (p *Parser) parseTypeParameters() *ast.NodeList {
 	if p.token == ast.KindLessThanToken {
-		return p.parseBracketedList(PCTypeParameters, (*Parser).parseTypeParameter, ast.KindLessThanToken, ast.KindGreaterThanToken)
+		return p.parseBracketed_PCTypeParameters_parseTypeParameter_LessThanToken_GreaterThanToken()
 	}
 	return nil
 }
@@ -2918,7 +3670,7 @@ func (p *Parser) parseTypeParameter() *ast.Node {
 }
 
 func (p *Parser) parseIndexSignatureDeclaration(pos int, jsdoc jsdocScannerInfo, modifiers *ast.ModifierList) *ast.Node {
-	parameters := p.parseBracketedList(PCParameters, (*Parser).parseParameter, ast.KindOpenBracketToken, ast.KindCloseBracketToken)
+	parameters := p.parseBracketed_PCParameters_parseParameter_OpenBracketToken_CloseBracketToken()
 	typeNode := p.parseTypeAnnotation()
 	p.parseTypeMemberSemicolon()
 	result := p.finishNode(p.factory.NewIndexSignatureDeclaration(modifiers, parameters, typeNode), pos)
@@ -2934,7 +3686,7 @@ func (p *Parser) parseTypeLiteral() *ast.Node {
 
 func (p *Parser) parseObjectTypeMembers() *ast.NodeList {
 	if p.parseExpected(ast.KindOpenBraceToken) {
-		members := p.parseList(PCTypeMembers, (*Parser).parseTypeMember)
+		members := p.parseList_PCTypeMembers_parseTypeMember()
 		p.parseExpected(ast.KindCloseBraceToken)
 		return members
 	}
@@ -2943,7 +3695,7 @@ func (p *Parser) parseObjectTypeMembers() *ast.NodeList {
 
 func (p *Parser) parseTupleType() *ast.Node {
 	pos := p.nodePos()
-	elements := p.parseBracketedList(PCTupleElementTypes, (*Parser).parseTupleElementNameOrTupleElementType, ast.KindOpenBracketToken, ast.KindCloseBracketToken)
+	elements := p.parseBracketed_PCTupleElementTypes_parseTupleElementNameOrTupleElementType_OpenBracketToken_CloseBracketToken()
 	return p.finishNode(p.factory.NewTupleTypeNode(elements), pos)
 }
 
@@ -3511,7 +4263,7 @@ func (p *Parser) parseImportAttributes(token ast.Kind, skipKeyword bool) *ast.No
 	openBracePosition := p.scanner.TokenStart()
 	if p.parseExpected(ast.KindOpenBraceToken) {
 		multiLine = p.hasPrecedingLineBreak()
-		elements = p.parseDelimitedList(PCImportAttributes, (*Parser).parseImportAttribute)
+		elements = p.parseDelimited_PCImportAttributes_parseImportAttribute()
 		if !p.parseExpected(ast.KindCloseBraceToken) {
 			if len(p.diagnostics) != 0 {
 				lastDiagnostic := p.diagnostics[len(p.diagnostics)-1]
@@ -3583,20 +4335,51 @@ func (p *Parser) parseModifiersForConstructorType() *ast.ModifierList {
 }
 
 func (p *Parser) parseParametersWorker(flags ParseFlags, allowAmbiguity bool) *ast.NodeList {
-	inAwaitContext := (p.contextFlags & ast.NodeFlagsAwaitContext) != 0
-	var parameters *ast.NodeList
+	inAwaitContext := p.contextFlags&ast.NodeFlagsAwaitContext != 0
 	saveContextFlags := p.contextFlags
-	p.setContextFlags(ast.NodeFlagsYieldContext, (flags&ParseFlagsYield) != 0)
-	p.setContextFlags(ast.NodeFlagsAwaitContext, (flags&ParseFlagsAwait) != 0)
-	parameters = p.parseDelimitedList(PCParameters, func(p *Parser) *ast.Node {
-		parameter := p.parseParameterEx(inAwaitContext, allowAmbiguity)
-		if parameter != nil && (flags&ParseFlagsType) == 0 {
-			p.checkJSSyntax(parameter)
+	p.setContextFlags(ast.NodeFlagsYieldContext, flags&ParseFlagsYield != 0)
+	p.setContextFlags(ast.NodeFlagsAwaitContext, flags&ParseFlagsAwait != 0)
+	pos := p.nodePos()
+	saveParsingContexts := p.parsingContexts
+	p.parsingContexts |= 1 << PCParameters
+	var stackBuf [16]*ast.Node
+	list := stackBuf[:0]
+	isType := flags&ParseFlagsType != 0
+	for {
+		if p.isStartOfParameter(false) {
+			startPos := p.nodePos()
+			element := p.parseParameterEx(inAwaitContext, allowAmbiguity)
+			if element == nil {
+				p.parsingContexts = saveParsingContexts
+				p.contextFlags = saveContextFlags
+				return nil
+			}
+			if !isType {
+				p.checkJSSyntax(element)
+			}
+			list = append(list, element)
+			if p.parseOptional(ast.KindCommaToken) {
+				continue
+			}
+			if parsingContextTerminatorMask[p.token]&(1<<uint(PCParameters)) != 0 {
+				break
+			}
+			p.parseExpected(ast.KindCommaToken)
+			if startPos == p.nodePos() {
+				p.nextToken()
+			}
+			continue
 		}
-		return parameter
-	})
+		if parsingContextTerminatorMask[p.token]&(1<<uint(PCParameters)) != 0 {
+			break
+		}
+		if p.abortParsingListOrMoveToNextToken(PCParameters) {
+			break
+		}
+	}
+	p.parsingContexts = saveParsingContexts
 	p.contextFlags = saveContextFlags
-	return parameters
+	return p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(list))
 }
 
 func (p *Parser) parseExpression() *ast.Expression {
@@ -3807,7 +4590,7 @@ func (p *Parser) parseArrayLiteralExpression() *ast.Expression {
 	openPos := p.scanner.TokenStart()
 	openParsed := p.parseExpected(ast.KindOpenBracketToken)
 	multiLine = p.hasPrecedingLineBreak()
-	elements = p.parseDelimitedList(PCArrayLiteralMembers, (*Parser).parseArgumentOrArrayLiteralElement)
+	elements = p.parseDelimited_PCArrayLiteralMembers_parseArgumentOrArrayLiteralElement()
 	p.parseExpectedMatchingBrackets(ast.KindOpenBracketToken, ast.KindCloseBracketToken, openParsed, openPos)
 	return p.finishNode(p.factory.NewArrayLiteralExpression(elements, multiLine), pos)
 }
@@ -3819,14 +4602,14 @@ func (p *Parser) parseObjectLiteralExpression() *ast.Expression {
 	openPos := p.scanner.TokenStart()
 	openParsed := p.parseExpected(ast.KindOpenBraceToken)
 	multiLine = p.hasPrecedingLineBreak()
-	properties = p.parseDelimitedList(PCObjectLiteralMembers, (*Parser).parseObjectLiteralElement)
+	properties = p.parseDelimited_PCObjectLiteralMembers_parseObjectLiteralElement()
 	p.parseExpectedMatchingBrackets(ast.KindOpenBraceToken, ast.KindCloseBraceToken, openParsed, openPos)
 	return p.finishNode(p.factory.NewObjectLiteralExpression(properties, multiLine), pos)
 }
 
 func (p *Parser) parseJsxAttributes() *ast.Node {
 	pos := p.nodePos()
-	attrs := p.parseList(PCJsxAttributes, (*Parser).parseJsxAttribute)
+	attrs := p.parseList_PCJsxAttributes_parseJsxAttribute()
 	return p.finishNode(p.factory.NewJsxAttributes(attrs), pos)
 }
 
@@ -4112,7 +4895,7 @@ func (p *Parser) tryParseTypeArgumentsInExpression() *ast.NodeList {
 	state := p.mark()
 	if p.reScanLessThanToken() == ast.KindLessThanToken {
 		p.nextToken()
-		typeArguments := p.parseDelimitedList(PCTypeArguments, (*Parser).parseType)
+		typeArguments := p.parseDelimited_PCTypeArguments_parseType()
 		if p.reScanGreaterThanToken() == ast.KindGreaterThanToken {
 			p.nextToken()
 			if p.canFollowTypeArgumentsInExpression() {
@@ -4222,7 +5005,7 @@ func (p *Parser) parseCallExpressionRest(pos int, expression *ast.Expression) *a
 
 func (p *Parser) parseArgumentList() *ast.NodeList {
 	p.parseExpected(ast.KindOpenParenToken)
-	result := p.parseDelimitedList(PCArgumentExpressions, (*Parser).parseArgumentExpression)
+	result := p.parseDelimited_PCArgumentExpressions_parseArgumentExpression()
 	p.parseExpected(ast.KindCloseParenToken)
 	return result
 }
