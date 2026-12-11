@@ -5604,7 +5604,7 @@ export class GeneratedParser extends ParserRuntime {
                     }
                 }
                 else {
-                    expression = this.parseMemberExpressionOrHigher();
+                    expression = this.parsePrimaryExpression();
                 }
             }
         }
@@ -5613,7 +5613,7 @@ export class GeneratedParser extends ParserRuntime {
                 expression = this.parseSuperExpression();
             }
             else {
-                expression = this.parseMemberExpressionOrHigher();
+                expression = this.parsePrimaryExpression();
             }
         }
         return this.parseCallExpressionRest(pos, expression);

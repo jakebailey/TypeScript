@@ -4004,14 +4004,14 @@ func (p *Parser) parseLeftHandSideExpressionOrHigher() *ast.Expression {
 					p.sourceFlags |= ast.NodeFlagsPossiblyContainsImportMeta
 				}
 			} else {
-				expression = p.parseMemberExpressionOrHigher()
+				expression = p.parsePrimaryExpression()
 			}
 		}
 	} else {
 		if p.token == ast.KindSuperKeyword {
 			expression = p.parseSuperExpression()
 		} else {
-			expression = p.parseMemberExpressionOrHigher()
+			expression = p.parsePrimaryExpression()
 		}
 	}
 	return p.parseCallExpressionRest(pos, expression)

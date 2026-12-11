@@ -527,12 +527,12 @@ rule LeftHandSideExpressionOrHigher [pos, cat=expression] -> Expression {
         @sourceFlags |= NodeFlags.PossiblyContainsImportMeta
       }
     } else {
-      expression = MemberExpressionOrHigher()
+      expression = PrimaryExpression()
     }
   } else if 'super' {
     expression = SuperExpression()
   } else {
-    expression = MemberExpressionOrHigher()
+    expression = PrimaryExpression()
   }
   // At this point we *may* be complete, or we may have consumed the start of a
   // CallExpression or OptionalExpression. Consume the rest of it here to be complete.
