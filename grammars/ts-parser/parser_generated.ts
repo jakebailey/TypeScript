@@ -3861,7 +3861,7 @@ export class GeneratedParser extends ParserRuntime {
             if ((this.token === SyntaxKind.TypeKeyword || this.scanner.TokenValue() == "type" || phaseModifierCandidate != SyntaxKind.Unknown)) {
                 let idPos = this.nodePos();
                 let idText: any = this.scanner.TokenValue();
-                this.nextToken();
+                this.nextTokenWithoutCheck();
                 if ((idText == "type" && (this.token !== SyntaxKind.FromKeyword || (this.isIdentifier() && this.lookAhead(p => p.nextTokenIsFromKeywordOrEqualsToken()))) && (this.isIdentifier() || this.tokenAfterImportDefinitelyProducesImportDeclaration()))) {
                     phaseModifier = SyntaxKind.TypeKeyword;
                     if (this.isIdentifier()) {
@@ -3917,17 +3917,17 @@ export class GeneratedParser extends ParserRuntime {
         if ((this.token === SyntaxKind.TypeKeyword || (this.token === SyntaxKind.Identifier && this.scanner.TokenValue() == "type"))) {
             let typePos = this.nodePos();
             let typeText: any = this.scanner.TokenValue();
-            this.nextToken();
+            this.nextTokenWithoutCheck();
             let typeEnd = this.nodePos();
             if (this.token === SyntaxKind.AsKeyword) {
                 let firstAsPos = this.nodePos();
                 let firstAsText: any = this.scanner.TokenValue();
-                this.nextToken();
+                this.nextTokenWithoutCheck();
                 let firstAsEnd = this.nodePos();
                 if (this.token === SyntaxKind.AsKeyword) {
                     let secondAsPos = this.nodePos();
                     let secondAsText: any = this.scanner.TokenValue();
-                    this.nextToken();
+                    this.nextTokenWithoutCheck();
                     let secondAsEnd = this.nodePos();
                     if (this.canParseModuleExportName()) {
                         isTypeOnly = true;

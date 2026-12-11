@@ -2681,6 +2681,7 @@ func (p *Parser) parseTypeHeritageClauseElement() *ast.HeritageClauseElement {
 			}
 			switch p.token {
 			case ast.KindDotToken, ast.KindQuestionDotToken, ast.KindOpenBracketToken, ast.KindOpenParenToken, ast.KindNoSubstitutionTemplateLiteral, ast.KindTemplateHead, ast.KindLessThanToken, ast.KindLessThanLessThanToken:
+				// intentionally empty
 			case ast.KindExclamationToken:
 				if p.hasPrecedingLineBreak() {
 					return p.finishNode(p.factory.NewTypeReferenceNode(typeName, typeArguments), pos)
@@ -3225,7 +3226,7 @@ func (p *Parser) parseImportDeclarationOrImportEqualsDeclaration(pos int, jsdoc 
 		if p.token == ast.KindTypeKeyword || p.scanner.TokenValue() == "type" || phaseModifierCandidate != ast.KindUnknown {
 			idPos := p.nodePos()
 			idText := p.scanner.TokenValue()
-			p.nextToken()
+			p.nextTokenWithoutCheck()
 			if idText == "type" && (p.token != ast.KindFromKeyword || (p.isIdentifier() && p.lookAhead((*Parser).nextTokenIsFromKeywordOrEqualsToken))) && (p.isIdentifier() || p.tokenAfterImportDefinitelyProducesImportDeclaration()) {
 				phaseModifier = ast.KindTypeKeyword
 				if p.isIdentifier() {
@@ -3277,17 +3278,17 @@ func (p *Parser) parseImportOrExportSpecifier(kind ast.Kind) (isTypeOnly bool, p
 	if p.token == ast.KindTypeKeyword || (p.token == ast.KindIdentifier && p.scanner.TokenValue() == "type") {
 		typePos := p.nodePos()
 		typeText := p.scanner.TokenValue()
-		p.nextToken()
+		p.nextTokenWithoutCheck()
 		typeEnd := p.nodePos()
 		if p.token == ast.KindAsKeyword {
 			firstAsPos := p.nodePos()
 			firstAsText := p.scanner.TokenValue()
-			p.nextToken()
+			p.nextTokenWithoutCheck()
 			firstAsEnd := p.nodePos()
 			if p.token == ast.KindAsKeyword {
 				secondAsPos := p.nodePos()
 				secondAsText := p.scanner.TokenValue()
-				p.nextToken()
+				p.nextTokenWithoutCheck()
 				secondAsEnd := p.nodePos()
 				if p.canParseModuleExportName() {
 					isTypeOnly = true
@@ -5050,6 +5051,7 @@ func (p *Parser) parseMemberExpressionRestEx(pos int, expression *ast.Expression
 					} else {
 						switch p.token {
 						case ast.KindDotToken, ast.KindOpenBracketToken, ast.KindLessThanToken, ast.KindLessThanLessThanToken:
+							// intentionally empty
 						case ast.KindExclamationToken:
 							if p.hasPrecedingLineBreak() {
 								return expression, typeArguments

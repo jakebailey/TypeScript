@@ -372,7 +372,6 @@ export const HOST_CONTRACT = {
         "scanner.TokenValue": { params: "", returns: "string", description: "Read decoded value of the current token" },
         "nextTokenJSDoc": { params: "", returns: "Kind", description: "Advance to the next JSDoc comment token" },
         "parseExpectedJSDoc": { params: "kind: Kind", returns: "bool", description: "Consume kind in JSDoc mode or emit missing-token diagnostic" },
-        "parseExpectedTokenJSDoc": { params: "kind: Kind", returns: "Node", description: "Consume kind as a token node in JSDoc mode" },
         "parseOptionalToken": { params: "kind: Kind", returns: "Node", description: "Consume kind as a token node if present, else return null" },
         "skipWhitespace": { params: "", returns: "void", description: "Skip JSDoc whitespace and newlines unless followed by EOF" },
         "skipWhitespaceOrAsterisk": { params: "", returns: "string", description: "Skip JSDoc whitespace/leading asterisks and return indentation text" },

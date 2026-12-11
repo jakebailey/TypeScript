@@ -1021,7 +1021,7 @@ rule ImportDeclarationOrImportEqualsDeclaration [spec="'import' ('type' | 'defer
     if 'type' || var(@tokenValue) == "type" || var(phaseModifierCandidate) != %Unknown {
       idPos := @pos
       idText := @tokenValue
-      next()
+      @nextTokenWithoutCheck()
       if var(idText) == "type" &&
           (!'from' || (isIdentifier() && lookAhead(nextTokenIsFromKeywordOrEqualsToken))) &&
           (isIdentifier() || tokenAfterImportDefinitelyProducesImportDeclaration()) {
@@ -1085,19 +1085,19 @@ rule ImportOrExportSpecifier (kind: Kind) -> (isTypeOnly: bool, propertyName: No
     // import { type as as as } from "mod"; - isTypeOnly: true,    name: as,    propertyName: as
     typePos := @pos
     typeText := @tokenValue
-    next()
+    @nextTokenWithoutCheck()
     typeEnd := @pos
     if 'as' {
       // { type as ...? }
       firstAsPos := @pos
       firstAsText := @tokenValue
-      next()
+      @nextTokenWithoutCheck()
       firstAsEnd := @pos
       if 'as' {
         // { type as as ...? }
         secondAsPos := @pos
         secondAsText := @tokenValue
-        next()
+        @nextTokenWithoutCheck()
         secondAsEnd := @pos
         if canParseModuleExportName() {
           // { type as as something }

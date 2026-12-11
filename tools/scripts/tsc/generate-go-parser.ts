@@ -1106,7 +1106,12 @@ function emitSteps(w: CodeWriter, steps: Step[], prod: ProductionSpec) {
                         : (c.tokens ?? []).map(t => `ast.Kind${t}`).join(", ");
                     w.write(`case ${labels}:`);
                     w.push();
-                    emitStepList(c.body);
+                    if (c.body.length === 0 && !c.fallthrough) {
+                        w.write("// intentionally empty");
+                    }
+                    else {
+                        emitStepList(c.body);
+                    }
                     if (c.fallthrough) {
                         w.write("fallthrough");
                     }

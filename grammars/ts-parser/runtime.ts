@@ -1448,10 +1448,6 @@ export class ParserRuntime {
         return this.parseExpected(kind);
     }
 
-    parseExpectedTokenJSDoc(kind: number): ASTNode {
-        return this.parseExpectedToken(kind);
-    }
-
     skipWhitespace(): void {}
 
     skipWhitespaceOrAsterisk(): string {

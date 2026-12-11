@@ -861,25 +861,6 @@ func (p *Parser) parseOptionalToken(kind ast.Kind) *ast.Node {
 	return nil
 }
 
-func (p *Parser) parseExpectedTokenJSDoc(kind ast.Kind) *ast.Node {
-	optional := p.parseOptionalTokenJSDoc(kind)
-	if optional == nil {
-		if !isKeywordOrPunctuation(kind) {
-			panic("expected keyword or punctuation")
-		}
-		p.parseErrorAtCurrentToken(diagnostics.X_0_expected, scanner.TokenToString(kind))
-		optional = p.finishNode(p.factory.NewToken(kind), p.nodePos())
-	}
-	return optional
-}
-
-func (p *Parser) parseOptionalTokenJSDoc(kind ast.Kind) *ast.Node {
-	if p.token == kind {
-		return p.parseTokenNode()
-	}
-	return nil
-}
-
 func (p *Parser) parseErrorForMissingSemicolonAfter(node *ast.Node) {
 	// Tagged template literals are sometimes used in places where only simple strings are allowed, i.e.:
 	//   module `M1` {
