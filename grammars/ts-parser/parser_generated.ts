@@ -5771,8 +5771,9 @@ export class GeneratedParser extends ParserRuntime {
     }
 
     parseElementAccessExpressionRest(pos: number, expression: any, questionDotToken: any): any {
-        let argumentExpression = this.createMissingIdentifier();
+        let argumentExpression: any = null;
         if (this.token === SyntaxKind.CloseBracketToken) {
+            argumentExpression = this.createMissingIdentifier();
             this.parseErrorAtPosition(this.nodePos(), 0, Diagnostic.An_element_access_expression_should_take_an_argument);
         }
         else {

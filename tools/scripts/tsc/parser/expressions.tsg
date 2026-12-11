@@ -708,8 +708,9 @@ rule ElementAccessExpressionRest [cat=expression, spec="object:PrimaryExpression
   expression: Expression,
   questionDotToken: Node
 ) -> Node {
-  argumentExpression := @createMissingIdentifier()
+  var argumentExpression: Expression
   if ']' {
+    argumentExpression = @createMissingIdentifier()
     error@pos An_element_access_expression_should_take_an_argument
   } else {
     argumentExpression = ExpressionAllowIn()
