@@ -1,0 +1,499 @@
+// Statements grammar rules.
+
+// Top-level statement dispatch. Contextual keywords (`let`, `using`, `await using`,
+// `async`, `type`, `interface`, `namespace`, `const enum`, etc.) require lookahead
+// before committing to a declaration; everything else falls through to
+// ExpressionOrLabeledStatement.
+rule Statement [cat=statement, ts=statement, grammar=[Yield, Await, Return], spec="ExportStatement | ImportStatement | Declaration | StatementBlock | ExpressionStatement | IfStatement | SwitchStatement | ForStatement | ForInStatement | WhileStatement | DoStatement | TryStatement | WithStatement | BreakStatement | ContinueStatement | DebuggerStatement | ReturnStatement | ThrowStatement | EmptyStatement | LabeledStatement"] -> Statement {
+  switch {
+    case ';':
+      return EmptyStatement()
+    case '{':
+      return Block(false, null)
+    case 'var':
+      return VariableStatement(@pos, @jsdoc, null)
+    case 'let':
+      if isLetDeclaration() {
+        return VariableStatement(@pos, @jsdoc, null)
+      }
+    case 'await':
+      if isAwaitUsingDeclaration() {
+        return VariableStatement(@pos, @jsdoc, null)
+      }
+    case 'using':
+      if isUsingDeclaration() {
+        return VariableStatement(@pos, @jsdoc, null)
+      }
+    case 'function':
+      return FunctionDeclaration(@pos, @jsdoc, null)
+    case 'class':
+      return ClassDeclaration(@pos, @jsdoc, null)
+    case 'if':
+      return IfStatement()
+    case 'do':
+      return DoStatement()
+    case 'while':
+      return WhileStatement()
+    case 'for':
+      return ForOrForInOrForOfStatement()
+    case 'continue':
+      return ContinueStatement()
+    case 'break':
+      return BreakStatement()
+    case 'return':
+      return ReturnStatement()
+    case 'with':
+      return WithStatement()
+    case 'switch':
+      return SwitchStatement()
+    case 'throw':
+      return ThrowStatement()
+    case 'try', 'catch', 'finally':
+      return TryStatement()
+    case 'debugger':
+      return DebuggerStatement()
+    case '@':
+      return Declaration()
+    case 'async', 'interface', 'type', 'module', 'namespace', 'declare', 'const', 'enum', 'export',
+         'import', 'private', 'protected', 'public', 'abstract', 'accessor', 'static', 'readonly',
+         'global':
+      if isStartOfDeclaration() {
+        return Declaration()
+      }
+  }
+  return ExpressionOrLabeledStatement()
+}
+
+rule Block [pos, jsdoc, cat=statement, ts=statement_block, grammar=[Yield, Await, Return], spec="'{' Statement* '}' AutomaticSemicolon?"] (
+  ignoreMissingOpenBrace: bool,
+  diagnosticMessage: DiagnosticMessage
+) -> Node {
+  var multiline: bool = false
+  var statements: NodeList
+  bracketed '{' '}' [err=diagnosticMessage, ignoreMissing=ignoreMissingOpenBrace, multiline=multiline] {
+    statements = list<BlockStatements, Statement>
+  } else {
+    => Block(@createMissingList(), multiline)
+  }
+  result := => Block(statements, multiline) [noreturn]
+  if '=' {
+    error Declaration_or_statement_expected_This_follows_a_block_of_statements_so_if_you_intended_to_write_a_destructuring_assignment_you_might_need_to_wrap_the_whole_assignment_in_parentheses
+    next()
+  }
+  return result
+}
+
+rule EmptyStatement [pos, jsdoc, cat=statement, ts=empty_statement] -> Node =
+  ';' => EmptyStatement()
+
+rule IfStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=if_statement,
+  grammar=[Yield, Await, Return]
+] -> Node {
+  'if'
+  var expression: Expression
+  bracketed '(' ')' {
+    expression = ExpressionAllowIn()
+  }
+  thenStatement := Statement()
+  var elseStatement: Statement
+  if opt('else') {
+    elseStatement = Statement()
+  }
+  => IfStatement(expression, thenStatement, elseStatement)
+}
+
+rule DoStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=do_statement,
+  grammar=[Yield, Await, Return],
+  spec="'do' body:Statement 'while' condition:ParenthesizedExpression Semicolon?"
+] -> Node {
+  'do'
+  statement := Statement()
+  'while'
+  var expression: Expression
+  bracketed '(' ')' {
+    expression = ExpressionAllowIn()
+  }
+  // Per ES6 consensus (`do;while(0)x` inserts an ASI semicolon before `x`),
+  // only consume an optional semicolon after the closing ')'.
+  ';'?
+  => DoStatement(statement, expression)
+}
+
+rule WhileStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=while_statement,
+  grammar=[Yield, Await, Return]
+] -> Node {
+  'while'
+  var expression: Expression
+  bracketed '(' ')' {
+    expression = ExpressionAllowIn()
+  }
+  statement := Statement()
+  => WhileStatement(expression, statement)
+}
+
+rule BreakStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=break_statement,
+  grammar=[Yield, Await]
+] -> Node =
+  'break' label:IdentifierUnlessAtSemicolon semicolon => BreakStatement(label)
+
+rule ContinueStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=continue_statement,
+  grammar=[Yield, Await]
+] -> Node =
+  'continue' label:IdentifierUnlessAtSemicolon semicolon => ContinueStatement(label)
+
+rule IdentifierUnlessAtSemicolon [cat=helper] -> Node {
+  if !canParseSemicolon() {
+    return Identifier()
+  }
+  return null
+}
+
+rule ReturnStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=return_statement,
+  grammar=[Yield, Await]
+] -> Node {
+  'return'
+  var expression: Expression
+  if !canParseSemicolon() {
+    expression = ExpressionAllowIn()
+  }
+  ;
+  => ReturnStatement(expression)
+}
+
+rule WithStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=with_statement,
+  grammar=[Yield, Await, Return]
+] -> Node {
+  'with'
+  var expression: Expression
+  bracketed '(' ')' {
+    expression = ExpressionAllowIn()
+  }
+  statement := Statement() [ctx: NodeFlags.InWithStatement = true]
+  => WithStatement(expression, statement)
+}
+
+rule CaseClause [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=switch_case,
+  grammar=[Yield, Await, Return]
+] -> Node {
+  'case'
+  expression := ExpressionAllowIn()
+  ':'
+  statements := list<SwitchClauseStatements, Statement>
+  => CaseClause(expression, statements)
+}
+
+rule DefaultClause [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=switch_default,
+  grammar=[Yield, Await, Return]
+] -> Node {
+  'default'
+  ':'
+  statements := list<SwitchClauseStatements, Statement>
+  => DefaultClause(statements)
+}
+
+rule CaseOrDefaultClause [cat=helper] -> Node {
+  if 'case' {
+    return CaseClause()
+  }
+  return DefaultClause()
+}
+
+rule CaseBlock [pos, jsdoc, cat=statement, ts=switch_body, grammar=[Yield, Await, Return]] -> Node {
+  '{'
+  clauses := list<SwitchClauses, CaseOrDefaultClause>
+  '}'
+  => CaseBlock(clauses)
+}
+
+rule SwitchStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=switch_statement,
+  grammar=[Yield, Await, Return]
+] -> Node =
+  'switch' '(' expression:ExpressionAllowIn ')' caseBlock:CaseBlock => SwitchStatement(expression, caseBlock)
+
+// ThrowStatement[Yield] :
+//   throw [no LineTerminator here] Expression[+In, ?Yield] ;
+// Because of ASI, a line break after `throw` cannot consume the expression on
+// the following line; emit a missing identifier (without reporting a parse
+// error here) so the grammar checker reports the missing expression.
+rule ThrowStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=throw_statement,
+  grammar=[Yield, Await]
+] -> Node {
+  'throw'
+  var expression: Expression
+  if @noLineBreak {
+    expression = ExpressionAllowIn()
+  } else {
+    expression = call @createMissingIdentifier()
+  }
+  ;after(expression)
+  => ThrowStatement(expression)
+}
+
+rule TryStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=try_statement,
+  grammar=[Yield, Await, Return]
+] -> Node {
+  'try'
+  tryBlock := Block(false, null)
+  var catchClause: Node
+  if 'catch' {
+    catchClause = CatchClause()
+  }
+  // Without a catch clause, a finally clause is required.
+  var finallyBlock: Node
+  if var(catchClause) == null || 'finally' {
+    'finally' [err=X_catch_or_finally_expected]
+    finallyBlock = Block(false, null)
+  }
+  => TryStatement(tryBlock, catchClause, finallyBlock)
+}
+
+rule CatchClause [pos, cat=statement, ts=catch_clause, grammar=[Yield, Await, Return]] -> Node {
+  'catch'
+  var variableDeclaration: Node
+  if opt('(') {
+    variableDeclaration = VariableDeclaration()
+    ')'
+  }
+  block := Block(false, null)
+  => CatchClause(variableDeclaration, block)
+}
+
+rule DebuggerStatement [pos, jsdoc, cat=statement, ts=debugger_statement] -> Node =
+  'debugger' semicolon => DebuggerStatement()
+
+// Avoids speculative lookahead for labeled statements by parsing an expression
+// first and checking whether it is an identifier followed by ':'.
+rule ExpressionOrLabeledStatement [
+  pos,
+  jsdoc,
+  cat=statement,
+  ts=expression_statement,
+  grammar=[Yield, Await]
+] -> Statement {
+  var hasParen: bool = @token == %OpenParenToken
+  expression := Expression()
+  if var(expression.Kind) == %Identifier && opt(':') {
+    labeledBody := Statement()
+    => LabeledStatement(expression, labeledBody)
+  }
+  ;after(expression)
+  result := => ExpressionStatement(expression) [nojsdoc, noreturn]
+  if var(hasParen) {
+    jsdoc &^= jsdocScannerInfoHasJSDoc
+  }
+  call @withJSDoc(result, jsdoc)
+  return result
+}
+
+// Parses `for (init; cond; incr)`, `for (lhs in rhs)`, and `for [await] (lhs of rhs)`.
+// `in` is disallowed as a binary operator while parsing the initializer so `for (x in y)`
+// splits at `in` cleanly.
+rule ForOrForInOrForOfStatement [pos, jsdoc, cat=statement] -> Node {
+  'for'
+  awaitToken := 'await'?token
+  '('
+  var initializer: ForInitializer
+  if !';' {
+    if ('var' | 'let' | 'const') ||
+        (
+          'using' &&
+          lookAhead(nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineDisallowOf)
+        ) ||
+        (
+          'await' &&
+          lookAhead(nextIsUsingKeywordThenBindingIdentifierOrStartOfObjectDestructuringOnSameLine)
+        ) {
+      initializer = VariableDeclarationList(true)
+    } else {
+      initializer = Expression() [ctx: NodeFlags.DisallowInContext = true]
+    }
+  }
+  var result: Statement
+  if (var(awaitToken) != null && expect('of')) || (var(awaitToken) == null && opt('of')) {
+    expression := AssignmentExpressionOrHigher() [ctx: NodeFlags.DisallowInContext = false]
+    ')'
+    stmt := Statement()
+    result = => ForInOrOfStatement(
+      %ForOfStatement,
+      awaitToken,
+      initializer,
+      expression,
+      stmt
+    ) [nofinish, nojsdoc, noreturn]
+  } else if opt('in') {
+    expression := ExpressionAllowIn()
+    ')'
+    stmt := Statement()
+    result = => ForInOrOfStatement(
+      %ForInStatement,
+      null,
+      initializer,
+      expression,
+      stmt
+    ) [nofinish, nojsdoc, noreturn]
+  } else {
+    ';'
+    var condition: Expression
+    if !(';' | ')') {
+      condition = ExpressionAllowIn()
+    }
+    ';'
+    var incrementor: Expression
+    if !')' {
+      incrementor = ExpressionAllowIn()
+    }
+    ')'
+    stmt := Statement()
+    result = => ForStatement(
+      initializer,
+      condition,
+      incrementor,
+      stmt
+    ) [nofinish, nojsdoc, noreturn]
+  }
+  finish(result)
+  @withJSDoc(result, jsdoc)
+  return result
+}
+
+// Parses `var`, `let`, `const`, `using`, and `await using` declaration lists.
+rule VariableDeclarationList [pos, cat=statement] (inForStatementInitializer: bool) -> Node {
+  var flags: Flags
+  switch {
+    case 'var':
+      flags = NodeFlags.None
+    case 'let':
+      flags = NodeFlags.Let
+    case 'const':
+      flags = NodeFlags.Const
+    case 'using':
+      flags = NodeFlags.Using
+    case 'await':
+      if !isAwaitUsingDeclaration() {
+        break
+      }
+      flags = NodeFlags.AwaitUsing
+      next()
+    default:
+      panic "Unhandled case in parseVariableDeclarationList"
+  }
+  next()
+  // For `for (let of X) {}`, emit an empty declaration list so 'of' is parsed
+  // as the for-of keyword (because 'of' is a valid identifier) and the checker
+  // reports the empty declaration list.
+  var declarations: NodeList
+  if 'of' && lookAhead(nextIsIdentifierAndCloseParen) {
+    declarations = @createMissingList()
+  } else {
+    withFlags {
+      @setContextFlags(NodeFlags.DisallowInContext, inForStatementInitializer)
+      declarations = @parseDelimitedList(
+        Context.VariableDeclarations,
+        (inForStatementInitializer ? &parseVariableDeclaration : &parseVariableDeclarationAllowExclamation)
+      )
+    }
+  }
+  => VariableDeclarationList(declarations, flags)
+}
+
+rule VariableDeclaration [cat=declaration] -> Node {
+  return VariableDeclarationWorker(false)
+}
+
+rule VariableDeclarationAllowExclamation [cat=declaration] -> Node {
+  return VariableDeclarationWorker(true)
+}
+
+rule VariableDeclarationWorker [pos, jsdoc, cat=declaration] (allowExclamation: bool) -> Node {
+  name := IdentifierOrPatternWithDiagnostic(Diagnostic.Private_identifiers_are_not_allowed_in_variable_declarations)
+  var exclamationToken: Node
+  if var(allowExclamation) && kind(name) == %Identifier && '!' && @noLineBreak {
+    exclamationToken = tokenNode()
+  }
+  typeNode := TypeAnnotation()
+  var initializer: Expression
+  if !('in' | 'of') {
+    initializer = Initializer()
+  }
+  => VariableDeclaration(name, exclamationToken, typeNode, initializer) [checkJS]
+}
+
+rule IdentifierOrPattern [cat=helper] -> Node {
+  return IdentifierOrPatternWithDiagnostic(null)
+}
+
+rule IdentifierOrPatternWithDiagnostic [cat=helper]
+  (privateIdentifierDiagnosticMessage: DiagnosticMessage) -> Node {
+  if '[' {
+    return ArrayBindingPattern()
+  }
+  if '{' {
+    return ObjectBindingPattern()
+  }
+  return BindingIdentifierWithDiagnostic(privateIdentifierDiagnosticMessage)
+}
+
+// Declarative statement sub-productions shared with Tree-sitter and Grammarkdown.
+syntax Program = "HashBangLine? Statement*"
+syntax Semicolon = "AutomaticSemicolon | ';'"
+syntax SyncStatementBlock = "'{' EnterSyncFn Statement* '}' ExitFn"
+syntax AsyncStatementBlock = "'{' EnterAsyncFn Statement* '}' ExitFn"
+syntax ExpressionStatement = "Expressions Semicolon | BlockArrowFunction | BlockArrowAssignment"
+syntax BlockArrowFunction = "'async' (parameter:ValueIdentifier | CallSignature) '=>' body:AsyncStatementBlock | (parameter:ValueIdentifier | CallSignature) '=>' body:SyncStatementBlock"
+syntax BlockArrowAssignment = "left:LhsExpression '=' BlockArrowFunction"
+syntax SwitchClause = "SwitchCase | SwitchDefault"
+syntax ForStatement = "'for' ForHeader body:Statement"
+syntax ForHeader = "'(' initializer:(LexicalDeclaration | UsingDeclaration | VariableDeclaration | ExpressionStatement | EmptyStatement) condition:(ExpressionStatement | EmptyStatement) increment:Expressions? ')'"
+syntax ForInStatement = "'for' 'await'? '(' left:(precDynamic(2, ('var' | 'let' LetLookahead | 'const' | 'using' | 'await' 'using') VariableDeclarator) | LhsExpression | UpdateExpression | CallExpression | Array | Object | ForInAssignment | 'this') operator:('in' | 'of') right:Expressions ')' body:Statement"
+syntax ForInAssignment = "left:LhsExpression '=' right:(PrimaryExpression | UnaryExpression | UpdateExpression)"
+syntax LexicalDeclaration = "precDynamic(1, ('let' LetLookahead | 'const') commaSep1(VariableDeclarator) Semicolon) | ('let' | 'const') ';' | precDynamic(-1, ('let' LetLookahead | 'const') alias(name:(ValueIdentifier | ObjectPattern | ArrayPattern) '!'? type:TypeAnnotation, VariableDeclarator))"
+syntax CatchParameter = "(ValueIdentifier | Pattern) TypeAnnotation?"
+syntax LabeledStatement = "label:(Identifier | ReservedIdentifier) ':' body:Statement"

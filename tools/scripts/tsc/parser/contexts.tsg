@@ -1,0 +1,199 @@
+// Parsing contexts for list recovery, termination, and diagnostics.
+// Each context defines three hooks used by parseList / parseDelimitedList:
+//   element:    whether the current token can start a list item
+//   terminator: whether the current token cleanly closes the list
+//   error/when: diagnostic to emit when an unexpected token appears in the list
+
+// During error recovery, avoid treating ';' as an empty statement: ';' appears
+// in many contexts (e.g. inside a class), so treating it as an outer statement
+// would bail out of the enclosing construct prematurely.
+context SourceElements "Elements in source file" {
+  element: !(';' && @inErrorRecovery) && isStartOfStatement()
+  terminator: false
+  error: Declaration_or_statement_expected
+  when 'default': X_0_expected("export")
+}
+
+context BlockStatements "Statements in block" {
+  element: !(';' && @inErrorRecovery) && isStartOfStatement()
+  terminator: '}'
+  error: Declaration_or_statement_expected
+}
+
+context SwitchClauses "Clauses in switch statement" {
+  element: 'case' | 'default'
+  terminator: '}'
+  error: X_case_or_default_expected
+}
+
+context SwitchClauseStatements "Statements in switch clause" {
+  element: !(';' && @inErrorRecovery) && isStartOfStatement()
+  terminator: '}' | 'case' | 'default'
+  error: Statement_expected
+}
+
+context TypeMembers "Members in interface or type literal" {
+  element: lookAhead(scanTypeMemberStart)
+  terminator: '}'
+  error: Property_or_signature_expected
+}
+
+// Semicolons are allowed as ES6 class elements outside error recovery; during
+// error recovery an errant semicolon should terminate into the outer statement
+// context instead of being consumed as a class member.
+context ClassMembers "Members in class declaration" {
+  element: lookAhead(scanClassMemberStart) || (';' && !@inErrorRecovery)
+  terminator: '}'
+  error: Unexpected_token_A_constructor_method_accessor_or_property_was_expected
+}
+
+// Include '[' for computed properties (which also admits indexers for better
+// error reporting).
+context EnumMembers "Members in enum declaration" {
+  element: '[' || isLiteralPropertyName()
+  terminator: '}'
+  error: Enum_member_expected
+}
+
+// When seeing '{ ... }', only consume it as a heritage expression if followed
+// by ',' or '{', avoiding consuming the class body itself. In error recovery,
+// tighten matching to plain identifiers so tokens like 'this' are skipped.
+context HeritageClauseElement "Elements in a heritage clause" {
+  element: switch {
+    case '{': isValidHeritageClauseObjectLiteral()
+    default:
+      (
+        !@inErrorRecovery && isStartOfLeftHandSideExpression() &&
+        !isHeritageClauseExtendsOrImplementsKeyword()
+      ) ||
+      (@inErrorRecovery && isIdentifier() && !isHeritageClauseExtendsOrImplementsKeyword())
+  }
+  terminator: '{' | 'extends' | 'implements'
+  error: Expression_expected
+}
+
+// Terminates at an explicit/ASI semicolon, at 'in'/'of' for for-in/for-of
+// headers, or at '=>' for better error recovery when encountering an arrow
+// function.
+context VariableDeclarations "Variable declarations in variable statement" {
+  element: isBindingIdentifierOrPrivateIdentifierOrPattern()
+  terminator: canParseSemicolon() || ('in' | 'of' | '=>')
+  error: Variable_declaration_expected
+  when fn(isKeyword, @token): X_0_is_not_allowed_as_a_variable_declaration_name(tokenToString(@token))
+}
+
+context ObjectBindingElements "Binding elements in object binding list" {
+  element: ('[' | '...') || isLiteralPropertyName()
+  terminator: '}'
+  error: Property_destructuring_pattern_expected
+}
+
+context ArrayBindingElements "Binding elements in array binding list" {
+  element: (',' | '...') || isBindingIdentifierOrPrivateIdentifierOrPattern()
+  terminator: ']'
+  error: Array_element_destructuring_pattern_expected
+}
+
+// Semicolon terminator is included alongside ')' for error recovery.
+context ArgumentExpressions "Expressions in argument list" {
+  element: '...' || isStartOfExpression()
+  terminator: ')' | ';'
+  error: Argument_expression_expected
+}
+
+context ObjectLiteralMembers "Members in object literal" {
+  element: ('[' | '*' | '...' | '.') || isLiteralPropertyName()
+  terminator: '}'
+  error: Property_assignment_expected
+}
+
+context JsxAttributes "Attributes in jsx element" {
+  element: fn(tokenIsIdentifierOrKeyword, @token) || '{'
+  terminator: '>' | '/'
+  error: Identifier_expected
+}
+
+context JsxChildren "Things between opening and closing JSX tags" {
+  element: true
+  terminator: '<' && lookAhead(nextTokenIsSlash)
+  error: Identifier_expected
+}
+
+// Include '.' so an incomplete member access keeps the array literal open for
+// completions (see completionsDotInArrayLiteralInObjectLiteral.ts).
+context ArrayLiteralMembers "Members in array literal" {
+  element: (',' | '.' | '...') || isStartOfExpression()
+  terminator: ']'
+  error: Expression_or_comma_expected
+}
+
+// Terminates at ')' or ']' (the latter for index signatures) for recovery.
+context Parameters "Parameters in parameter list" {
+  element: isStartOfParameter(false)
+  terminator: ')' | ']'
+  error: Parameter_declaration_expected
+  when fn(isKeyword, @token): X_0_is_not_allowed_as_a_parameter_name(tokenToString(@token))
+}
+
+context JSDocParameters "JSDoc parameters in parameter list of JSDoc function type" {
+  element: isStartOfParameter(true)
+  terminator: ')' | ']'
+  error: Parameter_declaration_expected
+}
+
+context RestProperties "Property names in a rest type list" {
+  element: isLiteralPropertyName()
+  terminator: ')' | ']'
+  error: Property_or_signature_expected
+}
+
+// Tokens other than '>' are included for better error recovery.
+context TypeParameters "Type parameters in type parameter list" {
+  element: ('in' | 'const') || isIdentifier()
+  terminator: '>' | '(' | '{' | 'extends' | 'implements'
+  error: Type_parameter_declaration_expected
+}
+
+// Every token except ',' terminates a type argument list.
+context TypeArguments "Type arguments in type argument list" {
+  element: ',' || isStartOfType(false)
+  terminator: !','
+  error: Type_argument_expected
+}
+
+context TupleElementTypes "Element types in tuple element type list" {
+  element: ',' || isStartOfType(false)
+  terminator: ']'
+  error: Type_expected
+}
+
+context HeritageClauses "Heritage clauses for a class or interface declaration" {
+  element: isHeritageClause()
+  terminator: '{' | '}'
+  error: Unexpected_token_expected
+}
+
+// Bail out on `from "mod"` (e.g. `import { from "mod"`) to report a missing '}'
+// directly.
+context ImportOrExportSpecifiers "Named import clause's import specifier list" {
+  element: switch {
+    case 'from': !lookAhead(nextTokenIsTokenStringLiteral)
+    case %StringLiteral: true
+    default: fn(tokenIsIdentifierOrKeyword, @token)
+  }
+  terminator: '}'
+  error: Identifier_expected
+  when 'from': X_0_expected("}")
+}
+
+context ImportAttributes "Import attributes" {
+  element: isImportAttributeName()
+  terminator: '}'
+  error: Identifier_or_string_literal_expected
+}
+
+context JSDocComment "Parsing via JSDocParser" {
+  element: true
+  terminator: false
+  error: Identifier_expected
+}

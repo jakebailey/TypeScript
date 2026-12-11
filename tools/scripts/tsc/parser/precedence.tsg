@@ -1,0 +1,48 @@
+// Binary operator precedence table, ordered from lowest to highest.
+// Flags on operators control context-sensitive rules:
+//   disallowIn:       disabled inside `for (... in ...)` initializers
+//   noLineTerminator: prohibits a line break before `as` / `satisfies`
+//   rhsIsType:        parses the right-hand side as a type expression
+
+precedence {
+  left Coalesce: QuestionQuestionToken = "??" [scope "keyword.operator.logical.ts"]
+  left LogicalOR [sameLevelAs Coalesce]: BarBarToken = "||" [scope "keyword.operator.logical.ts"]
+  left LogicalAND: AmpersandAmpersandToken = "&&" [scope "keyword.operator.logical.ts"]
+  left BitwiseOR: BarToken = "|" [scope "keyword.operator.bitwise.ts"]
+  left BitwiseXOR: CaretToken = "^" [scope "keyword.operator.bitwise.ts"]
+  left BitwiseAND: AmpersandToken = "&" [scope "keyword.operator.bitwise.ts"]
+  left Equality:
+    EqualsEqualsToken = "==" [scope "keyword.operator.comparison.ts"],
+    ExclamationEqualsToken = "!=" [scope "keyword.operator.comparison.ts"],
+    EqualsEqualsEqualsToken = "===" [scope "keyword.operator.comparison.ts"],
+    ExclamationEqualsEqualsToken = "!==" [scope "keyword.operator.comparison.ts"]
+  left Relational:
+    LessThanToken = "<" [scope "keyword.operator.relational.ts"],
+    GreaterThanToken = ">" [scope "keyword.operator.relational.ts"],
+    LessThanEqualsToken = "<=" [scope "keyword.operator.relational.ts"],
+    GreaterThanEqualsToken = ">=" [scope "keyword.operator.relational.ts"],
+    InstanceOfKeyword = "instanceof" [scope "keyword.operator.expression.instanceof.ts"],
+    InKeyword = "in" [scope "keyword.operator.expression.in.ts", disallowIn],
+    AsKeyword = "as" [scope "keyword.control.as.ts", noLineTerminator, rhsIsType],
+    SatisfiesKeyword = "satisfies" [scope "keyword.control.satisfies.ts", noLineTerminator, rhsIsType]
+  left Shift:
+    LessThanLessThanToken = "<<" [scope "keyword.operator.bitwise.shift.ts"],
+    GreaterThanGreaterThanToken = ">>" [scope "keyword.operator.bitwise.shift.ts"],
+    GreaterThanGreaterThanGreaterThanToken = ">>>" [scope "keyword.operator.bitwise.shift.ts"]
+  left Additive:
+    PlusToken = "+" [scope "keyword.operator.arithmetic.ts"],
+    MinusToken = "-" [scope "keyword.operator.arithmetic.ts"]
+  left Multiplicative:
+    AsteriskToken = "*" [scope "keyword.operator.arithmetic.ts"],
+    SlashToken = "/" [scope "keyword.operator.arithmetic.ts"],
+    PercentToken = "%" [scope "keyword.operator.arithmetic.ts"]
+  right Exponentiation: AsteriskAsteriskToken = "**" [scope "keyword.operator.arithmetic.ts"]
+}
+
+// Complete grammar precedence ordering (lowest to highest) used by declarative
+// targets such as Tree-sitter. Binary levels above are spliced at `Binary`.
+grammarPrecedence {
+  belowBinary: Statement, Comma, Assign, Conditional
+  aboveBinary: Unary, Update, Instantiation, Call, New, Member, Primary
+  type: FunctionType, ConditionalType, Union, Intersection, TypeUnary, TypePostfix
+}

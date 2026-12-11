@@ -1,0 +1,1765 @@
+// Expressions grammar rules.
+
+// Expression[in]:
+//      AssignmentExpression[in]
+//      Expression[in] , AssignmentExpression[in]
+rule Expression [spec="AssignmentExpression (',' AssignmentExpression)*"] -> Expression {
+  // Clear the decorator context when parsing Expression, as it should be unambiguous when parsing a decorator.
+  withFlags(clear=NodeFlags.DecoratorContext) {
+    pos := @pos
+    expr := AssignmentExpressionOrHigher()
+    while true {
+      operatorToken := ','?token
+      if var(operatorToken) == null {
+        break
+      }
+      right := AssignmentExpressionOrHigher()
+      expr = @makeBinaryExpression(expr, operatorToken, right, pos)
+    }
+  }
+  return expr
+}
+
+rule ExpressionAllowIn [spec="Expression[+In]"] -> Expression {
+  return Expression() [ctx: NodeFlags.DisallowInContext = false]
+}
+
+rule AssignmentExpressionOrHigher [spec="YieldExpression | ArrowFunction | ConditionalExpression | LeftHandSideExpression AssignmentOperator AssignmentExpression"] -> Expression {
+  return AssignmentExpressionOrHigherWorker(true)
+}
+
+// YieldExpression[In]:
+//      yield
+//      yield [no LineTerminator here] [Lexical goal InputElementRegExp]AssignmentExpression[?In, Yield]
+//      yield [no LineTerminator here] * [Lexical goal InputElementRegExp]AssignmentExpression[?In, Yield]
+rule YieldExpression [
+  pos,
+  spec="'yield' '*'? Expression?"
+] -> Node {
+  next()
+  var result: Node
+  if @noLineBreak && ('*' || isStartOfExpression()) {
+    asteriskToken := '*'?token
+    expr := AssignmentExpressionOrHigher()
+    result = => YieldExpression(asteriskToken, expr) [nofinish, noreturn]
+  } else {
+    // If the next token is not on the same line as yield, or we don't have a '*' or
+    // the start of an expression, then this is just a simple "yield" expression.
+    result = => YieldExpression(null, null) [nofinish, noreturn]
+  }
+  return finish(result)
+}
+
+// Unary expressions, prefix/postfix updates, JSX elements (when @isJSX is active),
+// and angle-bracket type assertions (`<T>expr` in non-JSX files).
+rule UnaryExpressionOrHigher [spec="UpdateExpression ('**' UnaryExpression)? | SimpleUnaryExpression"] -> Expression {
+  // ES7 UpdateExpression:
+  //      1) LeftHandSideExpression[?Yield]
+  //      2) LeftHandSideExpression[?Yield][no LineTerminator here]++
+  //      3) LeftHandSideExpression[?Yield][no LineTerminator here]--
+  //      4) ++UnaryExpression[?Yield]
+  //      5) --UnaryExpression[?Yield]
+  if isUpdateExpression() {
+    pos := @pos
+    updateExpression := UpdateExpression()
+    if '**' {
+      return BinaryExpressionRest(binaryOperatorPrecedence[@token], updateExpression, pos)
+    }
+    return updateExpression
+  }
+
+  // ES7 UnaryExpression:
+  //      1) UpdateExpression[?yield]
+  //      2) delete UpdateExpression[?yield]
+  //      3) void UpdateExpression[?yield]
+  //      4) typeof UpdateExpression[?yield]
+  //      5) + UpdateExpression[?yield]
+  //      6) - UpdateExpression[?yield]
+  //      7) ~ UpdateExpression[?yield]
+  //      8) ! UpdateExpression[?yield]
+  unaryOperator := @token
+  simpleUnaryExpression := SimpleUnaryExpression()
+  if '**' {
+    @reportInvalidExponentiationLeftOperand(simpleUnaryExpression, unaryOperator)
+  }
+  return simpleUnaryExpression
+}
+
+rule UpdateExpression [
+  pos,
+  spec="('++' | '--') LeftHandSideExpression | LeftHandSideExpression ([no LineTerminator] ('++' | '--'))?"
+] -> Expression {
+  if '++' | '--' {
+    operator := @token
+    next()
+    operand := LeftHandSideExpressionOrHigher()
+    => PrefixUnaryExpression(operator, operand)
+  } else if @isJSX && '<' && lookAhead(nextTokenIsIdentifierOrKeywordOrGreaterThan) {
+    // JSXElement is part of PrimaryExpression.
+    return JsxElementOrSelfClosingElementOrFragment(true, -1, null, false)
+  }
+  expression := LeftHandSideExpressionOrHigher()
+  if ('++' | '--') && @noLineBreak {
+    operator := @token
+    next()
+    => PostfixUnaryExpression(expression, operator)
+  }
+  return expression
+}
+
+rule SimpleUnaryExpression [spec="operator:('!' | '~' | '-' | '+' | 'typeof' | 'void' | 'delete') argument:Expression"] -> Expression {
+  switch {
+    case '+', '-', '~', '!':
+      return PrefixUnaryExpression()
+    case 'delete':
+      return DeleteExpression()
+    case 'typeof':
+      return TypeOfExpression()
+    case 'void':
+      return VoidExpression()
+    case '<':
+      // Just like in UpdateExpression, we need to avoid parsing type assertions when
+      // in JSX and we see an expression like "+ <foo> bar".
+      if @isJSX {
+        return JsxElementOrSelfClosingElementOrFragment(true, -1, null, true)
+      }
+      // This is modified UnaryExpression grammar in TypeScript:
+      //  UnaryExpression (modified):
+      //      < type > UnaryExpression
+      return TypeAssertion()
+    case 'await':
+      if isAwaitExpression() {
+        return AwaitExpression()
+      }
+      fallthrough
+    default:
+      return UpdateExpression()
+  }
+}
+
+rule PrefixUnaryExpression [pos, spec="('+' | '-' | '~' | '!') SimpleUnaryExpression"] -> Node {
+  operator := @token
+  next()
+  operand := SimpleUnaryExpression()
+  => PrefixUnaryExpression(operator, operand)
+}
+
+rule DeleteExpression [pos] -> Node =
+  next('delete') expr:SimpleUnaryExpression => DeleteExpression(expr)
+
+rule TypeOfExpression [pos] -> Node =
+  next('typeof') expr:SimpleUnaryExpression => TypeOfExpression(expr)
+
+rule VoidExpression [pos] -> Node =
+  next('void') expr:SimpleUnaryExpression => VoidExpression(expr)
+
+rule AwaitExpression [pos, spec="AwaitKeyword Expression"] -> Node {
+  next()
+  expr := SimpleUnaryExpression()
+  => AwaitExpression(expr)
+}
+
+rule TypeAssertion [pos, spec="'<' type:Type '>' expression:Expression"] -> Node {
+  assert !@isJSX, "Type assertions should never be parsed in JSX; they should be parsed as comparisons or JSX elements/fragments."
+  '<'
+  typeNode := Type()
+  '>'
+  expression := SimpleUnaryExpression()
+  => TypeAssertion(typeNode, expression)
+}
+
+rule PrimaryExpression [spec="Literal | 'this' | 'super' | ParenthesizedExpression | ArrayLiteral | ObjectLiteral | FunctionExpression | ClassExpression | NewExpression | TemplateExpression | PrivateIdentifier | Identifier"] -> Expression {
+  switch {
+    case %NoSubstitutionTemplateLiteral:
+      if tokenFlag(IsInvalid) {
+        rescan(TemplateToken)
+      }
+      fallthrough
+    case %NumericLiteral, %BigIntLiteral, %StringLiteral:
+      return LiteralExpression()
+    case 'this', 'super', 'null', 'true', 'false':
+      return KeywordExpression()
+    case '(':
+      return ParenthesizedExpression()
+    case '[':
+      return ArrayLiteralExpression()
+    case '{':
+      return ObjectLiteralExpression()
+    case 'async':
+      // Async arrow functions are parsed earlier in AssignmentExpressionOrHigher.
+      // If we encounter `async [no LineTerminator here] function` then this is an async
+      // function; otherwise, it's an identifier.
+      if !lookAhead(nextTokenIsFunctionKeywordOnSameLine) {
+        break
+      }
+      return FunctionExpression()
+    case '@':
+      return DecoratedExpression()
+    case 'class':
+      return ClassExpression()
+    case 'function':
+      return FunctionExpression()
+    case 'new':
+      return NewExpressionOrNewDotTarget()
+    case '/', '/=':
+      if rescan(SlashToken) == %RegularExpressionLiteral {
+        return LiteralExpression()
+      }
+    case %TemplateHead:
+      return TemplateExpression(false)
+    case %PrivateIdentifier:
+      return PrivateIdentifier()
+  }
+  return IdentifierWithDiagnostic(Diagnostic.Expression_expected, null)
+}
+
+rule ParenthesizedExpression [pos, jsdoc] -> Expression =
+  '(' expression:ExpressionAllowIn ')' => ParenthesizedExpression(expression)
+
+rule ArrayLiteralExpression [pos, spec="'[' ((Expression | SpreadElement)? ',')* (Expression | SpreadElement)? ']'"] -> Expression {
+  var multiLine: bool = false
+  var elements: NodeList
+  bracketed '[' ']' {
+    multiLine = @lineBreak
+    elements = delimited<ArrayLiteralMembers, ArgumentOrArrayLiteralElement>
+  }
+  => ArrayLiteralExpression(elements, multiLine)
+}
+
+rule ObjectLiteralExpression [pos, spec="'{' commaSepTrail(Pair | SpreadElement | ObjectMethod | ValueIdentifier) '}'"] -> Expression {
+  var multiLine: bool = false
+  var properties: NodeList
+  bracketed '{' '}' {
+    multiLine = @lineBreak
+    properties = delimited<ObjectLiteralMembers, ObjectLiteralElement>
+  }
+  => ObjectLiteralExpression(properties, multiLine)
+}
+
+rule JsxAttributes [pos, spec="JsxAttribute*"] -> Node {
+  attrs := list<JsxAttributes, JsxAttribute>
+  => JsxAttributes(attrs)
+}
+
+rule JsxAttribute [spec="(JsxIdentifier | JsxNamespaceName) ('=' (JsxString | JsxExpression | JsxElement | JsxSelfClosingElement | JsxFragment))?"] -> Node {
+  if '{' {
+    return JsxSpreadAttribute()
+  }
+  pos := @pos
+  name := JsxAttributeName()
+  initializer := JsxAttributeValue()
+  => JsxAttribute(name, initializer)
+}
+
+rule JsxSpreadAttribute [pos] -> Node =
+  '{' '...' expression:Expression '}' => JsxSpreadAttribute(expression)
+
+rule JsxAttributeName [pos, spec="JsxIdentifier ':' JsxIdentifier"] -> Node {
+  rescan(JsxIdentifier)
+  attrName := JsxIdentifierName()
+  if opt(':') {
+    rescan(JsxIdentifier)
+    name := JsxIdentifierName()
+    => JsxNamespacedName(attrName, name)
+  }
+  return attrName
+}
+
+rule JsxClosingFragment [pos, spec="'</' '>'"] (inExpressionContext: bool) -> Node {
+  '</'
+  if expect('>', Expected_corresponding_closing_tag_for_JSX_fragment, false) {
+    // Manually advance the scanner in order to look for JSX text inside JSX.
+    if var(inExpressionContext) {
+      next()
+    } else {
+      rescan(JsxText)
+    }
+  }
+  => JsxClosingFragment()
+}
+
+rule SimpleArrowFunctionExpression [jsdoc, cat=expression] (
+  pos: int,
+  identifier: Node,
+  allowReturnTypeInArrowFunction: bool,
+  jsdoc: JSDocInfo,
+  asyncModifier: ModifierList
+) -> Node {
+  assert '=>', "parseSimpleArrowFunctionExpression should only have been called if we had a =>"
+  parameter := => ParameterDeclaration(
+    null,
+    null,
+    identifier,
+    null,
+    null,
+    null
+  ) [pos=identifier.Pos(), nojsdoc, noreturn]
+  parameters := @newNodeList(parameter.Loc, [parameter])
+  equalsGreaterThanToken := token('=>')
+  body := ArrowFunctionExpressionBody(asyncModifier != null, allowReturnTypeInArrowFunction)
+  => ArrowFunction(asyncModifier, null, parameters, null, null, equalsGreaterThanToken, body)
+}
+
+rule ConditionalExpressionRest [cat=expression, spec="condition:Expression TernaryQmark consequence:Expression ':' alternative:Expression"] (
+  leftOperand: Expression,
+  pos: int,
+  allowReturnTypeInArrowFunction: bool
+) -> Expression {
+  // Note: we are passed in an expression which was produced from BinaryExpressionOrHigher.
+  questionToken := '?'?token
+  if var(questionToken) == null {
+    return leftOperand
+  }
+  var trueExpression: Expression
+  // Note: we explicitly allow 'in' in the whenTrue part of the conditional expression,
+  // and preserve the outer context for the whenFalse part.
+  withFlags(clear=NodeFlags.DisallowInContext) {
+    trueExpression = AssignmentExpressionOrHigherWorker(false)
+  }
+  colonToken := token(':')
+  var falseExpression: Expression
+  if fn(nodeIsPresent, colonToken) {
+    falseExpression = AssignmentExpressionOrHigherWorker(allowReturnTypeInArrowFunction)
+  } else {
+    falseExpression = @createMissingIdentifier()
+  }
+  => ConditionalExpression(leftOperand, questionToken, trueExpression, colonToken, falseExpression)
+}
+
+rule BinaryExpressionOrHigher [pos, cat=expression] (precedence: Precedence) -> Expression {
+  leftOperand := UnaryExpressionOrHigher()
+  return BinaryExpressionRest(precedence, leftOperand, pos)
+}
+
+rule JsxText [pos, cat=jsx] -> Node {
+  result := => JsxText(@tokenValue, @token == %JsxTextAllWhiteSpaces) [nofinish, noreturn]
+  rescan(JsxText)
+  return finish(result)
+}
+
+rule JsxExpression [pos, cat=jsx, spec="'{' ('...'? Expressions)? '}'"] (inExpressionContext: bool) -> Node {
+  if !expect('{') {
+    return null
+  }
+  var dotDotDotToken: Node
+  var expression: Expression
+  if !'}' {
+    if !var(inExpressionContext) {
+      dotDotDotToken = '...'?token
+    }
+    // Only an AssignmentExpression is valid here per the JSX spec,
+    // but we can unambiguously parse a comma sequence and provide
+    // a better error message in grammar checking.
+    expression = Expression()
+  }
+  if var(inExpressionContext) {
+    '}'
+  } else if parseExpectedWithoutAdvancing(%CloseBraceToken) {
+    rescan(JsxText)
+  }
+  => JsxExpression(dotDotDotToken, expression)
+}
+
+rule JsxClosingElement [pos, cat=jsx, spec="'<' '/' name:JsxElementName '>'"] (open: Node, inExpressionContext: bool) -> Node {
+  '</'
+  tagName := JsxElementName()
+  if parseExpectedWithDiagnostic(%GreaterThanToken, null, false) {
+    // Manually advance the scanner in order to look for JSX text inside JSX.
+    if var(inExpressionContext) || !fn(tagNamesAreEquivalent, open.TagName(), tagName) {
+      next()
+    } else {
+      rescan(JsxText)
+    }
+  }
+  => JsxClosingElement(tagName)
+}
+
+rule JsxOpeningOrSelfClosingElementOrOpeningFragment [pos, cat=jsx]
+  (inExpressionContext: bool) -> Expression {
+  '<'
+  if '>' {
+    // See below for explanation of rescan(JsxText).
+    rescan(JsxText)
+    => JsxOpeningFragment()
+  }
+  tagName := JsxElementName()
+  var typeArguments: NodeList
+  if var(@contextFlags&NodeFlags.JavaScriptFile) == 0 {
+    typeArguments = TypeArguments()
+  }
+  attributes := JsxAttributes()
+  var result: Expression
+  if '>' {
+    // Closing '>' of opening tag, so scan the immediately-following text with JSX scanning
+    // to avoid treating illegal characters (e.g. '#') as immediate scanning errors.
+    rescan(JsxText)
+    result = => JsxOpeningElement(tagName, typeArguments, attributes) [nofinish, noreturn]
+  } else {
+    '/'
+    if parseExpectedWithoutAdvancing(%GreaterThanToken) {
+      if var(inExpressionContext) {
+        next()
+      } else {
+        rescan(JsxText)
+      }
+    }
+    result = => JsxSelfClosingElement(tagName, typeArguments, attributes) [nofinish, noreturn]
+  }
+  return finish(result)
+}
+
+rule JsxElementName [pos, cat=jsx, spec="JsxIdentifier | JsxNamespaceName | JsxMemberExpression"] -> Expression {
+  // JsxElement can have a name in the form of:
+  //      propertyAccessExpression
+  //      primaryExpression in the form of an identifier or the "this" keyword
+  // We cannot simply use LeftHandSideExpressionOrHigher because that would consider
+  // keywords such as class and function. We only want to consider "this" as a primaryExpression.
+  initialExpression := JsxTagName()
+  if fn(isJsxNamespacedName, initialExpression) {
+    return initialExpression
+  }
+  var expression: Expression = initialExpression
+  while opt('.') {
+    right := RightSideOfDot(true, false, false)
+    expression = => PropertyAccessExpression(expression, null, right, NodeFlags.None) [noreturn]
+  }
+  return expression
+}
+
+rule JsxTagName [pos, cat=jsx] -> Expression {
+  rescan(JsxIdentifier)
+  var isThis: bool = @token == %ThisKeyword
+  tagName := JsxIdentifierName()
+  if opt(':') {
+    rescan(JsxIdentifier)
+    name := JsxIdentifierName()
+    => JsxNamespacedName(tagName, name)
+  }
+  if var(isThis) {
+    => KeywordExpression(%ThisKeyword)
+  }
+  return tagName
+}
+
+rule JsxIdentifierName [cat=jsx] -> Node {
+  if %PrivateIdentifier {
+    // '#' is not a valid JSX identifier character. Consume the private identifier and produce a missing
+    // identifier, as RightSideOfDot does for `<a.#b />`.
+    error Identifier_expected
+    next()
+    return @createMissingIdentifier()
+  }
+  return IdentifierNameErrorOnUnicodeEscapeSequence()
+}
+
+rule JsxAttributeValue [cat=jsx] -> Expression {
+  if '=' {
+    if fn(@scanJsxAttributeValue) == %StringLiteral {
+      return LiteralExpression()
+    }
+    if '{' {
+      return JsxExpression(true)
+    }
+    if '<' {
+      // An attribute value must be a single JsxAttributeValue, so disallow the sibling-element
+      // recovery from wrapping it in a synthetic binary expression.
+      return JsxElementOrSelfClosingElementOrFragment(true, -1, null, true)
+    }
+    error X_or_JSX_element_expected
+  }
+  return null
+}
+
+// Original ECMA:
+// LeftHandSideExpression: See 11.2
+//      NewExpression
+//      CallExpression
+//
+// Our simplification:
+//
+// LeftHandSideExpression: See 11.2
+//      MemberExpression
+//      CallExpression
+//
+// See comment on MemberExpressionOrHigher on how we replaced NewExpression with
+// MemberExpression to simplify parsing.
+//
+// To best understand the rules below, note how CallExpression expands
+// out into its own productions:
+//
+// CallExpression:
+//      MemberExpression Arguments
+//      CallExpression Arguments
+//      CallExpression[Expression]
+//      CallExpression.IdentifierName
+//      import (AssignmentExpression)
+//      super Arguments
+//      super.IdentifierName
+//
+// Because of the recursion in these calls, we need to bottom out first. There are three
+// bottom-out states we can run into:
+//  1) We see 'super', which must start either of the last two CallExpression productions.
+//  2) We see 'import', which must start an import call.
+//  3) We have a MemberExpression, which either completes the LeftHandSideExpression,
+//     or starts the beginning of the first four CallExpression productions.
+rule LeftHandSideExpressionOrHigher [pos, cat=expression] -> Expression {
+  var expression: Expression
+  if 'import' {
+    if lookAhead(nextTokenIsOpenParenOrLessThan) {
+      // Avoid eagerly consuming every 'import' keyword as an import call expression by looking ahead for '('.
+      // For example:
+      //      var foo3 = require("subfolder
+      //      import * as foo1 from "module-from-node
+      // Here 'import' should be parsed as a statement.
+      @sourceFlags |= NodeFlags.PossiblyContainsDynamicImport
+      expression = KeywordExpression()
+    } else if lookAhead(nextTokenIsDot) {
+      // This is an 'import.*' metaproperty (i.e. 'import.meta').
+      next()
+      next()
+      metaName := ImportMetaPropertyName()
+      expression = => MetaProperty(%ImportKeyword, metaName) [noreturn]
+      if fn(isImportPhaseMetaProperty, expression) {
+        if '(' | '<' {
+          @sourceFlags |= NodeFlags.PossiblyContainsDynamicImport
+        }
+      } else {
+        @sourceFlags |= NodeFlags.PossiblyContainsImportMeta
+      }
+    } else {
+      expression = MemberExpressionOrHigher()
+    }
+  } else if 'super' {
+    expression = SuperExpression()
+  } else {
+    expression = MemberExpressionOrHigher()
+  }
+  // At this point we *may* be complete, or we may have consumed the start of a
+  // CallExpression or OptionalExpression. Consume the rest of it here to be complete.
+  return CallExpressionRest(pos, expression)
+}
+
+rule ImportMetaPropertyName [cat=helper] -> Node {
+  switch {
+    case 'defer', 'source':
+      if fn(@importPhase) == %Unknown {
+        error Keywords_cannot_contain_escape_characters
+      }
+  }
+  return IdentifierName()
+}
+
+rule TryParseTypeArgumentsInExpression [cat=expression
+] -> NodeList {
+  // TypeArguments must not be parsed in JavaScript files to avoid ambiguity with binary operators.
+  // Check the cheap preconditions before saving the parser state: unless the current token is `<`
+  // (or `<<`, which rescan(LessThanToken) would split), there is nothing to speculatively parse and
+  // the mark/rewind would be a no-op.
+  if var(@contextFlags&NodeFlags.JavaScriptFile) != 0 || !('<' | '<<') {
+    return null
+  }
+  mark state
+  if rescan(LessThanToken) == '<' {
+    next()
+    typeArguments := delimited<TypeArguments, Type>
+    // If it doesn't have the closing `>` then it's definitely not a type argument list.
+    if rescan(GreaterThanToken) == '>' {
+      next()
+      // We successfully parsed a type argument list. The next token determines whether we want to
+      // treat it as such. If the type argument list is followed by `(` or a template literal, as in
+      // `f<number>(42)`, we favor the type argument interpretation even though JavaScript would view
+      // it as a relational expression.
+      if canFollowTypeArgumentsInExpression() {
+        return typeArguments
+      }
+    }
+  }
+  rewind state
+  return null
+}
+
+// Note: to make our lives simpler, we decompose the NewExpression productions and
+// place ObjectCreationExpression and FunctionExpression into PrimaryExpression,
+// like so:
+//
+//   PrimaryExpression : See 11.1
+//      this
+//      Identifier
+//      Literal
+//      ArrayLiteral
+//      ObjectLiteral
+//      (Expression)
+//      FunctionExpression
+//      new MemberExpression Arguments?
+//
+//   MemberExpression : See 11.2
+//      PrimaryExpression
+//      MemberExpression[Expression]
+//      MemberExpression.IdentifierName
+//
+//   CallExpression : See 11.2
+//      MemberExpression
+//      CallExpression Arguments
+//      CallExpression[Expression]
+//      CallExpression.IdentifierName
+//
+// Technically this is ambiguous, since CallExpression defines:
+//
+//   CallExpression:
+//      CallExpression Arguments
+//
+// If you see: "new Foo()"
+//
+// Then that could be treated as a single ObjectCreationExpression, or it could be
+// treated as the invocation of "new Foo". We disambiguate that in code (to match
+// the original grammar) by making sure that if we see an ObjectCreationExpression
+// we always consume arguments if they are there. So we treat "new Foo()" as an
+// object creation. Another way to think about this is that for every "new" that we
+// see, we will consume an argument list if it is there as part of the *associated*
+// object creation node. Any additional argument lists we see become invocation expressions.
+//
+// Because no other places in the grammar refer to FunctionExpression or
+// ObjectCreationExpression, it is safe to push them down into the PrimaryExpression
+// production.
+//
+// Because CallExpression and MemberExpression are left recursive, we need to bottom out
+// of the recursion immediately. So we parse out a primary expression to start with.
+rule MemberExpressionOrHigher [pos, cat=expression] -> Node {
+  expression := PrimaryExpression()
+  return MemberExpressionRest(pos, expression, true)
+}
+
+rule MemberExpressionRest [cat=expression, spec="object:PrimaryExpression ('.' | '?.') property:(PropertyIdentifier | PrivateIdentifier)"] (
+  pos: int,
+  expression: Expression,
+  allowOptionalChain: bool
+) -> Expression {
+  loop {
+    var questionDotToken: Node
+    var isPropertyAccess: bool = false
+    if var(allowOptionalChain) && isStartOfOptionalPropertyOrElementAccessChain() {
+      questionDotToken = token('?.')
+      isPropertyAccess = tokenIsIdentifierOrKeyword(@token)
+    } else {
+      isPropertyAccess = '.'?
+    }
+    if var(isPropertyAccess) {
+      expression = PropertyAccessExpressionRest(pos, expression, questionDotToken)
+      continue
+    }
+    // When in the [Decorator] context, we do not parse ElementAccess as it could be part of a ComputedPropertyName.
+    if (var(questionDotToken) != null || !@inDecorator) && opt('[') {
+      expression = ElementAccessExpressionRest(pos, expression, questionDotToken)
+      continue
+    }
+    if isTemplateStartOfTaggedTemplate() {
+      // Absorb type arguments into TemplateExpression when preceding expression is ExpressionWithTypeArguments.
+      if var(questionDotToken) == null && fn(isExpressionWithTypeArguments, expression) {
+        var original: ExpressionWithTypeArguments = expression.AsExpressionWithTypeArguments()
+        expression = TaggedTemplateRest(
+          pos,
+          original.Expression,
+          questionDotToken,
+          original.TypeArguments
+        )
+        @unparseExpressionWithTypeArguments(original.Expression, original.TypeArguments, expression)
+      } else {
+        expression = TaggedTemplateRest(pos, expression, questionDotToken, null)
+      }
+      continue
+    }
+    if var(questionDotToken) == null {
+      if '!' && @noLineBreak {
+        next()
+        expression = => NonNullExpression(expression, NodeFlags.None) [checkJS, noreturn]
+        continue
+      }
+      typeArguments := tryParseTypeArgumentsInExpression()
+      if var(typeArguments) != null {
+        expression = => ExpressionWithTypeArguments(expression, typeArguments) [noreturn]
+        continue
+      }
+    }
+    return expression
+  }
+}
+
+rule ElementAccessExpressionRest [cat=expression, spec="object:PrimaryExpression '?.'? '[' index:Expressions ']'"] (
+  pos: int,
+  expression: Expression,
+  questionDotToken: Node
+) -> Node {
+  argumentExpression := @createMissingIdentifier()
+  if ']' {
+    error@pos An_element_access_expression_should_take_an_argument
+  } else {
+    argumentExpression = ExpressionAllowIn()
+  }
+  ']'
+  var isOptionalChain: bool = questionDotToken != null || @tryReparseOptionalChain(expression)
+  => ElementAccessExpression(
+    expression,
+    questionDotToken,
+    argumentExpression,
+    (isOptionalChain ? NodeFlags.OptionalChain : NodeFlags.None)
+  )
+}
+
+rule CallExpressionRest [cat=expression] (pos: int, expression: Expression) -> Expression {
+  loop {
+    expression = MemberExpressionRest(pos, expression, true)
+    var typeArguments: NodeList
+    questionDotToken := '?.'?token
+    if var(questionDotToken) != null {
+      typeArguments = tryParseTypeArgumentsInExpression()
+      if isTemplateStartOfTaggedTemplate() {
+        expression = TaggedTemplateRest(pos, expression, questionDotToken, typeArguments)
+        continue
+      }
+    }
+    if var(typeArguments) != null || '(' {
+      // Absorb type arguments into CallExpression when preceding expression is ExpressionWithTypeArguments.
+      if var(questionDotToken) == null && kind(expression) == %ExpressionWithTypeArguments {
+        typeArguments = expression.TypeArgumentList()
+        expression = expression.AsExpressionWithTypeArguments().Expression
+      }
+      var inner: Expression = expression
+      argumentList := ArgumentList()
+      var isOptionalChain: bool = questionDotToken != null || @tryReparseOptionalChain(expression)
+      expression = => CallExpression(
+        expression,
+        questionDotToken,
+        typeArguments,
+        argumentList,
+        (isOptionalChain ? NodeFlags.OptionalChain : NodeFlags.None)
+      ) [checkJS, checkCJS, noreturn]
+      @unparseExpressionWithTypeArguments(inner, typeArguments, expression)
+      continue
+    }
+    if var(questionDotToken) != null {
+      // We parsed `?.` but then failed to parse anything, so report a missing identifier here.
+      error Identifier_expected
+      name := @createMissingIdentifier()
+      expression = => PropertyAccessExpression(
+        expression,
+        questionDotToken,
+        name,
+        NodeFlags.OptionalChain
+      ) [noreturn]
+    }
+    break
+  }
+  return expression
+}
+
+rule ArgumentList [cat=expression, spec="'(' commaSepTrail(Expression | SpreadElement) ')'"] -> NodeList {
+  '('
+  result := delimited<ArgumentExpressions, ArgumentExpression>
+  ')'
+  return result
+}
+
+rule ArgumentExpression [cat=expression] -> Expression {
+  return ArgumentOrArrayLiteralElement() [ctx: NodeFlags.DisallowInContext|NodeFlags.DecoratorContext = false]
+}
+
+rule ArgumentOrArrayLiteralElement [cat=expression] -> Expression {
+  switch {
+    case '...':
+      return SpreadElement()
+    case ',':
+      pos := @pos
+      => OmittedExpression()
+  }
+  return AssignmentExpressionOrHigher()
+}
+
+rule SpreadElement [pos, cat=expression] -> Node =
+  '...' expression:AssignmentExpressionOrHigher => SpreadElement(expression)
+
+rule TaggedTemplateRest [cat=expression] (
+  pos: int,
+  tag: Expression,
+  questionDotToken: Node,
+  typeArguments: NodeList
+) -> Node {
+  var template: Expression
+  if %NoSubstitutionTemplateLiteral {
+    rescan(TemplateTokenTagged)
+    template = LiteralExpression()
+  } else {
+    template = TemplateExpression(true)
+  }
+  var isOptionalChain: bool = questionDotToken != null || tag.Flags&NodeFlags.OptionalChain != 0
+  => TaggedTemplateExpression(
+    tag,
+    questionDotToken,
+    typeArguments,
+    template,
+    (isOptionalChain ? NodeFlags.OptionalChain : NodeFlags.None)
+  ) [checkJS]
+}
+
+rule TemplateExpression [pos, cat=expression, spec="'`' (TemplateChars | TemplateSubstitution)* '`'"] (isTaggedTemplate: bool) -> Expression {
+  head := TemplateHead(isTaggedTemplate)
+  spans := TemplateSpans(isTaggedTemplate)
+  => TemplateExpression(head, spans)
+}
+
+rule TemplateSpan [pos, cat=expression, spec="'${' Expressions '}'"] (isTaggedTemplate: bool) -> Node {
+  expression := ExpressionAllowIn()
+  literal := LiteralOfTemplateSpan(isTaggedTemplate)
+  => TemplateSpan(expression, literal)
+}
+
+rule ObjectLiteralElement [pos, jsdoc, cat=expression] -> Node {
+  if opt('...') {
+    expression := AssignmentExpressionOrHigher()
+    => SpreadAssignment(expression)
+  }
+  modifiers := ModifiersEx(true, false, false)
+  if parseContextualModifier(%GetKeyword) {
+    return AccessorDeclaration(pos, jsdoc, modifiers, %GetAccessor, ParseFlags.None)
+  }
+  if parseContextualModifier(%SetKeyword) {
+    return AccessorDeclaration(pos, jsdoc, modifiers, %SetAccessor, ParseFlags.None)
+  }
+  asteriskToken := '*'?token
+  var tokenIsIdentifier: bool = @isIdentifier()
+  name := PropertyName()
+  // Disallowing of optional property assignments and definite assignment assertions happens in the grammar checker.
+  postfixToken := '?'?token
+  // Decorators, modifiers, questionToken, and exclamationToken are not supported by property assignments and are reported in the grammar checker.
+  if var(postfixToken) == null {
+    postfixToken = '!'?token
+  }
+  if var(asteriskToken) != null || ('(' | '<') {
+    return MethodDeclaration(pos, jsdoc, modifiers, asteriskToken, name, postfixToken, null)
+  }
+  // Check if it is a shorthand property assignment or normal property assignment.
+  // NOTE: if token is EqualsToken it is interpreted as the CoverInitializedName production:
+  // CoverInitializedName[Yield]:
+  //     IdentifierReference[?Yield] Initializer[In, ?Yield]
+  // This is necessary because ObjectLiteral productions also cover the grammar for ObjectAssignmentPattern.
+  var node: Node
+  var isShorthandPropertyAssignment: bool = tokenIsIdentifier && @token != %ColonToken
+  if var(isShorthandPropertyAssignment) {
+    equalsToken := '='?token
+    var initializer: Expression
+    if var(equalsToken) != null {
+      initializer = AssignmentExpressionOrHigher() [ctx: NodeFlags.DisallowInContext = false]
+    }
+    node = => ShorthandPropertyAssignment(
+      modifiers,
+      name,
+      postfixToken,
+      null,
+      equalsToken,
+      initializer
+    ) [nofinish, nojsdoc, noreturn]
+  } else {
+    ':'
+    initializer := AssignmentExpressionOrHigher() [ctx: NodeFlags.DisallowInContext = false]
+    node = => PropertyAssignment(
+      modifiers,
+      name,
+      postfixToken,
+      null,
+      initializer
+    ) [nofinish, nojsdoc, noreturn]
+  }
+  finish(node)
+  @withJSDoc(node, jsdoc)
+  return node
+}
+
+// GeneratorExpression:
+//      function* BindingIdentifier [Yield][opt](FormalParameters[Yield]){ GeneratorBody }
+//
+// FunctionExpression:
+//      function BindingIdentifier[opt](FormalParameters){ FunctionBody }
+rule FunctionExpression [cat=expression, spec="'async' 'function' '*'? name:ValueIdentifier? CallSignature body:AsyncStatementBlock | 'function' '*'? name:ValueIdentifier? CallSignature body:SyncStatementBlock"] -> Expression {
+  var result: Expression
+  var pos: int
+  var jsdoc: JSDocInfo
+  withFlags(clear=NodeFlags.DecoratorContext) {
+    pos = @pos
+    jsdoc = @jsdoc
+    modifiers := Modifiers()
+    'function'
+    asteriskToken := '*'?token
+    var isGenerator: bool = asteriskToken != null
+    var isAsync: bool = modifierListHasAsync(modifiers)
+    var signatureFlags: ParseFlags = (isGenerator ? ParseFlags.Yield : ParseFlags.None) |
+        (isAsync ? ParseFlags.Await : ParseFlags.None)
+    var name: Node
+    if var(isGenerator) && var(isAsync) {
+      name = OptionalBindingIdentifier() [ctx: NodeFlags.YieldContext|NodeFlags.AwaitContext = true]
+    } else if var(isGenerator) {
+      name = OptionalBindingIdentifier() [ctx: NodeFlags.YieldContext = true]
+    } else if var(isAsync) {
+      name = OptionalBindingIdentifier() [ctx: NodeFlags.AwaitContext = true]
+    } else {
+      name = OptionalBindingIdentifier()
+    }
+    typeParameters := TypeParameters()
+    parameters := Parameters(signatureFlags)
+    returnType := ReturnType(%ColonToken, false)
+    body := FunctionBlock(signatureFlags, null)
+    result = => FunctionExpression(
+      modifiers,
+      asteriskToken,
+      name,
+      typeParameters,
+      parameters,
+      returnType,
+      null,
+      body
+    ) [nofinish, nojsdoc, noreturn]
+  }
+  finish(result)
+  @withJSDoc(result, jsdoc)
+  @checkJSSyntax(result)
+  return result
+}
+
+rule OptionalBindingIdentifier [cat=helper] -> Node {
+  if isBindingIdentifier() {
+    return BindingIdentifier()
+  }
+  return null
+}
+
+rule DecoratedExpression [pos, jsdoc, cat=expression] -> Expression {
+  modifiers := ModifiersEx(true, false, false)
+  if 'class' {
+    return ClassDeclarationOrExpression(pos, jsdoc, modifiers, %ClassExpression)
+  }
+  error@pos Expression_expected
+  return @createMissingIdentifier()
+}
+
+rule NewExpressionOrNewDotTarget [pos, cat=expression] -> Node {
+  'new'
+  if opt('.') {
+    name := IdentifierName()
+    => MetaProperty(%NewKeyword, name)
+  }
+  expressionPos := @pos
+  primary := PrimaryExpression()
+  expression := MemberExpressionRest(expressionPos, primary, false)
+  var typeArguments: NodeList
+  // Absorb type arguments into NewExpression when preceding expression is ExpressionWithTypeArguments.
+  if kind(expression) == %ExpressionWithTypeArguments {
+    typeArguments = expression.TypeArgumentList()
+    expression = expression.AsExpressionWithTypeArguments().Expression
+  }
+  if '?.' {
+    error Invalid_optional_chain_from_new_expression_Did_you_mean_to_call_0(getTextOfNode(@sourceText, expression, false))
+  }
+  var argumentList: NodeList
+  if '(' {
+    argumentList = ArgumentList()
+  }
+  result := => NewExpression(expression, typeArguments, argumentList) [checkJS, noreturn]
+  @unparseExpressionWithTypeArguments(expression, typeArguments, result)
+  return result
+}
+
+rule KeywordExpression [pos, cat=expression] -> Node {
+  result := => KeywordExpression(@token) [nofinish, noreturn]
+  next()
+  return finish(result)
+}
+
+rule LiteralExpression [pos, cat=expression] -> Node {
+  text := @scanner.TokenValue()
+  tokenFlags := @scanner.TokenFlags()
+  var result: Node
+  switch {
+    case %StringLiteral:
+      result = => StringLiteral(text, tokenFlags) [nofinish, noreturn]
+    case %NumericLiteral:
+      result = => NumericLiteral(text, tokenFlags) [nofinish, noreturn]
+    case %BigIntLiteral:
+      result = => BigIntLiteral(text, tokenFlags) [nofinish, noreturn]
+    case %RegularExpressionLiteral:
+      result = => RegularExpressionLiteral(text, tokenFlags) [nofinish, noreturn]
+    case %NoSubstitutionTemplateLiteral:
+      result = => NoSubstitutionTemplateLiteral(text, tokenFlags) [nofinish, noreturn]
+    default:
+      panic "Unhandled case in parseLiteralExpression"
+  }
+  next()
+  return finish(result)
+}
+
+rule IdentifierNameErrorOnUnicodeEscapeSequence [cat=helper] -> Node {
+  if fn(@scanner.HasUnicodeEscape) || fn(@scanner.HasExtendedUnicodeEscape) {
+    error Unicode_escape_sequence_cannot_appear_here
+  }
+  return @createIdentifier(tokenIsIdentifierOrKeyword(@token))
+}
+
+rule BindingIdentifier [cat=helper] -> Node {
+  return BindingIdentifierWithDiagnostic(null)
+}
+
+rule BindingIdentifierWithDiagnostic [cat=helper]
+  (privateIdentifierDiagnosticMessage: DiagnosticMessage) -> Node {
+  var id: Node
+  saveAwait {
+    id = @createIdentifierWithDiagnostic(
+      @isBindingIdentifier(),
+      null,
+      privateIdentifierDiagnosticMessage
+    )
+  }
+  return id
+}
+
+rule IdentifierName [cat=helper] -> Node {
+  return IdentifierNameWithDiagnostic(null)
+}
+
+rule IdentifierNameWithDiagnostic [cat=helper] (diagnosticMessage: DiagnosticMessage) -> Node {
+  return @createIdentifierWithDiagnostic(
+    tokenIsIdentifierOrKeyword(@token),
+    diagnosticMessage,
+    null
+  )
+}
+
+rule Identifier [cat=helper] -> Node {
+  return IdentifierWithDiagnostic(null, null)
+}
+
+rule IdentifierWithDiagnostic [cat=helper] (
+  diagnosticMessage: DiagnosticMessage,
+  privateIdentifierDiagnosticMessage: DiagnosticMessage
+) -> Node {
+  return @createIdentifierWithDiagnostic(
+    @isIdentifier(),
+    diagnosticMessage,
+    privateIdentifierDiagnosticMessage
+  )
+}
+
+rule RightSideOfDot (
+  allowIdentifierNames: bool,
+  allowPrivateIdentifiers: bool,
+  allowUnicodeEscapeSequenceInIdentifierName: bool
+) -> Node {
+  // Technically a keyword is valid here as all identifiers and keywords are identifier names.
+  // However, often we'll encounter this in error situations when the identifier or keyword
+  // is actually starting another valid construct.
+  //
+  // So, we check for the following specific case:
+  //
+  //      name.
+  //      identifierOrKeyword identifierNameOrKeyword
+  //
+  // Note: the newlines are important here. For example, if that above code
+  // were rewritten into:
+  //
+  //      name.identifierOrKeyword
+  //      identifierNameOrKeyword
+  //
+  // Then we would consider it valid. That's because ASI would take effect and
+  // the code would be implicitly: "name.identifierOrKeyword; identifierNameOrKeyword".
+  // In the first case though, ASI will not take effect because there is not a
+  // line terminator after the identifier or keyword.
+  if @hasLineBreak && fn(tokenIsIdentifierOrKeyword, @token) &&
+      lookAhead(nextTokenIsIdentifierOrKeywordOnSameLine) {
+    // Report that we need an identifier right after the dot. Reporting on the next token
+    // would be confusing because the next token might actually be an identifier.
+    error@pos Identifier_expected
+    return @createMissingIdentifier()
+  }
+  if %PrivateIdentifier {
+    node := parsePrivateIdentifier()
+    if var(allowPrivateIdentifiers) {
+      return node
+    }
+    error@pos Identifier_expected
+    return @createMissingIdentifier()
+  }
+  if var(allowIdentifierNames) {
+    if var(allowUnicodeEscapeSequenceInIdentifierName) {
+      return parseIdentifierName()
+    }
+    return parseIdentifierNameErrorOnUnicodeEscapeSequence()
+  }
+  var id: Node
+  saveAwait {
+    id = parseIdentifier()
+  }
+  return id
+}
+
+// AssignmentExpression[in,yield]:
+//      1) ConditionalExpression[?in,?yield]
+//      2) LeftHandSideExpression = AssignmentExpression[?in,?yield]
+//      3) LeftHandSideExpression AssignmentOperator AssignmentExpression[?in,?yield]
+//      4) ArrowFunctionExpression[?in,?yield]
+//      5) AsyncArrowFunctionExpression[in,yield,await]
+//      6) [+Yield] YieldExpression[?In]
+//
+// Note: for ease of implementation we treat productions '2' and '3' as the same thing
+// (i.e. they're both BinaryExpressions with an assignment operator in it).
+rule AssignmentExpressionOrHigherWorker (allowReturnTypeInArrowFunction: bool) -> Expression {
+  // First, do the simple check if we have a YieldExpression (production '6').
+  if isYieldExpression() {
+    return parseYieldExpression()
+  }
+
+  // Then, check if we have an arrow function (production '4' and '5') that starts with a parenthesized
+  // parameter list or is an async arrow function.
+  // AsyncArrowFunctionExpression:
+  //      1) async[no LineTerminator here]AsyncArrowBindingIdentifier[?Yield][no LineTerminator here]=>AsyncConciseBody[?In]
+  //      2) CoverCallExpressionAndAsyncArrowHead[?Yield, ?Await][no LineTerminator here]=>AsyncConciseBody[?In]
+  // Production (1) of AsyncArrowFunctionExpression is parsed in "tryParseAsyncSimpleArrowFunctionExpression".
+  // Production (2) is parsed in "tryParseParenthesizedArrowFunctionExpression".
+  //
+  // If we do successfully parse an arrow function, we must *not* recurse for productions 1, 2 or 3.
+  // An ArrowFunction cannot be a LeftHandSideExpression or start a ConditionalExpression,
+  // so we are done with AssignmentExpression if we see one.
+  arrowExpression := tryParseParenthesizedArrowFunctionExpression(allowReturnTypeInArrowFunction)
+  if var(arrowExpression) != null {
+    return arrowExpression
+  }
+  arrowExpression = tryParseAsyncSimpleArrowFunctionExpression(allowReturnTypeInArrowFunction)
+  if var(arrowExpression) != null {
+    return arrowExpression
+  }
+
+  // Next, check if we're in production '1', '2' or '3'. A conditional expression can
+  // start with a LogicalOrExpression, while the assignment productions can only start with
+  // LeftHandSideExpressions.
+  //
+  // So, first, we try to just parse out a BinaryExpression. If we get something that is a
+  // LeftHandSide or higher, then we can try to parse out the assignment expression part.
+  // Otherwise, we try to parse out the conditional expression bit. We want to allow any
+  // binary expression here, so we pass in the 'lowest' precedence so that it matches
+  // and consumes anything.
+  pos := @pos
+  jsdoc := @jsdoc
+  expr := parseBinaryExpressionOrHigher(Precedence.Lowest)
+
+  // To avoid a look-ahead, we did not handle the case of an arrow function with a single un-parenthesized
+  // parameter ('x => ...') above. We handle it here by checking if the parsed expression was a single
+  // identifier and the current token is an arrow.
+  if kind(expr) == %Identifier && '=>' {
+    return parseSimpleArrowFunctionExpression(
+      pos,
+      expr,
+      allowReturnTypeInArrowFunction,
+      jsdoc,
+      null
+    )
+  }
+
+  // Check if we might be in cases '2' or '3'.
+  // If the expression was a LHS expression, and we have an assignment operator, then
+  // we're in '2' or '3'. Consume the assignment and return.
+  //
+  // Note: we rescan `>` so that we get an appropriately merged token
+  // for cases like `> > =` becoming `>>=`.
+  if fn(isLeftHandSideExpression, expr) && fn(isAssignmentOperator, rescanGreaterThan()) {
+    return @makeBinaryExpression(
+      expr,
+      tokenNode(),
+      @parseAssignmentExpressionOrHigherWorker(allowReturnTypeInArrowFunction),
+      pos
+    )
+  }
+
+  // Otherwise, parse the rest of a conditional expression:
+  return parseConditionalExpressionRest(expr, pos, allowReturnTypeInArrowFunction)
+}
+
+rule TryParseParenthesizedArrowFunctionExpression
+  (allowReturnTypeInArrowFunction: bool) -> Node {
+  tristate := @isParenthesizedArrowFunctionExpression()
+  if var(tristate) == Tristate.False {
+    // It's definitely not a parenthesized arrow function expression.
+    return null
+  }
+  // If we definitely have an arrow function, then we can just parse one, not requiring a
+  // following => or { token. Otherwise, we *might* have an arrow function. Try to parse
+  // it out, disallowing ambiguity, and return null if this could be an expression instead.
+  if var(tristate) == Tristate.True {
+    return parseParenthesizedArrowFunctionExpression(true, true)
+  }
+  mark state
+  result := parsePossibleParenthesizedArrowFunctionExpression(allowReturnTypeInArrowFunction)
+  if var(result) == null {
+    rewind state
+  }
+  return result
+}
+
+rule ParenthesizedArrowFunctionExpression [pos, jsdoc] (
+  allowAmbiguity: bool,
+  allowReturnTypeInArrowFunction: bool
+) -> Node {
+  modifiers := parseModifiersForArrowFunction()
+  var isAsync: bool = modifierListHasAsync(modifiers)
+  var signatureFlags: ParseFlags = (isAsync ? ParseFlags.Await : ParseFlags.None)
+  // Arrow functions are never generators.
+  //
+  // If we're speculatively parsing a signature for a parenthesized arrow function, then
+  // we have to have a complete parameter list. Otherwise we might see something like
+  //     a => (b => c)
+  // and think that "(b =>" was actually a parenthesized arrow function with a missing
+  // close paren.
+  typeParameters := parseTypeParameters()
+  var parameters: NodeList
+  if !expect('(') {
+    if !var(allowAmbiguity) {
+      return null
+    }
+    parameters = @createMissingList()
+  } else {
+    if !var(allowAmbiguity) {
+      maybeParameters := parseParametersWorker(signatureFlags, allowAmbiguity)
+      if var(maybeParameters) == null {
+        return null
+      }
+      parameters = maybeParameters
+    } else {
+      parameters = parseParametersWorker(signatureFlags, allowAmbiguity)
+    }
+    if !expect(')') && !var(allowAmbiguity) {
+      return null
+    }
+  }
+  var hasReturnColon: bool = @token == %ColonToken
+  returnType := parseReturnType(%ColonToken, false)
+  // Parsing a signature isn't enough.
+  // Parenthesized arrow signatures often look like other valid expressions.
+  // For instance:
+  //  - "(x = 10)" is an assignment expression parsed as a signature with a default parameter value.
+  //  - "(x,y)" is a comma expression parsed as a signature with two parameters.
+  //  - "a ? (b): c" will have "(b):" parsed as a signature with a return type annotation.
+  //  - "a ? (b): function() {}" will too, since function() is a valid JSDoc function type.
+  //  - "a ? (b): (function() {})" as well, but inside of a parenthesized type with an arbitrary amount of nesting.
+  //
+  // So we need just a bit of lookahead to ensure that it can only be a signature.
+  if var(returnType) != null && !var(allowAmbiguity) &&
+      fn(typeHasArrowFunctionBlockingParseError, returnType) {
+    return null
+  }
+  if !var(allowAmbiguity) && !('=>' | '{') {
+    // Returning null here will cause our caller to rewind to where we started from.
+    return null
+  }
+  // If we have an arrow, then try to parse the body. Even if not, try to parse if we
+  // have an opening brace, just in case we're in an error state.
+  lastToken := @token
+  equalsGreaterThanToken := token('=>')
+  var body: Node
+  if var(lastToken) == %EqualsGreaterThanToken || var(lastToken) == %OpenBraceToken {
+    body = parseArrowFunctionExpressionBody(isAsync, allowReturnTypeInArrowFunction)
+  } else {
+    body = parseIdentifier()
+  }
+  // Given:
+  //     x ? y => ({ y }) : z => ({ z })
+  // We try to parse the body of the first arrow function by looking at:
+  //     ({ y }) : z => ({ z })
+  // This is a valid arrow function with "z" as the return type.
+  //
+  // But, if we're in the true side of a conditional expression, this colon
+  // terminates the expression, so we cannot allow a return type if we aren't
+  // certain whether or not the preceding text was parsed as a parameter list.
+  //
+  // For example,
+  //     a() ? (b: number, c?: string): void => d() : e
+  // is determined by isParenthesizedArrowFunctionExpression to unambiguously
+  // be an arrow expression, so we allow a return type.
+  if !var(allowReturnTypeInArrowFunction) && var(hasReturnColon) {
+    // However, if the arrow function we were able to parse is followed by another colon
+    // as in:
+    //     a ? (x): string => x : null
+    // Then allow the arrow function, and treat the second colon as terminating
+    // the conditional expression. It's okay to do this because this code would
+    // be a syntax error in JavaScript (as the second colon shouldn't be there).
+    if !':' {
+      return null
+    }
+  }
+  => ArrowFunction(
+    modifiers,
+    typeParameters,
+    parameters,
+    returnType,
+    null,
+    equalsGreaterThanToken,
+    body
+  ) [jsdoc, checkJS]
+}
+
+rule ModifiersForArrowFunction -> ModifierList {
+  if 'async' {
+    pos := @pos
+    next()
+    modifier := => Modifier(%AsyncKeyword)
+    return @newModifierList(modifier.Loc, singleList(modifier))
+  }
+  return null
+}
+
+rule ArrowFunctionExpressionBody (isAsync: bool, allowReturnTypeInArrowFunction: bool) -> Node {
+  if '{' {
+    return FunctionBlock((isAsync ? ParseFlags.Await : ParseFlags.None), null)
+  }
+  if !(';' | 'function' | 'class') && isStartOfStatement() && !isStartOfExpressionStatement() {
+    // Check if we got a plain statement (i.e. no expression-statements, no function/class expressions/declarations).
+    //
+    // Here we try to recover from a potential error situation in the case where the
+    // user meant to supply a block. For example, if the user wrote:
+    //
+    //  a =>
+    //      let v = 0;
+    //  }
+    //
+    // they may be missing an open brace. Check to see if that's the case so we can
+    // try to recover better. If we don't do this, then the next close curly we see may end
+    // up preemptively closing the containing construct.
+    //
+    // Note: parseFunctionBlock reports an error even when IgnoreMissingOpenBrace is passed.
+    return FunctionBlock(
+      ParseFlags.IgnoreMissingOpenBrace|(isAsync ? ParseFlags.Await : ParseFlags.None),
+      null
+    )
+  }
+  var node: Node
+  withFlags(AwaitContext=isAsync, YieldContext=false) {
+    node = parseAssignmentExpressionOrHigherWorker(allowReturnTypeInArrowFunction)
+  }
+  return node
+}
+
+rule PossibleParenthesizedArrowFunctionExpression (allowReturnTypeInArrowFunction: bool) -> Node {
+  var tokenPos: int = @tokenStart
+  if fn(@notParenthesizedArrow.Has, tokenPos) {
+    return null
+  }
+  result := parseParenthesizedArrowFunctionExpression(false, allowReturnTypeInArrowFunction)
+  if var(result) == null {
+    call @notParenthesizedArrow.Add(tokenPos)
+  }
+  return result
+}
+
+rule TryParseAsyncSimpleArrowFunctionExpression
+  (allowReturnTypeInArrowFunction: bool) -> Node {
+  // Check for 'async' first to avoid an unnecessary lookAhead call.
+  if 'async' && lookAhead(nextIsUnParenthesizedAsyncArrowFunction) {
+    pos := @pos
+    jsdoc := @jsdoc
+    asyncModifier := parseModifiersForArrowFunction()
+    expr := parseBinaryExpressionOrHigher(Precedence.Lowest)
+    return parseSimpleArrowFunctionExpression(
+      pos,
+      expr,
+      allowReturnTypeInArrowFunction,
+      jsdoc,
+      asyncModifier
+    )
+  }
+  return null
+}
+
+// Precedence-climbing loop for binary expressions, `in`, `instanceof`, `as`, and
+// `satisfies`. Rescans `>` tokens so `>>` / `>=` / `>>>` are formed cleanly after
+// generic type arguments.
+rule BinaryExpressionRest (
+  precedence: Precedence,
+  leftOperand: Expression,
+  pos: int
+) -> Expression {
+  var lastOperand: Expression = leftOperand
+  loop {
+    // We either have a binary operator here, or we're finished. We rescan `>`
+    // so that we merge token sequences like `>` and `=` into `>=`.
+    operator := rescan(GreaterThanToken)
+    var newPrecedence: Precedence = binaryOperatorPrecedence[operator]
+    // Check the precedence to see if we should "take" this operator:
+    // - For left associative operators (all operators except **), consume the operator,
+    //   recursively call the function below, and parse binaryExpression as a rightOperand
+    //   of the caller if the new precedence of the operator is greater than or equal to the current precedence.
+    //   For example:
+    //      a - b - c;
+    //            ^token; leftOperand = b. Return b to the caller as a rightOperand
+    //      a * b - c
+    //            ^token; leftOperand = b. Return b to the caller as a rightOperand
+    //      a - b * c;
+    //            ^token; leftOperand = b. Return b * c to the caller as a rightOperand
+    // - For right associative operator (**), consume the operator, recursively call the function
+    //   and parse binaryExpression as a rightOperand of the caller if the new precedence of
+    //   the operator is strictly greater than the current precedence.
+    //   For example:
+    //      a ** b ** c;
+    //             ^^token; leftOperand = b. Return b ** c to the caller as a rightOperand
+    //      a - b ** c;
+    //            ^^token; leftOperand = b. Return b ** c to the caller as a rightOperand
+    //      a ** b - c
+    //             ^token; leftOperand = b. Return b to the caller as a rightOperand
+    if !fn(shouldConsumeBinaryOperator, operator, newPrecedence, precedence) {
+      break
+    }
+    if @hasLineBreak && (fn(@scanner.HasUnicodeEscape) || fn(@scanner.HasExtendedUnicodeEscape)) &&
+        fn(nodeIsPresent, leftOperand) {
+      break
+    }
+    if var(operator) == %InKeyword && @inDisallowIn {
+      break
+    }
+    if var(operator) == %AsKeyword || var(operator) == %SatisfiesKeyword {
+      // Make sure we *do* perform ASI for constructs like this:
+      //    var x = foo
+      //    as (Bar)
+      // This should be parsed as an initialized variable, followed
+      // by a function call to 'as' with the argument 'Bar'.
+      if @hasLineBreak {
+        break
+      } else {
+        next()
+        // When we have 'a ## b as SomeType $$ c' or 'a ## b satisfies SomeType $$ c', where ## and $$
+        // are binary operators, we want to stop parsing when $$ would bind before ## after erasing the
+        // assertion. See https://github.com/microsoft/TypeScript/issues/63527.
+        var lastPrecedence: Precedence = Precedence.Highest
+        var unaryOperator: Kind = %Unknown
+        // Unary expressions cannot be exposed on the left of '**', while update expressions can.
+        switch lastOperand.Kind {
+          case %BinaryExpression:
+            lastPrecedence = getBinaryOperatorPrecedence(lastOperand.AsBinaryExpression().OperatorToken.Kind)
+          case %PrefixUnaryExpression:
+            var op: Kind = lastOperand.AsPrefixUnaryExpression().Operator
+            if var(op) != %PlusPlusToken && var(op) != %MinusMinusToken {
+              unaryOperator = op
+            }
+          case %DeleteExpression:
+            unaryOperator = %DeleteKeyword
+          case %TypeOfExpression:
+            unaryOperator = %TypeOfKeyword
+          case %VoidExpression:
+            unaryOperator = %VoidKeyword
+          case %AwaitExpression:
+            unaryOperator = %AwaitKeyword
+          case %TypeAssertionExpression:
+            unaryOperator = %LessThanToken
+        }
+        if var(operator) == %SatisfiesKeyword {
+          leftOperand = @makeSatisfiesExpression(leftOperand, @parseType())
+        } else {
+          leftOperand = @makeAsExpression(leftOperand, @parseType())
+        }
+        // Stop if the next operator would bind before the last operator when the assertion is erased.
+        nextOperator := rescan(GreaterThanToken)
+        var nextPrecedence: Precedence = binaryOperatorPrecedence[nextOperator]
+        if var(nextOperator) == %AsteriskAsteriskToken && var(unaryOperator) != %Unknown {
+          @reportInvalidExponentiationLeftOperand(lastOperand, unaryOperator)
+        }
+        if fn(shouldConsumeBinaryOperator, nextOperator, nextPrecedence, lastPrecedence) {
+          break
+        }
+      }
+    } else {
+      leftOperand = @makeBinaryExpression(
+        leftOperand,
+        tokenNode(),
+        @parseBinaryExpressionOrHigher(newPrecedence),
+        pos
+      )
+      lastOperand = leftOperand
+    }
+  }
+  return leftOperand
+}
+
+rule MakeSatisfiesExpression
+  (expression: Expression, typeNode: TypeNode) -> Node {
+  => SatisfiesExpression(expression, typeNode) [pos=expression.Pos(), checkJS]
+}
+
+rule MakeAsExpression (left: Expression, right: TypeNode) -> Node {
+  => AsExpression(left, right) [pos=left.Pos(), checkJS]
+}
+
+// JSX element, self-closing element, and fragment (`<>...</>`) parsing.
+// Re-scans JSX text/tokens inside children and recovers from mismatched closing tags
+// by hoisting the closing tag to a matching ancestor element.
+rule JsxElementOrSelfClosingElementOrFragment [pos] (
+  inExpressionContext: bool,
+  topInvalidNodePosition: int,
+  openingTag: Node,
+  mustBeUnary: bool
+) -> Expression {
+  opening := parseJsxOpeningOrSelfClosingElementOrOpeningFragment(inExpressionContext)
+  var result: Expression
+  switch opening.Kind {
+    case %JsxOpeningElement:
+      children := parseJsxChildren(opening)
+      var closingElement: Node
+      var lastChild: Node = lastOrNil(children.Nodes)
+      if var(lastChild) != null && kind(lastChild) == %JsxElement &&
+          !fn(
+            tagNamesAreEquivalent,
+            lastChild.AsJsxElement().OpeningElement.TagName(),
+            lastChild.AsJsxElement().ClosingElement.TagName()
+          ) &&
+          fn(
+            tagNamesAreEquivalent,
+            opening.TagName(),
+            lastChild.AsJsxElement().ClosingElement.TagName()
+          ) {
+        // When an unclosed JsxOpeningElement incorrectly parses its parent's JsxClosingElement,
+        // restructure (<div>(...<span>...</div>)) --> (<div>(...<span>...</>)</div>).
+        // (No need to error; the parent will error.)
+        var end: int = lastChild.Children().End()
+        missingIdentifier := @finishNodeWithEnd(@newIdentifier(""), end, end)
+        newClosingElement := @finishNodeWithEnd(
+          newNode(JsxClosingElement, missingIdentifier),
+          end,
+          end
+        )
+        newLast := @finishNodeWithEnd(
+          newNode(JsxElement, lastChild.AsJsxElement().OpeningElement, lastChild.Children(), newClosingElement),
+          lastChild.AsJsxElement().OpeningElement.Pos(),
+          end
+        )
+        // Force reset parent pointers from discarded parse result.
+        if var(lastChild.AsJsxElement().OpeningElement) != null {
+          call setParent(lastChild.AsJsxElement().OpeningElement, newLast)
+        }
+        if var(lastChild.Children()) != null {
+          for c in lastChild.Children().Nodes {
+            call setParent(c, newLast)
+          }
+        }
+        call setParent(newClosingElement, newLast)
+        children = @newNodeList(
+          textRange(children.Pos(), newLast.End()),
+          append(children.Nodes[0:len(children.Nodes)-1], newLast)
+        )
+        closingElement = lastChild.AsJsxElement().ClosingElement
+      } else {
+        closingElement = parseJsxClosingElement(opening, inExpressionContext)
+        if !fn(tagNamesAreEquivalent, opening.TagName(), closingElement.TagName()) {
+          if var(openingTag) != null && fn(isJsxOpeningElement, openingTag) &&
+              fn(tagNamesAreEquivalent, closingElement.TagName(), openingTag.TagName()) {
+            // Opening incorrectly matched with its parent's closing; put error on opening.
+            error@range(opening.TagName().Loc) JSX_element_0_has_no_corresponding_closing_tag(getTextOfNode(@sourceText, opening.TagName(), false))
+          } else {
+            // Other opening/closing mismatches; put error on closing.
+            error@range(closingElement.TagName().Loc) Expected_corresponding_JSX_closing_tag_for_0(getTextOfNode(@sourceText, opening.TagName(), false))
+          }
+        }
+      }
+      result = => JsxElement(opening, children, closingElement)
+      call setParent(closingElement, result)
+    case %JsxOpeningFragment:
+      result = => JsxFragment(
+        opening,
+        @parseJsxChildren(opening),
+        @parseJsxClosingFragment(inExpressionContext)
+      )
+    case %JsxSelfClosingElement:
+      // Nothing else to do for self-closing elements.
+      result = opening
+    default:
+      panic "Unhandled case in parseJsxElementOrSelfClosingElementOrFragment"
+  }
+  // If the user writes the invalid code '<div></div><div></div>' in an expression context (i.e. not wrapped in
+  // an enclosing tag), we'll naively try to parse   ^ this as a 'less than' operator and the remainder of the tag
+  // as garbage, which will cause the formatter to badly mangle the JSX. Perform a speculative parse of a JSX
+  // element if we see a < token so that we can wrap it in a synthetic binary expression so the formatter
+  // does less damage and we can report a better error.
+  // Since JSX elements are invalid < operands anyway, this lookahead parse will only occur in error scenarios
+  // of one sort or another.
+  // If we are in a unary context, we can't do this recovery; the binary expression we return here is not
+  // a valid UnaryExpression and will cause problems later.
+  if !var(mustBeUnary) && var(inExpressionContext) && '<' {
+    var topBadPos: int = topInvalidNodePosition
+    if var(topBadPos) < 0 {
+      topBadPos = result.Pos()
+    }
+    invalidElement := parseJsxElementOrSelfClosingElementOrFragment(true, topBadPos, null, false)
+    operatorToken := => Token(%CommaToken) [nofinish]
+    operatorToken.Loc = textRange(invalidElement.Pos(), invalidElement.Pos())
+    error@span(
+      skipTrivia(@sourceText, topBadPos),
+      invalidElement.End()
+    ) JSX_expressions_must_have_one_parent_element
+    result = => BinaryExpression(null, result, null, operatorToken, invalidElement)
+  }
+  return result
+}
+
+rule JsxChildren [pos] (openingTag: Expression) -> NodeList {
+  var saveParsingContexts: uint32 = @parsingContexts
+  @parsingContexts |= 1 << Context.JsxChildren
+  var list: Node[]
+  loop {
+    currentToken := rescan(JsxToken)
+    child := parseJsxChild(openingTag, currentToken)
+    if var(child) == null {
+      break
+    }
+    list = append(list, child)
+    if fn(isJsxOpeningElement, openingTag) && kind(child) == %JsxElement &&
+        !fn(
+          tagNamesAreEquivalent,
+          child.AsJsxElement().OpeningElement.TagName(),
+          child.AsJsxElement().ClosingElement.TagName()
+        ) &&
+        fn(
+          tagNamesAreEquivalent,
+          openingTag.TagName(),
+          child.AsJsxElement().ClosingElement.TagName()
+        ) {
+      // Stop after parsing a mismatched child like <div>...(<span></div>) in order to reattach the </div> higher.
+      break
+    }
+  }
+  @parsingContexts = saveParsingContexts
+  return @newNodeList(textRange(pos, @pos), list)
+}
+
+rule JsxChild [spec="JsxText | JsxElement | JsxSelfClosingElement | JsxFragment | JsxExpression"] (openingTag: Node, token: Kind) -> Expression {
+  switch token {
+    case %EndOfFile:
+      // If we hit EOF, issue the error at the tag that lacks the closing element
+      // (reporting at the end of the file is unhelpful).
+      if fn(isJsxOpeningFragment, openingTag) {
+        error@range(openingTag.Loc) JSX_fragment_has_no_corresponding_closing_tag
+      } else {
+        // We want the error span to cover only 'Foo.Bar' in < Foo.Bar >
+        // or to cover only 'Foo' in < Foo >.
+        var tag: Node = openingTag.TagName()
+        var start: int = min(skipTrivia(@sourceText, tag.Pos()), tag.End())
+        error@span(start, tag.End()) JSX_element_0_has_no_corresponding_closing_tag(getTextOfNode(@sourceText, openingTag.TagName(), false))
+      }
+      return null
+    case '</', %ConflictMarkerTrivia:
+      return null
+    case %JsxText, %JsxTextAllWhiteSpaces:
+      return parseJsxText()
+    case '{':
+      return parseJsxExpression(false)
+    case '<':
+      return parseJsxElementOrSelfClosingElementOrFragment(false, -1, openingTag, false)
+  }
+  panic "Unhandled case in parseJsxChild"
+}
+
+rule SuperExpression [pos] -> Expression {
+  expression := parseKeywordExpression()
+  if '<' {
+    startPos := @pos
+    typeArguments := tryParseTypeArgumentsInExpression()
+    if var(typeArguments) != null {
+      if isTemplateStartOfTaggedTemplate() {
+        // A template following `super<...>` parses as a tagged template whose tag is a recovered
+        // `super.` property access. End the property access at `super` with a missing identifier
+        // at `startPos`, and place the type arguments on the tagged template so they stay inside
+        // the AST with non-overlapping ranges. Only the missing member access is reported, as for
+        // `super` followed by a template without type arguments.
+        error X_super_must_be_followed_by_an_argument_list_or_member_access
+        name := @createMissingIdentifierAt(startPos)
+        access := @finishNodeWithEnd(
+          newNode(PropertyAccessExpression, expression, null, name, NodeFlags.None),
+          pos,
+          startPos
+        )
+        return parseTaggedTemplateRest(pos, access, null, typeArguments)
+      }
+      error@span(startPos, @pos) X_super_may_not_use_type_arguments
+      expression = => ExpressionWithTypeArguments(expression, typeArguments)
+    }
+  }
+  if '(' | '.' | '[' {
+    return expression
+  }
+  // If we have seen "super" it must be followed by '(', '.', or '['.
+  // Otherwise, try to parse out a '.' and report an error.
+  error X_super_must_be_followed_by_an_argument_list_or_member_access
+  // Private names with `super` (`super.#foo`) are parsed here and reported as a semantic error.
+  => PropertyAccessExpression(
+    expression,
+    null,
+    @parseRightSideOfDot(true, true, true),
+    NodeFlags.None
+  )
+}
+
+rule PropertyAccessExpressionRest (
+  pos: int,
+  expression: Expression,
+  questionDotToken: Node
+) -> Node {
+  name := parseRightSideOfDot(true, true, true)
+  var isOptionalChain: bool = questionDotToken != null || @tryReparseOptionalChain(expression)
+  propertyAccess := => PropertyAccessExpression(
+    expression,
+    questionDotToken,
+    name,
+    (isOptionalChain ? NodeFlags.OptionalChain : NodeFlags.None)
+  ) [nofinish]
+  if var(isOptionalChain) && fn(isPrivateIdentifier, name) {
+    error@range(@skipRangeTrivia(name.Loc)) An_optional_chain_cannot_contain_private_identifiers
+  }
+  if fn(isExpressionWithTypeArguments, expression) {
+    var typeArguments: NodeList = expression.TypeArgumentList()
+    if var(typeArguments) != null {
+      var loc: TextRange = textRange(
+        typeArguments.Pos()-1,
+        skipTrivia(@sourceText, typeArguments.End())+1
+      )
+      error@range(loc) An_instantiation_expression_cannot_be_followed_by_a_property_access
+    }
+  }
+  return finish(propertyAccess)
+}
+
+rule TemplateSpans [pos] (isTaggedTemplate: bool) -> NodeList {
+  var list: Node[]
+  loop {
+    span := parseTemplateSpan(isTaggedTemplate)
+    list = append(list, span)
+    if var(span.AsTemplateSpan().Literal.Kind) != %TemplateMiddle {
+      break
+    }
+  }
+  return @newNodeList(textRange(pos, @pos), list)
+}
+
+// Declarative expression & JSX sub-productions shared with Tree-sitter and Grammarkdown.
+syntax Expressions = "Expression | SequenceExpression"
+syntax SequenceExpression = "left:Expression ',' right:(SequenceExpression | Expression)"
+syntax ExpressionList = "PrimaryExpression | AssignmentExpression | AugmentedAssignmentExpression | TernaryExpression | BinaryExpression | AsExpression | UnaryExpression | UpdateExpression | AwaitExpression | YieldExpression | ArrowFunction"
+syntax LhsExpression = "ValueIdentifier | MemberExpression | SubscriptExpression | NonNullExpression | ParenthesizedExpression | InstantiationExpression | NewExpression | NumericLiteral | Pattern"
+syntax AssignmentExpression = "precRight(ASSIGN, left:LhsExpression '=' right:Expression) | precDynamic(2, precRight(ASSIGN, left:LhsExpression '=' right:AssignmentExpression))"
+syntax TernaryExpression = "precDynamic(1, precRight(CONDITIONAL, condition:Expression TernaryQmark consequence:ArrowFunction ':' alternative:Expression)) | precRight(CONDITIONAL, condition:Expression TernaryQmark consequence:Expression ':' alternative:Expression)"
+syntax CallExpression = "precLeft(CALL, function:(PrimaryExpression | 'import') '?.'? arguments:Arguments) | precDynamic(2, function:PrimaryExpression '?.'? type_arguments:TypeArguments arguments:Arguments)"
+syntax InstantiationExpression = "expression:PrimaryExpression type_arguments:TypeArguments"
+syntax NonNullExpression = "PrimaryExpression '!'"
+syntax NewExpression = "precDynamic(5, precRight('new' constructor:PrimaryExpression type_arguments:TypeArguments arguments:alias(prec(NEW, '(' commaSepTrail(Expression | SpreadElement) ')'), Arguments))) | precDynamic(3, 'new' constructor:PrimaryExpression type_arguments:TypeArguments) | precDynamic(2, precRight(NEW, 'new' constructor:PrimaryExpression arguments:alias(prec(NEW, '(' commaSepTrail(Expression | SpreadElement) ')'), Arguments))) | 'new' constructor:PrimaryExpression"
+syntax TaggedTemplateExpression = "precLeft(CALL, function:PrimaryExpression template:TemplateString) | precDynamic(2, function:PrimaryExpression type_arguments:TypeArguments template:TemplateString)"
+syntax MetaProperty = "'new' '.' PropertyIdentifier | 'import' '.' PropertyIdentifier"
+syntax ArrowFunction = "'async' (parameter:ValueIdentifier | CallSignature) precRight(ASSIGN, '=>' body:(Expression | AsyncStatementBlock)) | (parameter:ValueIdentifier | CallSignature) precRight(ASSIGN, '=>' body:(Expression | SyncStatementBlock))"
+syntax ObjectLiteral = "prec(PRIMARY, '{' '}') | '{' ObjectElement prec(PRIMARY, ',' ObjectElement)* ','? '}'"
+syntax ObjectElement = "Pair | SpreadElement | ObjectMethod | ValueIdentifier"
+syntax ObjectMethod = "'async' '*'? name:PropertyName '?'? CallSignature body:AsyncStatementBlock | ('get' | 'set' | '*')? name:PropertyName '?'? CallSignature body:SyncStatementBlock"
+syntax Pair = "key:PropertyName ':' value:Expression"
+syntax PropertyName = "PropertyIdentifier | PrivateIdentifier | StringLiteral | NumericLiteral | ComputedPropertyName"
+syntax ComputedPropertyName = "'[' Expression ']'"
+syntax JsxElement = "open_tag:JsxOpeningElement JsxChild* close_tag:JsxClosingElement"
+syntax JsxFragment = "'<' '>' JsxChild* '<' '/' '>'"
+syntax JsxOpeningElement = "'<' name:JsxElementName type_arguments:TypeArguments? JsxAttributeItem* '>'"
+syntax JsxSelfClosingElement = "'<' name:JsxElementName type_arguments:TypeArguments? JsxAttributeItem* '/' '>'"
+syntax JsxMemberExpression = "(JsxIdentifier | JsxNamespaceName | JsxMemberExpression) '.' JsxIdentifier"
+syntax JsxAttributeItem = "JsxAttribute | JsxExpression"

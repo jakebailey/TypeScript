@@ -1,0 +1,278 @@
+// Lexical tokens: keywords, punctuation, literals, and comments.
+
+keywords control [scope "keyword.control.ts"] {
+  BreakKeyword = "break" [scope "keyword.control.flow.ts"]
+  CaseKeyword = "case" [scope "keyword.control.switch.ts"]
+  CatchKeyword = "catch" [scope "keyword.control.trycatch.ts"]
+  ContinueKeyword = "continue" [scope "keyword.control.flow.ts"]
+  DebuggerKeyword = "debugger" [scope "keyword.other.debugger.ts"]
+  DefaultKeyword = "default" [scope "keyword.control.default.ts"]
+  DoKeyword = "do" [scope "keyword.control.loop.ts"]
+  ElseKeyword = "else" [scope "keyword.control.conditional.ts"]
+  ExportKeyword = "export" [scope "keyword.control.export.ts"]
+  FinallyKeyword = "finally" [scope "keyword.control.trycatch.ts"]
+  ForKeyword = "for" [scope "keyword.control.loop.ts"]
+  IfKeyword = "if" [scope "keyword.control.conditional.ts"]
+  ImportKeyword = "import" [scope "keyword.control.import.ts"]
+  ReturnKeyword = "return" [scope "keyword.control.flow.ts"]
+  SwitchKeyword = "switch" [scope "keyword.control.switch.ts"]
+  ThrowKeyword = "throw" [scope "keyword.control.trycatch.ts"]
+  TryKeyword = "try" [scope "keyword.control.trycatch.ts"]
+  WhileKeyword = "while" [scope "keyword.control.loop.ts"]
+  WithKeyword = "with" [scope "keyword.control.with.ts"]
+  YieldKeyword = "yield" [scope "keyword.control.flow.ts"]
+  AwaitKeyword = "await" [scope "keyword.control.flow.ts"]
+  FromKeyword = "from" [scope "keyword.control.from.ts"]
+  AsKeyword = "as" [scope "keyword.control.as.ts"]
+  SatisfiesKeyword = "satisfies" [scope "keyword.control.satisfies.ts"]
+  AssertsKeyword = "asserts" [scope "keyword.control.asserts.ts"]
+  AssertKeyword = "assert" [scope "keyword.control.assert.ts"]
+}
+
+keywords declaration [scope "storage.type.ts"] {
+  ClassKeyword = "class" [scope "storage.type.class.ts"]
+  ConstKeyword = "const" [scope "storage.type.ts"]
+  EnumKeyword = "enum" [scope "storage.type.enum.ts"]
+  FunctionKeyword = "function" [scope "storage.type.function.ts"]
+  InterfaceKeyword = "interface" [scope "storage.type.interface.ts"]
+  LetKeyword = "let" [scope "storage.type.ts"]
+  ModuleKeyword = "module" [scope "storage.type.namespace.ts"]
+  NamespaceKeyword = "namespace" [scope "storage.type.namespace.ts"]
+  TypeKeyword = "type" [scope "storage.type.type.ts"]
+  UsingKeyword = "using" [scope "storage.type.ts"]
+  VarKeyword = "var" [scope "storage.type.ts"]
+}
+
+keywords modifier [scope "storage.modifier.ts"] {
+  AbstractKeyword = "abstract"
+  AccessorKeyword = "accessor"
+  AsyncKeyword = "async" [scope "storage.modifier.async.ts"]
+  DeclareKeyword = "declare"
+  OverrideKeyword = "override"
+  PrivateKeyword = "private"
+  ProtectedKeyword = "protected"
+  PublicKeyword = "public"
+  ReadonlyKeyword = "readonly"
+  StaticKeyword = "static"
+  OutKeyword = "out"
+}
+
+keywords operator [scope "keyword.operator.expression.ts"] {
+  DeleteKeyword = "delete" [scope "keyword.operator.expression.delete.ts"]
+  InKeyword = "in" [scope "keyword.operator.expression.in.ts"]
+  InstanceOfKeyword = "instanceof" [scope "keyword.operator.expression.instanceof.ts"]
+  NewKeyword = "new" [scope "keyword.operator.new.ts"]
+  OfKeyword = "of" [scope "keyword.operator.expression.of.ts"]
+  TypeOfKeyword = "typeof" [scope "keyword.operator.expression.typeof.ts"]
+  VoidKeyword = "void" [scope "keyword.operator.expression.void.ts"]
+  KeyOfKeyword = "keyof" [scope "keyword.operator.expression.keyof.ts"]
+  InferKeyword = "infer" [scope "keyword.operator.expression.infer.ts"]
+  IsKeyword = "is" [scope "keyword.operator.expression.is.ts"]
+  UniqueKeyword = "unique" [scope "keyword.operator.expression.unique.ts"]
+}
+
+keywords primitiveType [scope "support.type.primitive.ts"] {
+  AnyKeyword = "any" [scope "support.type.builtin.ts"]
+  BigIntKeyword = "bigint"
+  BooleanKeyword = "boolean"
+  IntrinsicKeyword = "intrinsic" [scope "support.type.builtin.ts"]
+  NeverKeyword = "never" [scope "support.type.builtin.ts"]
+  NumberKeyword = "number"
+  ObjectKeyword = "object" [scope "support.type.builtin.ts"]
+  StringKeyword = "string"
+  SymbolKeyword = "symbol"
+  UndefinedKeyword = "undefined" [scope "support.type.builtin.ts"]
+  UnknownKeyword = "unknown" [scope "support.type.builtin.ts"]
+}
+
+keywords literal [scope "constant.language.ts"] {
+  TrueKeyword = "true" [scope "constant.language.boolean.true.ts"]
+  FalseKeyword = "false" [scope "constant.language.boolean.false.ts"]
+  NullKeyword = "null" [scope "constant.language.null.ts"]
+}
+
+keywords variable [scope "variable.language.ts"] {
+  ThisKeyword = "this" [scope "variable.language.this.ts"]
+  SuperKeyword = "super" [scope "variable.language.super.ts"]
+}
+
+keywords contextual [scope "storage.modifier.ts"] {
+  ExtendsKeyword = "extends" [scope "storage.modifier.ts"]
+  ImplementsKeyword = "implements" [scope "storage.modifier.ts"]
+  GetKeyword = "get" [scope "storage.type.property.ts"]
+  SetKeyword = "set" [scope "storage.type.property.ts"]
+  ConstructorKeyword = "constructor" [scope "storage.type.ts"]
+  GlobalKeyword = "global" [scope "storage.type.namespace.ts"]
+  DeferKeyword = "defer" [scope "keyword.control.import.ts"]
+  SourceKeyword = "source" [scope "keyword.control.import.ts"]
+  RequireKeyword = "require" [scope "keyword.control.require.ts"]
+  PackageKeyword = "package" [scope "storage.modifier.ts"]
+}
+
+punctuation {
+  OpenBraceToken = "{"
+  CloseBraceToken = "}"
+  OpenParenToken = "("
+  CloseParenToken = ")"
+  OpenBracketToken = "["
+  CloseBracketToken = "]"
+  DotToken = "."
+  DotDotDotToken = "..."
+  SemicolonToken = ";"
+  CommaToken = ","
+  QuestionDotToken = "?."
+  LessThanToken = "<"
+  LessThanSlashToken = "</"
+  GreaterThanToken = ">"
+  LessThanEqualsToken = "<="
+  GreaterThanEqualsToken = ">="
+  EqualsEqualsToken = "=="
+  ExclamationEqualsToken = "!="
+  EqualsEqualsEqualsToken = "==="
+  ExclamationEqualsEqualsToken = "!=="
+  EqualsGreaterThanToken = "=>"
+  PlusToken = "+"
+  MinusToken = "-"
+  AsteriskToken = "*"
+  AsteriskAsteriskToken = "**"
+  SlashToken = "/"
+  PercentToken = "%"
+  PlusPlusToken = "++"
+  MinusMinusToken = "--"
+  LessThanLessThanToken = "<<"
+  GreaterThanGreaterThanToken = ">>"
+  GreaterThanGreaterThanGreaterThanToken = ">>>"
+  AmpersandToken = "&"
+  BarToken = "|"
+  CaretToken = "^"
+  ExclamationToken = "!"
+  TildeToken = "~"
+  AmpersandAmpersandToken = "&&"
+  BarBarToken = "||"
+  QuestionToken = "?"
+  ColonToken = ":"
+  AtToken = "@"
+  QuestionQuestionToken = "??"
+  EqualsToken = "="
+  PlusEqualsToken = "+="
+  MinusEqualsToken = "-="
+  AsteriskEqualsToken = "*="
+  AsteriskAsteriskEqualsToken = "**="
+  SlashEqualsToken = "/="
+  PercentEqualsToken = "%="
+  LessThanLessThanEqualsToken = "<<="
+  GreaterThanGreaterThanEqualsToken = ">>="
+  GreaterThanGreaterThanGreaterThanEqualsToken = ">>>="
+  AmpersandEqualsToken = "&="
+  BarEqualsToken = "|="
+  BarBarEqualsToken = "||="
+  AmpersandAmpersandEqualsToken = "&&="
+  QuestionQuestionEqualsToken = "??="
+  CaretEqualsToken = "^="
+  HashToken = "#"
+  BacktickToken = "`"
+}
+
+literal numericHex [scope "constant.numeric.hex.ts"] = "\\b0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*n?\\b"
+literal numericBinary [scope "constant.numeric.binary.ts"] = "\\b0[bB][01](?:_?[01])*n?\\b"
+literal numericOctal [scope "constant.numeric.octal.ts"] = "\\b0[oO][0-7](?:_?[0-7])*n?\\b"
+literal numericDecimal [scope "constant.numeric.decimal.ts"] = "(?:\\b[0-9](?:_?[0-9])*(?:\\.(?:[0-9](?:_?[0-9])*)?)?|\\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?n?\\b"
+
+comments {
+  line = "//"
+  blockStart = "/*"
+  blockEnd = "*/"
+  jsdocStart = "/**"
+  tripleSlashAttributes = ["path", "types", "lib", "no-default-lib", "resolution-mode", "preserve", "name"]
+}
+
+// Context-sensitive token rescans used to resolve lexical ambiguities
+// (nested generic `>>`, nullish `??` vs ternary `?`, private `#id` vs `#`,
+// and `*=` in property assignments).
+rescan {
+  ReScanLessThanToken: LessThanLessThanToken -> LessThanToken [advance 1]
+  ReScanQuestionToken: QuestionQuestionToken -> QuestionToken [advance 1, strict]
+  ReScanHashToken: PrivateIdentifier -> HashToken [advance 1]
+  ReScanAsteriskEqualsToken: AsteriskEqualsToken -> EqualsToken [advance 1, strict]
+  ReScanGreaterThanToken: GreaterThanToken -> prefix ">"
+}
+
+// JSX text/tag lexical mode (used between opening and closing JSX tags).
+mode jsx {
+  delimiters {
+    LessThanSlashToken = "</"
+    LessThanToken = "<"
+    OpenBraceToken = "{"
+  }
+  invalid {
+    ">" = Unexpected_token_Did_you_mean_or_gt
+    "}" = Unexpected_token_Did_you_mean_or_rbrace
+  }
+  text = JsxText
+  whitespaceText = JsxTextAllWhiteSpaces
+}
+
+// JSDoc single-character token mode (used inside /** ... */ comments).
+mode jsdoc {
+  tokens {
+    AtToken = "@"
+    AsteriskToken = "*"
+    OpenBraceToken = "{"
+    CloseBraceToken = "}"
+    OpenBracketToken = "["
+    CloseBracketToken = "]"
+    OpenParenToken = "("
+    CloseParenToken = ")"
+    LessThanToken = "<"
+    GreaterThanToken = ">"
+    EqualsToken = "="
+    CommaToken = ","
+    DotToken = "."
+    BacktickToken = "`"
+    HashToken = "#"
+  }
+}
+
+// Single-character string/template escape sequence mappings.
+escapes {
+  "b" = "\b"
+  "t" = "\t"
+  "n" = "\n"
+  "v" = "\u000b"
+  "f" = "\f"
+  "r" = "\r"
+  "'" = "'"
+  "\"" = "\""
+}
+
+// Regular expression flag character mappings.
+regexFlags {
+  "d" = HasIndices
+  "g" = Global
+  "i" = IgnoreCase
+  "m" = Multiline
+  "s" = DotAll
+  "u" = Unicode
+  "v" = UnicodeSets
+  "y" = Sticky
+}
+
+// ECMAScript whitespace and line-terminator codepoint classes shared across scanners.
+chars {
+  whitespaceSingleLine = [
+    0x0020, 0x0009, 0x000B, 0x000C, 0x00A0, 0x1680,
+    0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
+    0x202F, 0x205F, 0x3000, 0xFEFF
+  ]
+  lineBreaks = [0x000A, 0x000D, 0x2028, 0x2029]
+}
+
+// Lexical token regex patterns shared across declarative grammar targets.
+lexical {
+  identifier = "([\\p{ID_Start}$_]|\\\\u[0-9a-fA-F]{4}|\\\\u\\{[0-9a-fA-F]+\\})([\\p{ID_Continue}$\\u200C\\u200D]|\\\\u[0-9a-fA-F]{4}|\\\\u\\{[0-9a-fA-F]+\\})*"
+  privateIdentifier = "#([\\p{ID_Start}$_]|\\\\u[0-9a-fA-F]{4}|\\\\u\\{[0-9a-fA-F]+\\})([\\p{ID_Continue}$\\u200C\\u200D]|\\\\u[0-9a-fA-F]{4}|\\\\u\\{[0-9a-fA-F]+\\})*"
+  jsxHyphenIdentifier = "[a-zA-Z_$][a-zA-Z0-9_$-]*-[a-zA-Z0-9_$-]*"
+  shebang = "#!.*"
+  jsxStringDouble = "\"[^\"]*\""
+  jsxStringSingle = "'[^']*'"
+}

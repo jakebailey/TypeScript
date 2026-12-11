@@ -1,5 +1,7 @@
 *.js linguist-language=TypeScript
 **/*.json linguist-language=jsonc
+*.tsg linguist-language=TypeScript linguist-detectable=false
+*.grammar linguist-language=Text linguist-detectable=false
 
 * text=auto eol=lf
 

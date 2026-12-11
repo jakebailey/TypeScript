@@ -1,0 +1,812 @@
+// Lookahead and classification predicates.
+
+predicate isLiteralPropertyName:
+  fn(tokenIsIdentifierOrKeyword, @token) || (%StringLiteral | %NumericLiteral | %BigIntLiteral)
+
+predicate isImportAttributeName: fn(tokenIsIdentifierOrKeyword, @token) || %StringLiteral
+
+predicate isContextualTypePrefixKeyword [pure] (token: Kind):
+  switch token {
+    case 'keyof', 'unique', 'readonly', 'infer': true
+    default: false
+  }
+
+predicate isUpdateExpression:
+  switch {
+    case '+', '-', '~', '!', 'delete', 'typeof', 'void', 'await': false
+    case '<': @isJSX
+    default: true
+  }
+
+predicate isStartOfStatement:
+  switch {
+    // 'catch' and 'finally' do not actually indicate that the code is part of a statement,
+    // however, we say they are here so that we may gracefully parse them and error later.
+    case '@', ';', '{', 'var', 'let', 'using', 'function', 'class', 'enum', 'if', 'do', 'while',
+         'for', 'continue', 'break', 'return', 'with', 'switch', 'throw', 'try', 'debugger',
+         'catch', 'finally': true
+    case 'import': isStartOfDeclaration() || isNextTokenOpenParenOrLessThanOrDot()
+    case 'const', 'export': isStartOfDeclaration()
+    // When these don't start a declaration, they're an identifier in an expression statement
+    case 'async', 'declare', 'interface', 'module', 'namespace', 'type', 'global', 'defer', 'source':
+      true
+    // When these don't start a declaration, they may be the start of a class member if an identifier
+    // immediately follows. Otherwise they're an identifier in an expression statement.
+    case 'accessor', 'public', 'private', 'protected', 'static', 'readonly':
+      isStartOfDeclaration() || !lookAhead(nextTokenIsIdentifierOrKeywordOnSameLine)
+    default: isStartOfExpression()
+  }
+
+predicate isStartOfExpression:
+  isStartOfLeftHandSideExpression() ||
+  // Yield/await always starts an expression. Either it is an identifier (in which case
+  // it is definitely an expression), or it's a keyword (either because we're in
+  // a generator or async function, or in strict mode (or both)) and it started a yield or await expression.
+  (
+    '+' | '-' | '~' | '!' | 'delete' | 'typeof' | 'void' | '++' | '--' | '<' | 'await' | 'yield' |
+    %PrivateIdentifier | '@'
+  ) ||
+  // Error tolerance. If we see the start of some binary operator, we consider
+  // that the start of an expression. That way we'll parse out a missing identifier,
+  // give a good message about an identifier being missing, and then consume the
+  // rest of the binary expression.
+  isBinaryOperator() || isIdentifier()
+
+predicate isStartOfLeftHandSideExpression:
+  switch {
+    case 'this', 'super', 'null', 'true', 'false', %NumericLiteral, %BigIntLiteral, %StringLiteral,
+         %NoSubstitutionTemplateLiteral, %TemplateHead, '(', '[', '{', 'function', 'class', 'new',
+         '/', '/=', %Identifier: true
+    case 'import': isNextTokenOpenParenOrLessThanOrDot()
+    default: isIdentifier()
+  }
+
+predicate isStartOfType (inStartOfParameter: bool):
+  switch {
+    case 'any', 'unknown', 'string', 'number', 'bigint', 'boolean', 'readonly', 'symbol', 'unique',
+         'void', 'undefined', 'null', 'this', 'typeof', 'never', '{', '[', '<', '|', '&', 'new',
+         %StringLiteral, %NumericLiteral, %BigIntLiteral, 'true', 'false', 'object', '*', '?', '!',
+         '...', 'infer', 'import', 'asserts', %NoSubstitutionTemplateLiteral, %TemplateHead: true
+    case 'function': !var(inStartOfParameter)
+    case '-': !var(inStartOfParameter) && lookAhead(nextTokenIsNumericOrBigIntLiteral)
+    // Only consider '(' the start of a type if followed by ')', '...', an identifier, a modifier,
+    // or something that starts a type. We don't want to consider things like '(1)' a type.
+    case '(': !var(inStartOfParameter) && lookAhead(nextIsParenthesizedOrFunctionType)
+    default: isIdentifier()
+  }
+
+predicate isStartOfParameter (isJSDocParameter: bool):
+  '...' || isBindingIdentifierOrPrivateIdentifierOrPattern() || fn(isModifierKind, @token) || '@' ||
+  isStartOfType(!isJSDocParameter)
+
+predicate isBindingIdentifierOrPrivateIdentifierOrPattern:
+  ('{' | '[' | %PrivateIdentifier) || isBindingIdentifier()
+
+// Ignore strict mode flag because we will report an error in type checker instead.
+// If we have a 'yield' keyword, and we're in the [Yield] context, then 'yield' is
+// considered a keyword and is not an identifier.
+// If we have an 'await' keyword, and we're in the [Await] context, then 'await' is
+// considered a keyword and is not an identifier.
+predicate isIdentifier:
+  %Identifier || (!(('yield' && @inYield) || ('await' && @inAwait)) && tokenGt(%LastReservedWord))
+
+// `let await`/`let yield` in [Yield] or [Await] are allowed here and disallowed in the binder.
+predicate isBindingIdentifier: %Identifier || tokenGt(%LastReservedWord)
+
+predicate isBinaryOperator:
+  !(@inDisallowIn && 'in') && fn(getBinaryOperatorPrecedence, @token) != Precedence.Invalid
+
+predicate nextTokenIsNumericOrBigIntLiteral [advance]: %NumericLiteral | %BigIntLiteral
+
+predicate nextIsParenthesizedOrFunctionType [advance]:
+  ')' || isStartOfParameter(false) || isStartOfType(false)
+
+predicate nextTokenIsOpenParenOrLessThanOrDot [advance]: '(' | '<' | '.'
+
+predicate nextTokenIsIdentifierOnSameLine [advance]: isIdentifier() && @noLineBreak
+
+predicate nextTokenIsIdentifierOrStringLiteralOnSameLine [advance]:
+  (isIdentifier() || %StringLiteral) && @noLineBreak
+
+predicate nextTokenIsBindingIdentifierOrStartOfDestructuring [advance]:
+  isBindingIdentifier() || ('{' | '[')
+
+predicate nextTokenIsOpenParen [advance]: '('
+
+predicate nextTokenIsDot [advance]: '.'
+
+predicate nextTokenIsSlash [advance]: '/'
+
+predicate nextTokenIsOpenBrace [advance]: '{'
+
+predicate nextTokenIsNewKeyword [advance]: 'new'
+
+predicate nextTokenIsTokenStringLiteral [advance]: %StringLiteral
+
+predicate nextTokenIsIdentifier [advance]: isIdentifier()
+
+predicate nextTokenIsOpenParenOrLessThan [advance]: '(' | '<'
+
+predicate nextIsStartOfType [advance]: isStartOfType(false)
+
+predicate nextIsStartOfExpression [advance]: isStartOfExpression()
+
+// In ES6 'let' always starts a lexical declaration if followed by an identifier or {
+// or [.
+predicate isLetDeclaration: lookAhead(nextTokenIsBindingIdentifierOrStartOfDestructuring)
+
+predicate nextIsIdentifierAndCloseParen:
+  nextTokenIsIdentifier() && fn(@nextToken) == %CloseParenToken
+
+predicate isImplementsClause: 'implements' && lookAhead(nextTokenIsIdentifierOrKeyword)
+
+predicate nextTokenIsFromKeywordOrEqualsToken [advance]: 'from' | '='
+
+predicate shouldParseImportPhaseModifier:
+  switch {
+    case ',', '=': false
+    case 'from': !lookAhead(nextTokenIsTokenStringLiteral)
+    default: true
+  }
+
+predicate tokenAfterImportDefinitelyProducesImportDeclaration: '*' | '{'
+
+predicate tokenAfterImportedIdentifierAllowsImportEqualsDeclaration:
+  switch {
+    case ',', 'from': false
+    default: true
+  }
+
+predicate canParseModuleExportName: fn(tokenIsIdentifierOrKeyword, @token) || %StringLiteral
+
+predicate nextIsStartOfTypeOfImportType [advance]: 'import'
+
+// Be permissive about await and yield by calling isBindingIdentifier instead of isIdentifier; disallowing
+// them during a speculative parse leads to many more follow-on errors than allowing the function to parse then later
+// complaining about the use of the keywords.
+predicate isParameterNameStart: isBindingIdentifier() || ('[' | '{')
+
+predicate scanStartOfNamedTupleElement:
+  ('...' && fn(tokenIsIdentifierOrKeyword, next()) && nextTokenIsColonOrQuestionColon()) ||
+  (!'...' && fn(tokenIsIdentifierOrKeyword, @token) && nextTokenIsColonOrQuestionColon())
+
+predicate nextTokenIsColonOrQuestionColon:
+  fn(@nextToken) == %ColonToken || ('?' && fn(@nextToken) == %ColonToken)
+
+predicate isStartOfFunctionTypeOrConstructorType:
+  '<' || ('(' && lookAhead(nextIsUnambiguouslyStartOfFunctionType)) || 'new' ||
+  ('abstract' && lookAhead(nextTokenIsNewKeyword))
+
+predicate nextTokenCanFollowDefaultKeyword [advance]:
+  switch {
+    case 'class', 'function', 'interface', '@': true
+    case 'abstract': lookAhead(nextTokenIsClassKeywordOnSameLine)
+    case 'async': lookAhead(nextTokenIsFunctionKeywordOnSameLine)
+    default: false
+  }
+
+predicate nextTokenIsIdentifierOrKeyword: fn(tokenIsIdentifierOrKeyword, next())
+
+predicate nextTokenIsIdentifierOrKeywordOrGreaterThan: fn(
+  tokenIsIdentifierOrKeywordOrGreaterThan,
+  next()
+)
+
+predicate nextTokenIsIdentifierOrKeywordOnSameLine: nextTokenIsIdentifierOrKeyword() && @noLineBreak
+
+predicate nextTokenIsIdentifierOrKeywordOrLiteralOnSameLine:
+  (nextTokenIsIdentifierOrKeyword() || (%NumericLiteral | %BigIntLiteral | %StringLiteral)) &&
+  @noLineBreak
+
+predicate nextTokenIsClassKeywordOnSameLine: fn(@nextToken) == %ClassKeyword && @noLineBreak
+
+predicate nextTokenIsFunctionKeywordOnSameLine: fn(@nextToken) == %FunctionKeyword && @noLineBreak
+
+predicate nextTokenCanFollowExportModifier [advance]: canFollowExportModifier()
+
+predicate canFollowExportModifier: '@' || (!('*' | 'as' | '{') && canFollowModifier())
+
+predicate canFollowModifier: ('[' | '{' | '*' | '...') || isLiteralPropertyName()
+
+predicate canFollowGetOrSetKeyword: '[' || isLiteralPropertyName()
+
+predicate nextTokenIsOnSameLineAndCanFollowModifier [advance]: @noLineBreak && canFollowModifier()
+
+// Here we are using similar heuristics as 'isYieldExpression'.
+predicate isAwaitExpression:
+  'await' && (@inAwait || lookAhead(nextTokenIsIdentifierOrKeywordOrLiteralOnSameLine))
+
+predicate isTemplateStartOfTaggedTemplate: %NoSubstitutionTemplateLiteral | %TemplateHead
+
+predicate canFollowTypeArgumentsInExpression:
+  switch {
+    // These tokens can follow a type argument list in a call expression:
+    // foo<x>(
+    // foo<T> `...`
+    // foo<T> `...${100}...`
+    case '(', %NoSubstitutionTemplateLiteral, %TemplateHead: true
+    // A type argument list followed by `<` never makes sense, and a type argument list followed
+    // by `>` is ambiguous with a (re-scanned) `>>` operator, so we disqualify both. Also, in
+    // this context, `+` and `-` are unary operators.
+    case '<', '>', '+', '-': false
+    // We favor the type argument list interpretation when it is immediately followed by
+    // a line break, a binary operator, or something that can't start an expression.
+    default: @hasLineBreak || isBinaryOperator() || !isStartOfExpression()
+  }
+
+predicate isStartOfOptionalPropertyOrElementAccessChain:
+  '?.' && lookAhead(nextTokenIsIdentifierOrKeywordOrOpenBracketOrTemplate)
+
+predicate nextTokenIsIdentifierOrKeywordOrOpenBracketOrTemplate [advance]:
+  fn(tokenIsIdentifierOrKeyword, @token) || '[' || isTemplateStartOfTaggedTemplate()
+
+predicate isDeclareModifier [pure] (modifier: Node): kind(modifier) == 'declare'
+
+predicate isExportModifier [pure] (modifier: Node): kind(modifier) == 'export'
+
+predicate isAsyncModifier [pure] (modifier: Node): kind(modifier) == 'async'
+
+predicate isTypeHeritageClause [pure] (isInterface: bool, token: Kind):
+  (var(isInterface) && var(token) == %ExtendsKeyword) ||
+  (!var(isInterface) && var(token) == %ImplementsKeyword)
+
+predicate isValidHeritageTypeReferenceExpression [pure] (node: Node) {
+  if fn(isIdentifierNode, node) {
+    return nodeIsPresent(node)
+  }
+  return isPropertyAccessExpression(node) && !isOptionalChainNode(node) &&
+      nodeIsPresent(node.Name()) && isValidHeritageTypeReferenceExpression(node.Expression())
+}
+
+predicate modifierListHasAsync [pure] (modifiers: ModifierList):
+  var(modifiers) != null && fn(some, modifiers.Nodes, isAsyncModifier)
+
+predicate nextIsNotDot [advance]: !'.'
+
+predicate nextIsStartOfMappedType {
+  next()
+  if '+' | '-' {
+    return next() == %ReadonlyKeyword
+  }
+  if 'readonly' {
+    next()
+  }
+  return @token == %OpenBracketToken && @nextTokenIsIdentifier() && next() == %InKeyword
+}
+
+predicate isIndexSignature: '[' && lookAhead(nextIsUnambiguouslyIndexSignature)
+
+predicate nextIsUnambiguouslyIndexSignature {
+  // The only allowed sequence is:
+  //
+  //   [id:
+  //
+  // However, for error recovery, we also check the following cases:
+  //
+  //   [...
+  //   [id,
+  //   [id?,
+  //   [id?:
+  //   [id?]
+  //   [public id
+  //   [private id
+  //   [protected id
+  //   []
+  next()
+  if '...' | ']' {
+    return true
+  }
+  if fn(isModifierKind, @token) {
+    next()
+    if isIdentifier() {
+      return true
+    }
+  } else if !isIdentifier() {
+    return false
+  } else {
+    // Skip the identifier
+    next()
+  }
+  // A colon signifies a well formed indexer
+  // A comma should be a badly formed indexer because comma expressions are not allowed
+  // in computed properties.
+  if ':' | ',' {
+    return true
+  }
+  // Question mark could be an indexer with an optional property,
+  // or it could be a conditional expression in a computed property.
+  if !'?' {
+    return false
+  }
+  // If any of the following tokens are after the question mark, it cannot
+  // be a conditional expression, so treat it as an indexer.
+  next()
+  return @token == %ColonToken || @token == %CommaToken || @token == %CloseBracketToken
+}
+
+predicate nextIsUnambiguouslyStartOfFunctionType {
+  next()
+  if ')' | '...' {
+    // ( )
+    // ( ...
+    return true
+  }
+  if skipParameterStart() {
+    // We successfully skipped modifiers (if any) and an identifier or binding pattern;
+    // check if we have something that indicates a parameter declaration.
+    if ':' | ',' | '?' | '=' {
+      // ( xxx :
+      // ( xxx ,
+      // ( xxx ?
+      // ( xxx =
+      return true
+    }
+    if ')' && fn(@nextToken) == %EqualsGreaterThanToken {
+      // ( xxx ) =>
+      return true
+    }
+  }
+  return false
+}
+
+predicate skipParameterStart {
+  if fn(isModifierKind, @token) {
+    // Skip modifiers
+    parseModifiers()
+  }
+  '...'?
+  if isIdentifier() || 'this' {
+    next()
+    return true
+  }
+  if '[' | '{' {
+    // Return true if we can parse an array or object binding pattern with no errors
+    var previousErrorCount: int = @diagnosticCount
+    parseIdentifierOrPattern()
+    return previousErrorCount == @diagnosticCount
+  }
+  return false
+}
+
+predicate nextTokenCanFollowModifier {
+  switch {
+    case 'const':
+      // 'const' is only a modifier if followed by 'enum'.
+      return next() == %EnumKeyword
+    case 'export':
+      next()
+      if 'default' {
+        return @lookAhead(&nextTokenCanFollowDefaultKeyword)
+      }
+      if 'type' {
+        return @lookAhead(&nextTokenCanFollowExportModifier)
+      }
+      return @canFollowExportModifier()
+    case 'default':
+      return @nextTokenCanFollowDefaultKeyword()
+    case 'static':
+      next()
+      return @canFollowModifier()
+    case 'get', 'set':
+      next()
+      return @canFollowGetOrSetKeyword()
+    default:
+      return @nextTokenIsOnSameLineAndCanFollowModifier()
+  }
+}
+
+predicate isYieldExpression {
+  if 'yield' {
+    // If we have a 'yield' keyword, and this is a context where yield expressions are
+    // allowed, then definitely parse out a yield expression.
+    if @inYield {
+      return true
+    }
+    // We're in a context where 'yield expr' is not allowed. However, if we can
+    // definitely tell that the user was trying to parse a 'yield expr' and not
+    // just a normal expr that starts with a 'yield' identifier, then parse out
+    // a 'yield expr'. We can then report an error later that they are only
+    // allowed in generator expressions.
+    //
+    // For example, if we see 'yield(foo)', then we'll have to treat that as an
+    // invocation expression of something called 'yield'. However, if we have
+    // 'yield foo' then that is not legal as a normal expression, so we can
+    // definitely recognize this as a yield expression.
+    //
+    // Here we check if the next token is an identifier. More heuristics
+    // can be added here later as necessary. We just need to make sure that we
+    // don't accidentally consume something legal.
+    return @lookAhead(&nextTokenIsIdentifierOrKeywordOrLiteralOnSameLine)
+  }
+  return false
+}
+
+predicate isParenthesizedArrowFunctionExpression -> Tristate {
+  if '(' | '<' | 'async' {
+    mark state
+    result := @nextIsParenthesizedArrowFunctionExpression()
+    rewind state
+    return result
+  }
+  if '=>' {
+    // ERROR RECOVERY TWEAK:
+    // If we see a standalone => try to parse it as an arrow function expression as that's
+    // likely what the user intended to write.
+    return Tristate.True
+  }
+  // Definitely not a parenthesized arrow function.
+  return Tristate.False
+}
+
+predicate isArrowFunctionInJsxLookahead {
+  'const'?
+  third := next()
+  if var(third) == %ExtendsKeyword {
+    fourth := next()
+    switch fourth {
+      case '=', '>', '/':
+        return false
+    }
+    return true
+  } else if var(third) == %CommaToken || var(third) == %EqualsToken {
+    return true
+  }
+  return false
+}
+
+// Three-way lookahead for parenthesized arrow functions:
+//   Tristate.True:    unambiguously an arrow function (`(a: T) =>`, `() =>`)
+//   Tristate.False:   definitely a parenthesized expression or generic call
+//   Tristate.Unknown: ambiguous cover grammar (e.g. `(a, b)`), requires full tryParse
+predicate nextIsParenthesizedArrowFunctionExpression -> Tristate {
+  if 'async' {
+    next()
+    if @hasLineBreak {
+      return Tristate.False
+    }
+    if !('(' | '<') {
+      return Tristate.False
+    }
+  }
+  first := @token
+  second := next()
+  if var(first) == %OpenParenToken {
+    if var(second) == %CloseParenToken {
+      // Simple cases: "() =>", "(): ", and "() {".
+      // This is an arrow function with no parameters.
+      // The last one is not actually an arrow function,
+      // but this is probably what the user intended.
+      third := next()
+      switch third {
+        case '=>', ':', '{':
+          return Tristate.True
+      }
+      return Tristate.False
+    }
+    // If we encounter "([" or "({", this could be the start of a binding pattern.
+    // Examples:
+    //      ([ x ]) => { }
+    //      ({ x }) => { }
+    //      ([ x ])
+    //      ({ x })
+    if var(second) == %OpenBracketToken || var(second) == %OpenBraceToken {
+      return Tristate.Unknown
+    }
+    // Simple case: "(..."
+    // This is an arrow function with a rest parameter.
+    if var(second) == %DotDotDotToken {
+      return Tristate.True
+    }
+    // Check for "(xxx yyy", where xxx is a modifier and yyy is an identifier. This
+    // isn't actually allowed, but we want to treat it as a lambda so we can provide
+    // a good error message.
+    if fn(isModifierKind, second) && var(second) != %AsyncKeyword &&
+        lookAhead(nextTokenIsIdentifier) {
+      if fn(@nextToken) == %AsKeyword {
+        // https://github.com/microsoft/TypeScript/issues/44466
+        return Tristate.False
+      }
+      return Tristate.True
+    }
+    // If we had "(" followed by something that's not an identifier,
+    // then this definitely doesn't look like a lambda. "this" is not
+    // valid, but we want to parse it and then give a semantic error.
+    if !isIdentifier() && var(second) != %ThisKeyword {
+      return Tristate.False
+    }
+    switch next() {
+      case ':':
+        // If we have something like "(a:", then we must have a
+        // type-annotated parameter in an arrow function expression.
+        return Tristate.True
+      case '?':
+        next()
+        // If we have "(a?:" or "(a?," or "(a?=" or "(a?)" then it is definitely a lambda.
+        if ':' | ',' | '=' | ')' {
+          return Tristate.True
+        }
+        // Otherwise it is definitely not a lambda.
+        return Tristate.False
+      case ',', '=', ')':
+        // If we have "(a," or "(a=" or "(a)" this *could* be an arrow function
+        return Tristate.Unknown
+    }
+    // It is definitely not an arrow function
+    return Tristate.False
+  } else {
+    assert var(first) == %LessThanToken, "expected LessThanToken"
+    // If we have "<" not followed by an identifier,
+    // then this definitely is not an arrow function.
+    if !isIdentifier() && !'const' {
+      return Tristate.False
+    }
+    // JSX overrides
+    if @isJSX {
+      if lookAhead(isArrowFunctionInJsxLookahead) {
+        return Tristate.True
+      }
+      return Tristate.False
+    }
+    // This *could* be a parenthesized arrow function.
+    return Tristate.Unknown
+  }
+}
+
+// As per the grammar, none of '{' or 'function' or 'class' can start an expression statement.
+predicate isStartOfExpressionStatement: !('{' | 'function' | 'class' | '@') && isStartOfExpression()
+
+predicate nextIsUnParenthesizedAsyncArrowFunction {
+  // AsyncArrowFunctionExpression:
+  //      1) async[no LineTerminator here]AsyncArrowBindingIdentifier[?Yield][no LineTerminator here]=>AsyncConciseBody[?In]
+  //      2) CoverCallExpressionAndAsyncArrowHead[?Yield, ?Await][no LineTerminator here]=>AsyncConciseBody[?In]
+  if 'async' {
+    next()
+    // If the "async" is followed by "=>" token then it is not a beginning of an async arrow-function
+    // but instead a simple arrow-function which will be parsed inside "parseAssignmentExpressionOrHigher"
+    if @hasLineBreak || '=>' {
+      return false
+    }
+    // Check for un-parenthesized AsyncArrowFunction
+    if !isIdentifier() {
+      return false
+    }
+    @nextTokenWithoutCheck()
+    return !@hasLineBreak && @token == %EqualsGreaterThanToken
+  }
+  return false
+}
+
+// If there's a real semicolon, then we can always parse it out.
+// We can parse out an optional semicolon in ASI cases in the following cases.
+predicate canParseSemicolon: (';' | '}' | %EndOfFile) || @hasLineBreak
+
+predicate tryParseSemicolon {
+  if !canParseSemicolon() {
+    return false
+  }
+  if ';' {
+    // consume the semicolon if it was explicitly provided.
+    next()
+  }
+  return true
+}
+
+predicate parseSemicolon: tryParseSemicolon() || expect(';')
+
+predicate isStartOfDeclaration: lookAhead(scanStartOfDeclaration)
+
+predicate scanStartOfDeclaration {
+  loop {
+    switch {
+      case 'var', 'let', 'const', 'function', 'class', 'enum':
+        return true
+      case 'using':
+        return @isUsingDeclaration()
+      case 'await':
+        return @isAwaitUsingDeclaration()
+      // 'declare', 'module', 'namespace', 'interface'* and 'type' are all legal JavaScript identifiers;
+      // however, an identifier cannot be followed by another identifier on the same line. This is what we
+      // count on to parse out the respective declarations. For instance, we exploit this to say that
+      //
+      //    namespace n
+      //
+      // can be none other than the beginning of a namespace declaration, but need to respect that JavaScript sees
+      //
+      //    namespace
+      //    n
+      //
+      // as the identifier 'namespace' on one line followed by the identifier 'n' on another.
+      // We need to look one token ahead to see if it permissible to try parsing a declaration.
+      //
+      // *Note*: 'interface' is actually a strict mode reserved word. So while
+      //
+      //   "use strict"
+      //   interface
+      //   I {}
+      //
+      // could be legal, it would add complexity for very little gain.
+      case 'interface', 'type', 'defer', 'source':
+        return @nextTokenIsIdentifierOnSameLine()
+      case 'module', 'namespace':
+        return @nextTokenIsIdentifierOrStringLiteralOnSameLine()
+      case 'abstract', 'accessor', 'async', 'declare', 'private', 'protected', 'public', 'readonly':
+        previousToken := @token
+        next()
+        // ASI takes effect for this modifier.
+        if @hasLineBreak {
+          return false
+        }
+        if var(previousToken) == %DeclareKeyword && 'type' {
+          // If we see 'declare type', then commit to parsing a type alias. parseTypeAliasDeclaration will
+          // report Line_break_not_permitted_here if needed.
+          return true
+        }
+        continue
+      case 'global':
+        next()
+        return @token == %OpenBraceToken || @token == %Identifier || @token == %ExportKeyword
+      case 'import':
+        next()
+        return @token == %DeferKeyword || @token == %SourceKeyword || @token == %StringLiteral ||
+            @token == %AsteriskToken || @token == %OpenBraceToken ||
+            tokenIsIdentifierOrKeyword(@token)
+      case 'export':
+        next()
+        if '=' | '*' | '{' | 'default' | 'as' | '@' {
+          return true
+        }
+        if 'type' {
+          next()
+          return @token == %AsteriskToken || @token == %OpenBraceToken || @isIdentifier() &&
+              !@hasLineBreak
+        }
+        continue
+      case 'static':
+        next()
+        continue
+    }
+    return false
+  }
+}
+
+predicate isNextTokenOpenParenOrLessThanOrDot: lookAhead(nextTokenIsOpenParenOrLessThanOrDot)
+
+predicate isValidHeritageClauseObjectLiteral: lookAhead(nextIsValidHeritageClauseObjectLiteral)
+
+predicate nextIsValidHeritageClauseObjectLiteral {
+  if fn(@nextToken) == %CloseBraceToken {
+    // If we see "extends {}" then only treat the {} as what we're extending (and not
+    // the class body) if we have:
+    //
+    //      extends {} {
+    //      extends {},
+    //      extends {} extends
+    //      extends {} implements
+    next := next()
+    return next == %CommaToken || next == %OpenBraceToken || next == %ExtendsKeyword ||
+        next == %ImplementsKeyword
+  }
+  return true
+}
+
+predicate isHeritageClause: 'extends' | 'implements'
+
+predicate isHeritageClauseExtendsOrImplementsKeyword:
+  isHeritageClause() && lookAhead(nextIsStartOfExpression)
+
+predicate nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineAllowOf: nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLine(false)
+
+// 'using' always starts a lexical declaration if followed by an identifier. We also eagerly parse
+// |ObjectBindingPattern| so that we can report a grammar error during check. We don't parse out
+// |ArrayBindingPattern| since it potentially conflicts with element access (i.e., `using[x]`).
+predicate isUsingDeclaration: lookAhead(nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineAllowOf)
+
+predicate nextTokenIsEqualsOrSemicolonOrColonToken [advance]: '=' | ';' | ':'
+
+predicate nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLine (disallowOf: bool) {
+  next()
+  if var(disallowOf) && 'of' {
+    return @lookAhead(&nextTokenIsEqualsOrSemicolonOrColonToken)
+  }
+  return (@isBindingIdentifier() || @token == %OpenBraceToken) && !@hasLineBreak
+}
+
+predicate nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLineDisallowOf: nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLine(true)
+
+predicate isAwaitUsingDeclaration: lookAhead(nextIsUsingKeywordThenBindingIdentifierOrStartOfObjectDestructuringOnSameLine)
+
+predicate nextIsUsingKeywordThenBindingIdentifierOrStartOfObjectDestructuringOnSameLine:
+  fn(@nextToken) == %UsingKeyword &&
+  nextTokenIsBindingIdentifierOrStartOfDestructuringOnSameLine(false)
+
+// Scans ahead to decide whether the current position starts a type member
+// (call/construct signature, index signature, or property/method signature).
+predicate scanTypeMemberStart {
+  // Return true if we have the start of a signature member
+  if '(' | '<' | 'get' | 'set' {
+    return true
+  }
+  idToken := false
+  // Eat up all modifiers, but hold on to the last one in case it is actually an identifier
+  while fn(isModifierKind, @token) {
+    idToken = true
+    next()
+  }
+  // Index signatures and computed property names are type members
+  if '[' {
+    return true
+  }
+  // Try to get the first property-like token following all modifiers
+  if isLiteralPropertyName() {
+    idToken = true
+    next()
+  }
+  // If we were able to get any potential identifier, check that it is
+  // the start of a member declaration
+  if var(idToken) {
+    if '(' | '<' | '?' | ':' | ',' {
+      return true
+    }
+    return @canParseSemicolon()
+  }
+  return false
+}
+
+// Scans ahead to decide whether the current position starts a class member
+// (decorator, modifier, generator, computed property, or property/method).
+predicate scanClassMemberStart {
+  var idToken: Kind = %Unknown
+  if '@' {
+    return true
+  }
+  // Eat up all modifiers, but hold on to the last one in case it is actually an identifier.
+  while fn(isModifierKind, @token) {
+    idToken = @token
+    // If the idToken is a class modifier (protected, private, public, and static), it is
+    // certain that we are starting to parse a class member. This allows better error recovery.
+    // Example:
+    //      public foo() ...     // true
+    //      public @dec blah ... // true; we will then report an error later
+    //      export public ...    // true; we will then report an error later
+    if var(idToken) == %PublicKeyword || var(idToken) == %PrivateKeyword ||
+        var(idToken) == %ProtectedKeyword || var(idToken) == %ReadonlyKeyword ||
+        var(idToken) == %OverrideKeyword || var(idToken) == %StaticKeyword ||
+        var(idToken) == %AccessorKeyword {
+      return true
+    }
+    next()
+  }
+  if '*' {
+    return true
+  }
+  // Try to get the first property-like token following all modifiers.
+  // This can either be an identifier or the 'get' or 'set' keywords.
+  if isLiteralPropertyName() {
+    idToken = @token
+    next()
+  }
+  // Index signatures and computed properties are class members; we can parse.
+  if '[' {
+    return true
+  }
+  // If we were able to get any potential identifier...
+  if var(idToken) != %Unknown {
+    // If we have a non-keyword identifier, or if we have an accessor, then it's safe to parse.
+    if !fn(isKeyword, idToken) || var(idToken) == %SetKeyword || var(idToken) == %GetKeyword {
+      return true
+    }
+    // If it *is* a keyword, but not an accessor, check a little farther along
+    // to see if it should actually be parsed as a class member.
+    switch {
+      case '(', '<', '!', ':', '=', '?':
+        return true
+    }
+    // Covers:
+    //  - Semicolons     (declaration termination)
+    //  - Closing braces (end-of-class, must be declaration)
+    //  - End-of-files   (not valid, but permitted so that it gets caught later on)
+    //  - Line-breaks    (enabling *automatic semicolon insertion*)
+    return @canParseSemicolon()
+  }
+  return false
+}

@@ -1,0 +1,488 @@
+// JSDoc grammar rules and predicates (tag dispatch, type expressions, links,
+// heritage/template/callback/overload/param/property tags, entity names).
+
+predicate isNextNonwhitespaceTokenEndOfFile {
+  // Infinite lookahead is required because any number of newlines may precede EOF.
+  loop {
+    @nextTokenJSDoc()
+    if %EndOfFile {
+      return true
+    }
+    if !(%WhitespaceTrivia | %NewLineTrivia) {
+      return false
+    }
+  }
+}
+
+predicate isJSDocLinkTag [pure] (kind: string):
+  var(kind) == "link" || var(kind) == "linkcode" || var(kind) == "linkplain"
+
+predicate isObjectOrObjectArrayTypeReference [pure] (node: TypeNode) {
+  switch node.Kind {
+    case 'object':
+      return true
+    case %ArrayType:
+      return isObjectOrObjectArrayTypeReference(node.AsArrayTypeNode().ElementType)
+    default:
+      if fn(isTypeReferenceNode, node) {
+        ref := node.AsTypeReferenceNode()
+        return isIdentifierNode(ref.TypeName) && ref.TypeName.Text() == "Object" && ref.TypeArguments == null
+      }
+      return false
+  }
+}
+
+predicate parseOptionalJsdoc (t: Kind) {
+  if var(@token) == t {
+    @nextTokenJSDoc()
+    return true
+  }
+  return false
+}
+
+rule JSDocTypeExpression [pos, cat=helper] (mayOmitBraces: bool) -> Node {
+  var hasBrace: bool
+  if var(mayOmitBraces) {
+    hasBrace = @parseOptional(%OpenBraceToken)
+  } else {
+    hasBrace = @parseExpected(%OpenBraceToken)
+  }
+  var t: TypeNode
+  withFlags(set=NodeFlags.JSDoc) {
+    t = JSDocType()
+  }
+  if var(hasBrace) {
+    @parseExpectedJSDoc(%CloseBraceToken)
+  }
+  => JSDocTypeExpression(t)
+}
+
+rule JSDocNameReference [pos, cat=helper] -> Node {
+  hasBrace := @parseOptional(%OpenBraceToken)
+  entityName := JSDocLinkName()
+  if var(hasBrace) {
+    @parseExpectedJSDoc(%CloseBraceToken)
+  }
+  @scanner.ResetPos(@tokenFullStart)
+  @nextTokenJSDoc()
+  => JSDocNameReference(entityName)
+}
+
+rule JSDocLinkName [cat=helper] -> Node {
+  if fn(tokenIsIdentifierOrKeyword, @token) {
+    pos := @pos
+    name := IdentifierName()
+    while opt('.') {
+      var right: IdentifierNode
+      if %PrivateIdentifier {
+        right = @createMissingIdentifier()
+      } else {
+        right = IdentifierName()
+      }
+      name = => QualifiedName(name, right) [noreturn]
+    }
+    while %PrivateIdentifier {
+      @scanner.ReScanHashToken()
+      @nextTokenJSDoc()
+      name = => QualifiedName(name, Identifier()) [noreturn]
+    }
+    return name
+  }
+  return null
+}
+
+rule JSDocLinkPrefix [cat=helper] -> (kind: string, ok: bool) {
+  @skipWhitespaceOrAsterisk()
+  if '{' && fn(@nextTokenJSDoc) == %AtToken && fn(tokenIsIdentifierOrKeyword, @nextTokenJSDoc()) {
+    kind = @tokenValue
+    if fn(isJSDocLinkTag, kind) {
+      return (kind, true)
+    }
+  }
+  return ("NONE", false)
+}
+
+rule UnknownTag [cat=helper] (start: int, tagName: IdentifierNode, indent: int, indentText: string) -> Node {
+  comments := @parseTrailingTagComments(start, @pos, indent, indentText)
+  => JSDocUnknownTag(tagName, comments) [pos=start]
+}
+
+rule BracketNameInPropertyAndParamTag [cat=helper] (target: PropertyLikeParse) -> (name: EntityName, isBracketed: bool) {
+  // Looking for something like '[foo]', 'foo', '[foo.bar]' or 'foo.bar'
+  isBracketed = parseOptionalJsdoc(%OpenBracketToken)
+  if var(isBracketed) {
+    @skipWhitespace()
+  }
+  // A markdown-quoted name: `arg` is not legal JSDoc, but occurs in the wild.
+  isBackquoted := parseOptionalJsdoc(%BacktickToken)
+  name = JSDocEntityName((target == PropertyLikeParse.Parameter ? null : Diagnostic.Identifier_expected))
+  if var(isBackquoted) {
+    @parseExpectedTokenJSDoc(%BacktickToken)
+  }
+  if var(isBracketed) {
+    @skipWhitespace()
+    // May have an optional default, e.g. '[foo = 42]'
+    if fn(@parseOptionalToken, %EqualsToken) != null {
+      Expression()
+    }
+    ']'
+  }
+  return (name, isBracketed)
+}
+
+rule ParameterOrPropertyTag [cat=helper] (start: int, tagName: IdentifierNode, target: PropertyLikeParse, indent: int) -> Node {
+  typeExpression := @tryParseTypeExpression()
+  var isNameFirst: bool = typeExpression == null
+  @skipWhitespaceOrAsterisk()
+  (name, isBracketed) := BracketNameInPropertyAndParamTag(target)
+  indentText := @skipWhitespaceOrAsterisk()
+  if var(isNameFirst) {
+    typeExpression = @tryParseTypeExpression()
+  }
+  comment := @parseTrailingTagComments(start, @pos, indent, indentText)
+  nestedTypeLiteral := NestedTypeLiteral(typeExpression, name, target, indent)
+  if var(nestedTypeLiteral) != null {
+    typeExpression = nestedTypeLiteral
+    isNameFirst = true
+  }
+  var kind: Kind = (target == PropertyLikeParse.Property ? %JSDocPropertyTag : %JSDocParameterTag)
+  => JSDocParameterOrPropertyTag(kind, tagName, name, isBracketed, typeExpression, isNameFirst, comment) [pos=start]
+}
+
+rule NestedTypeLiteral [cat=helper] (typeExpression: Node, name: EntityName, target: PropertyLikeParse, indent: int) -> Node {
+  if var(typeExpression) != null && fn(isObjectOrObjectArrayTypeReference, typeExpression.Type()) {
+    pos := @pos
+    var children: Node[]
+    loop {
+      mark state
+      child := @parseChildParameterOrPropertyTag(target, indent, name)
+      if var(child) == null {
+        rewind state
+        break
+      }
+      switch child.Kind {
+        case %JSDocParameterTag, %JSDocPropertyTag:
+          children = append(children, child)
+        case %JSDocTemplateTag:
+          error@range(child.TagName().Loc) A_JSDoc_template_tag_may_not_follow_a_typedef_callback_or_overload_tag
+      }
+    }
+    if var(children) != null {
+      literal := => JSDocTypeLiteral(children, typeExpression.Type().Kind == %ArrayType) [noreturn]
+      => JSDocTypeExpression(literal)
+    }
+  }
+  return null
+}
+
+rule ReturnTag [cat=helper] (previousTags: Node[], start: int, tagName: IdentifierNode, indent: int, indentText: string) -> Node {
+  if fn(some, previousTags, isJSDocReturnTag) {
+    @parseErrorAt(tagName.Pos(), @tokenStart, Diagnostic.X_0_tag_already_specified, tagName.Text())
+  }
+  typeExpression := @tryParseTypeExpression()
+  comments := @parseTrailingTagComments(start, @pos, indent, indentText)
+  => JSDocReturnTag(tagName, typeExpression, comments) [pos=start]
+}
+
+// Pass indent=-1 to skip parsing trailing comments (as when a type tag is nested in a typedef).
+rule TypeTag [cat=helper] (previousTags: Node[], start: int, tagName: IdentifierNode, indent: int, indentText: string) -> Node {
+  if fn(some, previousTags, isJSDocTypeTag) {
+    @parseErrorAt(tagName.Pos(), @tokenStart, Diagnostic.X_0_tag_already_specified, tagName.Text())
+  }
+  typeExpression := JSDocTypeExpression(true)
+  var comments: NodeList
+  if var(indent) != -1 {
+    comments = @parseTrailingTagComments(start, @pos, indent, indentText)
+  }
+  => JSDocTypeTag(tagName, typeExpression, comments) [pos=start]
+}
+
+rule ImplementsTag [cat=helper] (start: int, tagName: IdentifierNode, margin: int, indentText: string) -> Node {
+  className := JSDocHeritageTypeReference()
+  comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+  => JSDocImplementsTag(tagName, className, comments) [pos=start]
+}
+
+rule AugmentsTag [cat=helper] (start: int, tagName: IdentifierNode, margin: int, indentText: string) -> Node {
+  className := JSDocHeritageTypeReference()
+  comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+  => JSDocAugmentsTag(tagName, className, comments) [pos=start]
+}
+
+rule SatisfiesTag [cat=helper] (start: int, tagName: IdentifierNode, margin: int, indentText: string) -> Node {
+  typeExpression := JSDocTypeExpression(false)
+  comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+  => JSDocSatisfiesTag(tagName, typeExpression, comments) [pos=start]
+}
+
+rule ThrowsTag [cat=helper] (start: int, tagName: IdentifierNode, margin: int, indentText: string) -> Node {
+  typeExpression := @tryParseTypeExpression()
+  comment := @parseTrailingTagComments(start, @pos, margin, indentText)
+  => JSDocThrowsTag(tagName, typeExpression, comment) [pos=start]
+}
+
+rule ImportTag [cat=helper] (start: int, tagName: IdentifierNode, margin: int, indentText: string) -> Node {
+  afterImportTagPos := @tokenFullStart
+  var identifier: IdentifierNode
+  if isIdentifier() {
+    identifier = Identifier()
+  }
+  importClause := TryParseImportClause(identifier, afterImportTagPos, %TypeKeyword, true)
+  moduleSpecifier := ModuleSpecifier()
+  attributes := TryParseImportAttributes()
+  comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+  => JSDocImportTag(tagName, importClause, moduleSpecifier, attributes, comments) [pos=start]
+}
+
+rule JSDocHeritageTypeReference [cat=helper] -> Node {
+  usedBrace := @parseOptional(%OpenBraceToken)
+  pos := @pos
+  var typeName: EntityName = JSDocIdentifierName(Diagnostic.Identifier_expected)
+  while opt('.') {
+    name := JSDocIdentifierName(Diagnostic.Identifier_expected)
+    typeName = => QualifiedName(typeName, name) [noreturn]
+  }
+  @scanner.SetSkipJSDocLeadingAsterisks(true)
+  typeArguments := TypeArguments()
+  @scanner.SetSkipJSDocLeadingAsterisks(false)
+  node := => TypeReferenceNode(typeName, typeArguments) [noreturn]
+  if var(usedBrace) {
+    @skipWhitespace()
+    '}'
+  }
+  return node
+}
+
+rule ThisTag [cat=helper] (start: int, tagName: IdentifierNode, margin: int, indentText: string) -> Node {
+  typeExpression := JSDocTypeExpression(true)
+  @skipWhitespace()
+  comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+  => JSDocThisTag(tagName, typeExpression, comments) [pos=start]
+}
+
+rule JSDocTypeNameWithNamespace [cat=helper] (nested: bool) -> Node {
+  start := @tokenStart
+  if !fn(tokenIsIdentifierOrKeyword, @token) {
+    return null
+  }
+  typeNameOrNamespaceName := JSDocIdentifierName(null)
+  if parseOptionalJsdoc(%DotToken) {
+    body := JSDocTypeNameWithNamespace(true)
+    jsDocNamespaceNode := newNode(ModuleDeclaration, null, %NamespaceKeyword, typeNameOrNamespaceName, null, body)
+    if var(nested) {
+      jsDocNamespaceNode.Flags |= NodeFlags.NestedNamespace
+    }
+    return finish(jsDocNamespaceNode, start)
+  }
+  if var(nested) {
+    typeNameOrNamespaceName.Flags |= NodeFlags.IdentifierIsInJSDocNamespace
+  }
+  return typeNameOrNamespaceName
+}
+
+rule CallbackTagParameters [cat=helper] (indent: int) -> NodeList {
+  var child: Node
+  var parameters: Node[]
+  pos := @pos
+  loop {
+    mark state
+    child = @parseChildParameterOrPropertyTag(PropertyLikeParse.CallbackParameter, indent, null)
+    if var(child) == null {
+      rewind state
+      break
+    }
+    if kind(child) == %JSDocTemplateTag {
+      error@range(child.TagName().Loc) A_JSDoc_template_tag_may_not_follow_a_typedef_callback_or_overload_tag
+    } else {
+      parameters = append(parameters, child)
+    }
+  }
+  return @newNodeList(textRange(pos, @pos), parameters)
+}
+
+rule JSDocSignature [cat=helper] (start: int, indent: int) -> Node {
+  parameters := CallbackTagParameters(indent)
+  var returnTag: Node
+  mark state
+  if parseOptionalJsdoc(%AtToken) {
+    tag := Tag(null, indent)
+    if kind(tag) == %JSDocReturnTag {
+      returnTag = tag
+    }
+  }
+  if var(returnTag) == null {
+    rewind state
+  }
+  => JSDocSignature(null, parameters, returnTag) [pos=start]
+}
+
+rule CallbackTag [cat=helper] (start: int, tagName: IdentifierNode, indent: int, indentText: string) -> Node {
+  fullName := JSDocTypeNameWithNamespace(false)
+  if var(fullName) == null {
+    fullName = JSDocIdentifierName(Diagnostic.Identifier_expected)
+  }
+  @skipWhitespace()
+  comment := @parseTagComments(indent, null)
+  typeExpression := JSDocSignature(@pos, indent)
+  if var(comment) == null {
+    comment = @parseTrailingTagComments(start, @pos, indent, indentText)
+  }
+  var end: int
+  if var(comment) != null {
+    end = @pos
+  } else {
+    end = typeExpression.End()
+  }
+  return @finishNodeWithEnd(newNode(JSDocCallbackTag, tagName, typeExpression, fullName, comment), start, end)
+}
+
+rule OverloadTag [cat=helper] (start: int, tagName: IdentifierNode, indent: int, indentText: string) -> Node {
+  @skipWhitespace()
+  comment := @parseTagComments(indent, null)
+  typeExpression := JSDocSignature(start, indent)
+  if var(comment) == null {
+    comment = @parseTrailingTagComments(start, @pos, indent, indentText)
+  }
+  var end: int
+  if var(comment) != null {
+    end = @pos
+  } else {
+    end = typeExpression.End()
+  }
+  return @finishNodeWithEnd(newNode(JSDocOverloadTag, tagName, typeExpression, comment), start, end)
+}
+
+rule TemplateTagTypeParameter [cat=helper] -> Node {
+  typeParameterPos := @pos
+  isBracketed := parseOptionalJsdoc(%OpenBracketToken)
+  if var(isBracketed) {
+    @skipWhitespace()
+  }
+  modifiers := ModifiersEx(false, true, false)
+  name := JSDocIdentifierName(Diagnostic.Unexpected_token_A_type_parameter_name_was_expected_without_curly_braces)
+  var defaultType: Node
+  if var(isBracketed) {
+    @skipWhitespace()
+    '='
+    withFlags(set=NodeFlags.JSDoc) {
+      defaultType = JSDocType()
+    }
+    ']'
+  }
+  if fn(nodeIsMissing, name) {
+    return null
+  }
+  => TypeParameterDeclaration(modifiers, name, null, null, defaultType) [pos=typeParameterPos]
+}
+
+rule TemplateTag [cat=helper] (start: int, tagName: IdentifierNode, indent: int, indentText: string) -> Node {
+  // The template tag looks like one of the following:
+  //   @template T,U,V
+  //   @template {Constraint} T
+  var constraint: Node
+  if '{' {
+    constraint = JSDocTypeExpression(false)
+  }
+  typeParameters := @parseTemplateTagTypeParameters()
+  comments := @parseTrailingTagComments(start, @pos, indent, indentText)
+  => JSDocTemplateTag(tagName, constraint, typeParameters, comments) [pos=start]
+}
+
+rule JSDocEntityName [cat=helper] (diagnosticMessage: DiagnosticMessage) -> EntityName {
+  var entity: EntityName = JSDocIdentifierName(diagnosticMessage)
+  if opt('[') {
+    ']'
+    // Note that y[] is accepted as an entity name, but the postfix brackets are not saved for checking.
+  }
+  while opt('.') {
+    name := JSDocIdentifierName(Diagnostic.Identifier_expected)
+    if opt('[') {
+      ']'
+    }
+    pos := entity.Pos()
+    entity = => QualifiedName(entity, name) [noreturn]
+  }
+  return entity
+}
+
+rule JSDocIdentifierName [cat=helper] (diagnosticMessage: DiagnosticMessage) -> IdentifierNode {
+  if !fn(tokenIsIdentifierOrKeyword, @token) {
+    if var(diagnosticMessage) != null {
+      @parseErrorAtCurrentToken(diagnosticMessage)
+    } else if fn(isReservedWord, @token) {
+      error Identifier_expected_0_is_a_reserved_word_that_cannot_be_used_here(@tokenText)
+    }
+    return finish(@newIdentifier(""), @pos)
+  }
+  pos := @tokenStart
+  end := @tokenEnd
+  text := @tokenValue
+  @nextTokenJSDoc()
+  return @finishNodeWithEnd(@newIdentifier(text), pos, end)
+}
+
+rule Tag [cat=helper] (tags: Node[], margin: int) -> Node {
+  if !'@' {
+    panic "should be called only at the start of a tag"
+  }
+  start := @tokenStart
+  @nextTokenJSDoc()
+  tagName := JSDocIdentifierName(Diagnostic.Identifier_expected)
+  indentText := @skipWhitespaceOrAsterisk()
+  var tag: Node
+  switch tagName.Text() {
+    case "implements":
+      tag = ImplementsTag(start, tagName, margin, indentText)
+    case "augments", "extends":
+      tag = AugmentsTag(start, tagName, margin, indentText)
+    case "public":
+      comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+      tag = => JSDocPublicTag(tagName, comments) [pos=start, noreturn]
+    case "private":
+      comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+      tag = => JSDocPrivateTag(tagName, comments) [pos=start, noreturn]
+    case "protected":
+      comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+      tag = => JSDocProtectedTag(tagName, comments) [pos=start, noreturn]
+    case "readonly":
+      comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+      tag = => JSDocReadonlyTag(tagName, comments) [pos=start, noreturn]
+    case "override":
+      comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+      tag = => JSDocOverrideTag(tagName, comments) [pos=start, noreturn]
+    case "deprecated":
+      @hasDeprecatedTag = true
+      comments := @parseTrailingTagComments(start, @pos, margin, indentText)
+      tag = => JSDocDeprecatedTag(tagName, comments) [pos=start, noreturn]
+    case "this":
+      tag = ThisTag(start, tagName, margin, indentText)
+    case "arg", "argument", "param":
+      tag = ParameterOrPropertyTag(start, tagName, PropertyLikeParse.Parameter, margin)
+    case "return", "returns":
+      tag = ReturnTag(tags, start, tagName, margin, indentText)
+    case "template":
+      tag = TemplateTag(start, tagName, margin, indentText)
+    case "type":
+      tag = TypeTag(tags, start, tagName, margin, indentText)
+    case "typedef":
+      tag = @parseTypedefTag(start, tagName, margin, indentText)
+    case "callback":
+      tag = CallbackTag(start, tagName, margin, indentText)
+    case "overload":
+      tag = OverloadTag(start, tagName, margin, indentText)
+    case "satisfies":
+      tag = SatisfiesTag(start, tagName, margin, indentText)
+    case "see":
+      tag = @parseSeeTag(start, tagName, margin, indentText)
+    case "exception", "throws":
+      tag = ThrowsTag(start, tagName, margin, indentText)
+    case "import":
+      tag = ImportTag(start, tagName, margin, indentText)
+    default:
+      tag = UnknownTag(start, tagName, margin, indentText)
+  }
+  if var(tag) == null {
+    panic "tag should not be nil"
+  }
+  return tag
+}

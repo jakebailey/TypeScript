@@ -1,0 +1,1123 @@
+// Types grammar rules.
+
+// Top-level type grammar: function/constructor types (`(...) => T`, `new (...) => T`),
+// conditional types (`Check extends Extends ? True : False`), and union/intersection types.
+// `inDisallowConditionalTypesContext` prevents `extends` inside a conditional type's
+// check type from being consumed as a nested conditional.
+rule Type [spec="PrimaryType | UnionType | IntersectionType | ConditionalType | FunctionType | ConstructorType | ReadonlyType | InferType | TypePredicate | AssertsTypePredicate"] -> TypeNode {
+  withFlags(clear=NodeFlags.TypeExcludesFlags) {
+    var typeNode: TypeNode
+    if isStartOfFunctionTypeOrConstructorType() {
+      typeNode = FunctionOrConstructorType()
+    } else {
+      pos := @pos
+      typeNode = UnionTypeOrHigher()
+      if !@inDisallowConditionalTypes && @noLineBreak && opt('extends') {
+        // The type following 'extends' cannot be another conditional type.
+        extendsType := Type() [ctx: NodeFlags.DisallowConditionalTypesContext = true]
+        '?'
+        trueType := Type() [ctx: NodeFlags.DisallowConditionalTypesContext = false]
+        ':'
+        falseType := Type() [ctx: NodeFlags.DisallowConditionalTypesContext = false]
+        typeNode = => ConditionalTypeNode(typeNode, extendsType, trueType, falseType) [noreturn]
+      }
+    }
+  }
+  return typeNode
+}
+
+rule UnionTypeOrHigher [spec="Type? '|' Type"] -> TypeNode {
+  return UnionOrIntersectionType(%BarToken, &parseIntersectionTypeOrHigher)
+}
+
+rule IntersectionTypeOrHigher [spec="Type? '&' Type"] -> TypeNode {
+  return UnionOrIntersectionType(%AmpersandToken, &parseTypeOperatorOrHigher)
+}
+
+rule TypeOperatorOrHigher [spec="('keyof' | 'unique' | 'readonly') TypeOperatorOrHigher | InferType | PostfixTypeOrHigher"] -> TypeNode {
+  // A dot after a contextual type prefix starts a qualified name.
+  if fn(isContextualTypePrefixKeyword, @token) && lookAhead(nextTokenIsDot) {
+    return PostfixTypeOrHigher() [ctx: NodeFlags.DisallowConditionalTypesContext = false]
+  }
+  operator := @token
+  switch operator {
+    case 'keyof', 'unique', 'readonly':
+      return TypeOperator(operator)
+    case 'infer':
+      return InferType()
+  }
+  return PostfixTypeOrHigher() [ctx: NodeFlags.DisallowConditionalTypesContext = false]
+}
+
+rule TypeOperator [pos, spec="('readonly' | 'unique') (PrimaryType | ReadonlyType)"]
+  (operator: Kind) -> Node {
+  expectVar(operator)
+  typeNode := TypeOperatorOrHigher()
+  => TypeOperatorNode(operator, typeNode)
+}
+
+rule InferType [pos, spec="'infer' TypeIdentifier Constraint?"] -> Node {
+  'infer'
+  typeParameter := TypeParameterOfInferType()
+  => InferTypeNode(typeParameter)
+}
+
+rule TypeParameterOfInferType [pos, spec="Identifier ('extends' Type)?"] -> Node {
+  name := Identifier()
+  constraint := tryParseConstraintOfInferType()
+  => TypeParameterDeclaration(null, name, constraint, null, null)
+}
+
+rule PostfixTypeOrHigher [pos, spec="NonArrayType ('[' Type? ']' | '!' | '?')*"] -> Node {
+  typeNode := NonArrayType()
+  while @noLineBreak {
+    switch {
+      case '!':
+        next()
+        typeNode = => JSDocNonNullableType(typeNode) [noreturn]
+      case '?':
+        // If the next token can start a type, this '?' begins a conditional type.
+        if lookAhead(nextIsStartOfType) {
+          return typeNode
+        }
+        next()
+        typeNode = => JSDocNullableType(typeNode) [noreturn]
+      case '[':
+        '['
+        if isStartOfType(false) {
+          indexType := Type()
+          ']'
+          typeNode = => IndexedAccessTypeNode(typeNode, indexType) [noreturn]
+        } else {
+          ']'
+          typeNode = => ArrayTypeNode(typeNode) [noreturn]
+        }
+      default:
+        return typeNode
+    }
+  }
+  return typeNode
+}
+
+rule NonArrayType [spec="PredefinedType | TypeIdentifier | NestedTypeIdentifier | GenericType | ObjectType | TupleType | ArrayType | LookupType | TypeQuery | ImportType | IndexTypeQuery | LiteralType | ParenthesizedType | JsdocAllType | JsdocNullableType | JsdocNonNullableType | 'this'"] -> Node {
+  switch {
+    case 'any', 'unknown', 'string', 'number', 'bigint', 'symbol', 'boolean', 'undefined', 'never',
+         'object':
+      mark state
+      keywordTypeNode := KeywordTypeNode()
+      // If followed by '.', parse as a dotted type reference.
+      if !'.' {
+        return keywordTypeNode
+      }
+      rewind state
+      return TypeReference()
+    case '*=':
+      // Treat '*=' as '*' followed by postfix '='.
+      rescan(AsteriskEqualsToken)
+      fallthrough
+    case '*':
+      return JSDocAllType()
+    case '??':
+      // Treat '??' as prefix '?' in a JSDoc nullable type.
+      rescan(QuestionToken)
+      fallthrough
+    case '?':
+      return JSDocNullableType()
+    case '!':
+      return JSDocNonNullableType()
+    case %NoSubstitutionTemplateLiteral, %StringLiteral, %NumericLiteral, %BigIntLiteral, 'true',
+         'false', 'null':
+      return LiteralTypeNode(false)
+    case '-':
+      if lookAhead(nextTokenIsNumericOrBigIntLiteral) {
+        return LiteralTypeNode(true)
+      }
+      return TypeReference()
+    case 'void':
+      return KeywordTypeNode()
+    case 'this':
+      thisKeyword := ThisTypeNode()
+      if 'is' && @noLineBreak {
+        return ThisTypePredicate(thisKeyword)
+      }
+      return thisKeyword
+    case 'typeof':
+      if lookAhead(nextIsStartOfTypeOfImportType) {
+        return ImportType()
+      }
+      return TypeQuery()
+    case '{':
+      if lookAhead(nextIsStartOfMappedType) {
+        return MappedType()
+      }
+      return TypeLiteral()
+    case '[':
+      return TupleType()
+    case '(':
+      return ParenthesizedType()
+    case 'import':
+      return ImportType()
+    case 'asserts':
+      if lookAhead(nextTokenIsIdentifierOrKeywordOnSameLine) {
+        return AssertsTypePredicate()
+      }
+      return TypeReference()
+    case %TemplateHead:
+      return TemplateType()
+    default:
+      return TypeReference()
+  }
+}
+
+rule KeywordTypeNode [pos, spec="PredefinedType"] -> Node {
+  result := => KeywordTypeNode(@token) [nofinish, noreturn]
+  next()
+  return finish(result)
+}
+
+rule ThisTypeNode [pos] -> Node =
+  next('this') => ThisTypeNode()
+
+rule ThisTypePredicate [spec="name:(Identifier | ReservedIdentifier | PrimitiveIdentifier | 'this') 'is' type:Type"] (lhs: Node) -> Node {
+  next()
+  typeNode := Type()
+  => TypePredicateNode(null, lhs, typeNode) [pos=lhs.Pos()]
+}
+
+rule JSDocAllType [pos] -> Node =
+  next('*') => JSDocAllType()
+
+rule JSDocNonNullableType [pos] -> TypeNode =
+  next('!') typeNode:TypeOperatorOrHigher => JSDocNonNullableType(typeNode)
+
+rule JSDocNullableType [pos] -> TypeNode =
+  next('?') typeNode:TypeOperatorOrHigher => JSDocNullableType(typeNode)
+
+rule TypeReference [pos, spec="name:(TypeIdentifier | NestedTypeIdentifier) type_arguments:NoLineBreakTypeArguments"] -> Node {
+  typeName := EntityNameOfTypeReference()
+  typeArguments := TypeArgumentsOfTypeReference()
+  => TypeReferenceNode(typeName, typeArguments)
+}
+
+rule EntityNameOfTypeReference [spec="EntityName"] -> Node {
+  return EntityName(true, false, Diagnostic.Type_expected)
+}
+
+rule TypeArgumentsOfTypeReference [spec="TypeArguments?"] -> NodeList {
+  if @noLineBreak && rescan(LessThanToken) == '<' {
+    return TypeArguments()
+  }
+  return null
+}
+
+rule TypeArguments [spec="'<' Type (',' Type)* ','? '>'"] -> NodeList {
+  if '<' {
+    return bracketed<TypeArguments, Type, '<', '>'>
+  }
+  return null
+}
+
+rule TypeQuery [pos, spec="'typeof' (ImportType | TypeIdentifier | NestedTypeIdentifier | GenericType | PredefinedType | 'this')"] -> Node {
+  'typeof'
+  entityName := EntityName(true, true, null)
+  // Enforce ASI so type arguments on the next line are treated separately
+  // from an instantiation expression.
+  var typeArguments: NodeList
+  if @noLineBreak {
+    typeArguments = TypeArguments()
+  }
+  => TypeQueryNode(entityName, typeArguments)
+}
+
+// Mapped types: `{ [+-readonly] [K in Constraint [as NameType]] [+-?] : Type }`.
+// Disambiguated from object TypeLiteral via `isStartOfMappedType` lookahead.
+rule MappedType [
+  pos,
+  spec="'{' MappedTypeClause '}'"
+] -> Node {
+  '{'
+  var readonlyToken: Node
+  if 'readonly' | '+' | '-' {
+    readonlyToken = tokenNode()
+    if kind(readonlyToken) != 'readonly' {
+      'readonly'
+    }
+  }
+  '['
+  typeParameter := MappedTypeParameter()
+  var nameType: TypeNode
+  if opt('as') {
+    nameType = Type()
+  }
+  ']'
+  var questionToken: Node
+  if '?' | '+' | '-' {
+    questionToken = tokenNode()
+    if kind(questionToken) != '?' {
+      '?'
+    }
+  }
+  typeNode := TypeAnnotation()
+  ;
+  members := list<TypeMembers, TypeMember>
+  '}'
+  => MappedTypeNode(readonlyToken, typeParameter, nameType, questionToken, typeNode, members)
+}
+
+rule MappedTypeParameter [pos] -> Node =
+  name:IdentifierName 'in' typeNode:Type => TypeParameterDeclaration(null, name, typeNode, null, null)
+
+rule TypeMember [spec="PropertySignature | MethodSignature | CallSignatureRule | ConstructSignature | IndexSignature"] -> Node {
+  if '(' | '<' {
+    return SignatureMember(%CallSignature)
+  }
+  if 'new' && lookAhead(nextTokenIsOpenParenOrLessThan) {
+    return SignatureMember(%ConstructSignature)
+  }
+  pos := @pos
+  jsdoc := @jsdoc
+  modifiers := Modifiers()
+  if parseContextualModifier(%GetKeyword) {
+    return AccessorDeclaration(pos, jsdoc, modifiers, %GetAccessor, ParseFlags.Type)
+  }
+  if parseContextualModifier(%SetKeyword) {
+    return AccessorDeclaration(pos, jsdoc, modifiers, %SetAccessor, ParseFlags.Type)
+  }
+  if isIndexSignature() {
+    return IndexSignatureDeclaration(pos, jsdoc, modifiers)
+  }
+  return PropertyOrMethodSignature(pos, jsdoc, modifiers)
+}
+
+rule TypeParameters [spec="'<' TypeParameter (',' TypeParameter)* ','? '>'"] -> NodeList {
+  if '<' {
+    return bracketed<TypeParameters, TypeParameter, '<', '>'>
+  }
+  return null
+}
+
+rule TypeParameter [pos, spec="'const'? ('in' 'out' | 'in' | 'out')? name:TypeIdentifier constraint:Constraint? value:DefaultType?"] -> Node {
+  modifiers := ModifiersEx(false, true, false)
+  name := Identifier()
+  var constraint: TypeNode
+  var expression: Expression
+  if opt('extends') {
+    // If the user wrote an expression constraint (e.g. `<T extends "">`), parse
+    // a unary expression for recovery so '>' is left unconsumed while reporting
+    // that a type is expected.
+    if isStartOfType(false) || !isStartOfExpression() {
+      constraint = Type()
+    } else {
+      expression = UnaryExpressionOrHigher()
+    }
+  }
+  var defaultType: TypeNode
+  if opt('=') {
+    defaultType = Type()
+  }
+  => TypeParameterDeclaration(modifiers, name, constraint, expression, defaultType)
+}
+
+rule IndexSignatureDeclaration [
+  jsdoc,
+  spec="MemberModifier* '[' name:(Identifier | ReservedIdentifier) ':' index_type:Type ']' type:TypeAnnotation?"
+] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  parameters := bracketed<Parameters, Parameter, '[', ']'>
+  typeNode := TypeAnnotation()
+  ;type
+  => IndexSignatureDeclaration(modifiers, parameters, typeNode)
+}
+
+rule TypeLiteral [pos, spec="'{' (MappedTypeClause | ObjectTypeMembers)? '}'"] -> Node {
+  members := ObjectTypeMembers()
+  => TypeLiteralNode(members)
+}
+
+rule ObjectTypeMembers [spec="'{' TypeMember* '}'"] -> NodeList {
+  if expect('{') {
+    members := list<TypeMembers, TypeMember>
+    '}'
+    return members
+  }
+  return @createMissingList()
+}
+
+rule TupleType [pos, spec="'[' commaSepTrail(LabeledTupleTypeMember | RestType | OptionalType | Type) ']'"] -> Node {
+  elements := bracketed<TupleElementTypes, TupleElementNameOrTupleElementType, '[', ']'>
+  => TupleTypeNode(elements)
+}
+
+rule TupleElementNameOrTupleElementType [spec="'...'? name:PropertyIdentifier '?'? ':' '...'? type:Type"] -> Node {
+  if lookAhead(scanStartOfNamedTupleElement) {
+    pos := @pos
+    jsdoc := @jsdoc
+    dotDotDotToken := '...'?token
+    name := IdentifierName()
+    questionToken := '?'?token
+    ':'
+    typeNode := TupleElementType()
+    => NamedTupleMember(dotDotDotToken, name, questionToken, typeNode) [jsdoc]
+  }
+  return TupleElementType()
+}
+
+rule ParenthesizedType [pos] -> Node =
+  '(' typeNode:Type ')' => ParenthesizedTypeNode(typeNode)
+
+rule AssertsTypePredicate [pos, spec="'asserts' (TypePredicate | Identifier | ReservedIdentifier | PrimitiveIdentifier | 'this')"] -> TypeNode {
+  assertsModifier := token('asserts')
+  var parameterName: Node
+  if 'this' {
+    parameterName = ThisTypeNode()
+  } else {
+    parameterName = Identifier()
+  }
+  var typeNode: TypeNode
+  if opt('is') {
+    typeNode = Type()
+  }
+  => TypePredicateNode(assertsModifier, parameterName, typeNode)
+}
+
+rule TemplateType [pos, spec="'`' (TemplateChars | '${' Type '}')* '`'"] -> Node {
+  head := TemplateHead(false)
+  spans := TemplateTypeSpans()
+  => TemplateLiteralTypeNode(head, spans)
+}
+
+rule TemplateTypeSpan [pos, spec="Type (TemplateMiddle | TemplateTail)"] -> Node {
+  typeNode := Type()
+  literal := LiteralOfTemplateSpan(false)
+  => TemplateLiteralTypeSpan(typeNode, literal)
+}
+
+rule TryParseConstraintOfInferType [cat=type, spec="('extends' | ConditionalExtends) Type"] -> Node {
+  mark state
+  if opt('extends') {
+    constraint := Type() [ctx: NodeFlags.DisallowConditionalTypesContext = true]
+    if @inDisallowConditionalTypes || !'?' {
+      return constraint
+    }
+  }
+  rewind state
+  return null
+}
+
+rule JSDocType [cat=type] -> TypeNode {
+  @scanner.SetSkipJSDocLeadingAsterisks(true)
+  pos := @pos
+  hasDotDotDot := '...'?
+  t := TypeOrTypePredicate()
+  @scanner.SetSkipJSDocLeadingAsterisks(false)
+  if var(hasDotDotDot) {
+    t = => JSDocVariadicType(t) [noreturn]
+  }
+  if '=' {
+    next()
+    => JSDocOptionalType(t)
+  }
+  return t
+}
+
+rule LiteralTypeNode [pos, cat=type, spec="StringLiteral | NumericLiteral | '-' NumericLiteral | 'true' | 'false' | TemplateLiteralType"] (negative: bool) -> Node {
+  if var(negative) {
+    next()
+  }
+  var expression: Expression
+  if 'true' | 'false' | 'null' {
+    expression = KeywordExpression()
+  } else {
+    expression = LiteralExpression()
+  }
+  if var(negative) {
+    expression = => PrefixUnaryExpression(%MinusToken, expression) [noreturn]
+  }
+  => LiteralTypeNode(expression)
+}
+
+rule EntityName [pos, cat=type] (
+  allowReservedWords: bool,
+  allowPrivateName: bool,
+  diagnosticMessage: DiagnosticMessage
+) -> Node {
+  var entity: Node
+  if var(allowReservedWords) {
+    entity = IdentifierNameWithDiagnostic(diagnosticMessage)
+  } else {
+    entity = IdentifierWithDiagnostic(diagnosticMessage, null)
+  }
+  while opt('.') {
+    if '<' {
+      break
+    }
+    right := RightSideOfDot(allowReservedWords, allowPrivateName, true)
+    entity = => QualifiedName(entity, right) [noreturn]
+  }
+  return entity
+}
+
+rule PrivateIdentifier [pos, cat=helper] -> Node {
+  text := @scanner.TokenValue()
+  next()
+  => PrivateIdentifier(text)
+}
+
+rule ImportAttribute [pos, cat=declaration, spec="(PropertyIdentifier | StringLiteral) ':' Expression"] -> Node {
+  var name: Node
+  if fn(tokenIsIdentifierOrKeyword, @token) {
+    name = IdentifierName()
+  } else if %StringLiteral {
+    name = LiteralExpression()
+  }
+  if var(name) != null {
+    ':'
+  } else {
+    error Identifier_or_string_literal_expected
+  }
+  value := AssignmentExpressionOrHigher()
+  => ImportAttribute(name, value)
+}
+
+rule SignatureMember [pos, jsdoc, cat=type, spec="'abstract'? 'new' CallSignature"] (kind: Kind) -> Node {
+  if var(kind) == %ConstructSignature {
+    'new'
+  }
+  typeParameters := TypeParameters()
+  parameters := Parameters(ParseFlags.Type)
+  typeNode := ReturnType(%ColonToken, true)
+  ;type
+  var result: Node
+  if var(kind) == %CallSignature {
+    result = => CallSignatureDeclaration(
+      typeParameters,
+      parameters,
+      typeNode
+    ) [nofinish, nojsdoc, noreturn]
+  } else {
+    result = => ConstructSignatureDeclaration(
+      typeParameters,
+      parameters,
+      typeNode
+    ) [nofinish, nojsdoc, noreturn]
+  }
+  finish(result)
+  @withJSDoc(result, jsdoc)
+  return result
+}
+
+rule Parameters [cat=declaration, spec="'(' commaSepTrail(FormalParameter) ')'"] (flags: ParseFlags) -> NodeList {
+  if expect('(') {
+    parameters := ParametersWorker(flags, true)
+    ')'
+    return parameters
+  }
+  return @createMissingList()
+}
+
+rule Parameter [cat=declaration] -> Node {
+  return ParameterEx(false, true)
+}
+
+// FormalParameters[Yield, Await]:
+//   [empty] | FormalParameterList[?Yield, +Await]
+// Decorators on a parameter are parsed in the outer [Await] context; the rest
+// of the parameter is parsed in the function's [Await] context.
+rule ParameterEx [pos, jsdoc, cat=declaration]
+  (inOuterAwaitContext: bool, allowAmbiguity: bool) -> Node {
+  var modifiers: ModifierList
+  withFlags {
+    @setContextFlags(NodeFlags.AwaitContext, inOuterAwaitContext)
+    modifiers = ModifiersEx(true, false, false)
+  }
+  if 'this' {
+    thisId := @createIdentifier(true)
+    thisType := TypeAnnotation()
+    result := => ParameterDeclaration(
+      modifiers,
+      null,
+      thisId,
+      null,
+      thisType,
+      null
+    ) [nofinish, nojsdoc, noreturn]
+    if var(modifiers) != null {
+      @parseErrorAtRange(
+        modifiers.Nodes[0].Loc,
+        Diagnostic.Neither_decorators_nor_modifiers_may_be_applied_to_this_parameters
+      )
+    }
+    finish(result)
+    @withJSDoc(result, jsdoc)
+    return result
+  }
+  dotDotDotToken := '...'?token
+  if !var(allowAmbiguity) && !isParameterNameStart() {
+    return null
+  }
+  paramName := NameOfParameter(modifiers)
+  questionToken := '?'?token
+  typeNode := TypeAnnotation()
+  initializer := Initializer()
+  => ParameterDeclaration(
+    modifiers,
+    dotDotDotToken,
+    paramName,
+    questionToken,
+    typeNode,
+    initializer
+  )
+}
+
+rule NameOfParameter [cat=helper] (modifiers: ModifierList) -> Node {
+  name := IdentifierOrPatternWithDiagnostic(Diagnostic.Private_identifiers_cannot_be_used_as_parameters)
+  // For cases like `'use strict'; function foo(static)`, isStartOfParameter
+  // accepts 'static' as a modifier, yet it is an invalid strict-mode identifier.
+  // Advance past the stray modifier token to prevent an infinite loop in the
+  // enclosing parameter list.
+  if fn(name.Loc.Len) == 0 && var(modifiers) == null && fn(isModifierKind, @token) {
+    next()
+  }
+  return name
+}
+
+rule ReturnType [cat=type] (returnToken: Kind, isType: bool) -> TypeNode {
+  if shouldParseReturnType(returnToken, isType) {
+    return TypeOrTypePredicate() [ctx: NodeFlags.DisallowConditionalTypesContext = false]
+  }
+  return null
+}
+
+rule ShouldParseReturnType [cat=helper]
+  (returnToken: Kind, isType: bool) -> bool {
+  if var(returnToken) == %EqualsGreaterThanToken {
+    expectVar(returnToken)
+    return true
+  } else if opt(':') {
+    return true
+  } else if var(isType) && '=>' {
+    // Easy to swap ':' and '=>' in type contexts; report ':' expected and parse the type anyway.
+    error X_0_expected(tokenToString(%ColonToken))
+    next()
+    return true
+  }
+  return false
+}
+
+rule TypeOrTypePredicate [cat=type] -> TypeNode {
+  if isIdentifier() {
+    mark state
+    pos := @pos
+    id := Identifier()
+    if 'is' && @noLineBreak {
+      next()
+      t := Type()
+      => TypePredicateNode(null, id, t)
+    }
+    rewind state
+  }
+  return Type()
+}
+
+// Type members may be separated by commas or (explicit or ASI) semicolons.
+rule TypeMemberSemicolon [cat=helper] {
+  if opt(',') {
+    return
+  }
+  ;
+}
+
+// Keep parsed `typeParameters` (both accessors) and `returnType` (setters) on
+// the AST so the grammar checker can report invalid accessor signatures.
+rule AccessorDeclaration [jsdoc, cat=declaration] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList,
+  kind: Kind,
+  flags: ParseFlags
+) -> Node {
+  name := PropertyName()
+  typeParameters := TypeParameters()
+  parameters := Parameters(ParseFlags.None)
+  returnType := ReturnType(%ColonToken, false)
+  body := FunctionBlockOrSemicolon(flags, null)
+  var result: Node
+  if var(kind) == %GetAccessor {
+    result = => GetAccessorDeclaration(
+      modifiers,
+      name,
+      typeParameters,
+      parameters,
+      returnType,
+      null,
+      body
+    ) [nofinish, nojsdoc, noreturn]
+  } else {
+    result = => SetAccessorDeclaration(
+      modifiers,
+      name,
+      typeParameters,
+      parameters,
+      returnType,
+      null,
+      body
+    ) [nofinish, nojsdoc, noreturn]
+  }
+  finish(result)
+  @withJSDoc(result, jsdoc)
+  if var(flags&ParseFlags.Type) == 0 {
+    @checkJSSyntax(result)
+  }
+  return result
+}
+
+rule PropertyName [cat=helper] -> Node {
+  var prop: Node
+  saveAwait {
+    prop = PropertyNameWorker(true)
+  }
+  return prop
+}
+
+rule PropertyNameWorker [cat=helper] (allowComputedPropertyNames: bool) -> Node {
+  if %StringLiteral | %NumericLiteral | %BigIntLiteral {
+    return LiteralExpression()
+  }
+  if var(allowComputedPropertyNames) && '[' {
+    return ComputedPropertyName()
+  }
+  if %PrivateIdentifier {
+    return PrivateIdentifier()
+  }
+  return IdentifierName()
+}
+
+// Parses any expression (including a comma expression) so the grammar checker
+// can report a targeted error if a comma expression appears inside `[...]`.
+rule ComputedPropertyName [pos, cat=declaration] -> Node =
+  '[' expression:ExpressionAllowIn ']' => ComputedPropertyName(expression)
+
+rule FunctionBlockOrSemicolon [cat=helper] (
+  flags: ParseFlags,
+  diagnosticMessage: DiagnosticMessage
+) -> Node {
+  if !'{' {
+    if var(flags&ParseFlags.Type) != 0 {
+      ;type
+      return null
+    }
+    if canParseSemicolon() {
+      ;
+      return null
+    }
+  }
+  return FunctionBlock(flags, diagnosticMessage)
+}
+
+rule FunctionBlock [cat=helper] (flags: ParseFlags, diagnosticMessage: DiagnosticMessage) -> Node {
+  var block: Node
+  withFlags {
+    saveAwait {
+      @setContextFlags(NodeFlags.YieldContext, flags&ParseFlags.Yield != 0)
+      @setContextFlags(NodeFlags.AwaitContext, flags&ParseFlags.Await != 0)
+      // A function body clears any enclosing [Decorator] context.
+      @setContextFlags(NodeFlags.DecoratorContext, false)
+      block = Block(flags&ParseFlags.IgnoreMissingOpenBrace != 0, diagnosticMessage)
+    }
+  }
+  return block
+}
+
+rule PropertyOrMethodSignature [jsdoc, cat=type, spec="MemberModifier* name:PropertyName '?'? type:TypeAnnotation?"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  name := PropertyName()
+  questionToken := '?'?token
+  var result: Node
+  if '(' | '<' {
+    // Method signatures appear only in type contexts, with neither [Yield] nor [Await].
+    typeParameters := TypeParameters()
+    parameters := Parameters(ParseFlags.Type)
+    returnType := ReturnType(%ColonToken, true)
+    result = => MethodSignatureDeclaration(
+      modifiers,
+      name,
+      questionToken,
+      typeParameters,
+      parameters,
+      returnType
+    ) [nofinish, nojsdoc, noreturn]
+  } else {
+    typeNode := TypeAnnotation()
+    // Parse an initializer if present so the checker can report that type
+    // literal / interface properties cannot have initializers.
+    var initializer: Expression
+    if '=' {
+      initializer = Initializer()
+    }
+    result = => PropertySignatureDeclaration(
+      modifiers,
+      name,
+      questionToken,
+      typeNode,
+      initializer
+    ) [nofinish, nojsdoc, noreturn]
+  }
+  ;type
+  finish(result)
+  @withJSDoc(result, jsdoc)
+  return result
+}
+
+rule TemplateHead [cat=expression] (isTaggedTemplate: bool) -> Node {
+  if !var(isTaggedTemplate) && tokenFlag(IsInvalid) {
+    rescan(TemplateToken)
+  }
+  pos := @pos
+  result := => TemplateHead(
+    @tokenValue,
+    @getTemplateLiteralRawText(2),
+    @tokenFlags
+  ) [nofinish, noreturn]
+  next()
+  return finish(result)
+}
+
+rule LiteralOfTemplateSpan [cat=expression] (isTaggedTemplate: bool) -> Node {
+  if '}' {
+    @reScanTemplateToken(isTaggedTemplate)
+    return TemplateMiddleOrTail()
+  }
+  error X_0_expected(tokenToString(%CloseBraceToken))
+  pos := @pos
+  => TemplateTail("", "", TokenFlags.None)
+}
+
+rule TemplateMiddleOrTail [pos, cat=expression] -> Node {
+  var result: Node
+  if %TemplateMiddle {
+    result = => TemplateMiddle(
+      @tokenValue,
+      @getTemplateLiteralRawText(2),
+      @tokenFlags
+    ) [nofinish, noreturn]
+  } else {
+    result = => TemplateTail(
+      @tokenValue,
+      @getTemplateLiteralRawText(1),
+      @tokenFlags
+    ) [nofinish, noreturn]
+  }
+  next()
+  return finish(result)
+}
+
+rule FunctionOrConstructorType [pos, jsdoc, cat=type, spec="type_parameters:TypeParameters? parameters:FormalParameters '=>' return_type:Type"] -> TypeNode {
+  modifiers := ModifiersForConstructorType()
+  isConstructorType := 'new'?
+  assert var(modifiers) == null || var(isConstructorType), "Per isStartOfFunctionTypeOrConstructorType, a function type cannot have modifiers."
+  typeParameters := TypeParameters()
+  parameters := Parameters(ParseFlags.Type)
+  returnType := ReturnType(%EqualsGreaterThanToken, false)
+  var result: TypeNode
+  if var(isConstructorType) {
+    result = => ConstructorTypeNode(
+      modifiers,
+      typeParameters,
+      parameters,
+      returnType
+    ) [nofinish, nojsdoc, noreturn]
+  } else {
+    result = => FunctionTypeNode(
+      typeParameters,
+      parameters,
+      returnType
+    ) [nofinish, nojsdoc, noreturn]
+  }
+  finish(result)
+  @withJSDoc(result, jsdoc)
+  return result
+}
+
+rule Modifiers [cat=declaration] -> ModifierList {
+  return ModifiersEx(false, false, false)
+}
+
+rule DecoratorExpression [cat=declaration] -> Expression {
+  // `@await` is disallowed in an [Await] context; emit a missing identifier
+  // and continue parsing member/call chains to recover cleanly.
+  if @inAwait && 'await' {
+    pos := @pos
+    awaitExpression := IdentifierWithDiagnostic(Diagnostic.Expression_expected, null)
+    next()
+    memberExpression := MemberExpressionRest(pos, awaitExpression, true)
+    return CallExpressionRest(pos, memberExpression)
+  }
+  return LeftHandSideExpressionOrHigher()
+}
+
+rule TryParseModifier [pos, cat=declaration] (
+  hasSeenStaticModifier: bool,
+  permitConstAsModifier: bool,
+  stopOnStartOfClassStaticBlock: bool
+) -> Node {
+  kind := @token
+  if 'const' && var(permitConstAsModifier) {
+    // Require the following modifier/token on the same line so a standalone
+    // 'const' declaration does not trigger a modifier error.
+    if !lookAhead(nextTokenIsOnSameLineAndCanFollowModifier) {
+      return null
+    } else {
+      next()
+    }
+  } else if var(stopOnStartOfClassStaticBlock) && 'static' && lookAhead(nextTokenIsOpenBrace) {
+    return null
+  } else if var(hasSeenStaticModifier) && 'static' {
+    return null
+  } else if !parseAnyContextualModifier() {
+    return null
+  }
+  => Modifier(kind)
+}
+
+rule ParseContextualModifier [cat=helper] (t: Kind) -> bool {
+  mark state
+  if var(@token) == t && nextTokenCanFollowModifier() {
+    return true
+  }
+  rewind state
+  return false
+}
+
+rule ParseAnyContextualModifier [cat=helper] -> bool {
+  mark state
+  if fn(isModifierKind, @token) && nextTokenCanFollowModifier() {
+    return true
+  }
+  rewind state
+  return false
+}
+
+rule UnionOrIntersectionType [pos] (
+  operator: Kind,
+  parseConstituentType: () -> TypeNode
+) -> TypeNode {
+  var isUnionType: bool = operator == %BarToken
+  hasLeadingOperator := call @parseOptional(operator)
+  var typeNode: TypeNode
+  if var(hasLeadingOperator) {
+    typeNode = parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType)
+  } else {
+    typeNode = call invokeRule(parseConstituentType)
+  }
+  if var(@token) == operator || var(hasLeadingOperator) {
+    var types: Node[] = newList(1, 8)
+    types[0] = typeNode
+    while fn(@parseOptional, operator) {
+      types = append(
+        types,
+        @parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType)
+      )
+    }
+    typeNode = @createUnionOrIntersectionTypeNode(
+      operator,
+      @newNodeList(textRange(pos, @pos), cloneList(types))
+    )
+    finish(typeNode)
+  }
+  return typeNode
+}
+
+rule CreateUnionOrIntersectionTypeNode
+  (operator: Kind, types: NodeList) -> Node {
+  switch operator {
+    case '|':
+      => UnionTypeNode(types) [nofinish]
+    case '&':
+      => IntersectionTypeNode(types) [nofinish]
+    default:
+      panic "Unhandled case in createUnionOrIntersectionType"
+  }
+}
+
+rule ImportType [spec="'import' '(' Type (',' ('{' ('with' | 'assert') ':' '{' commaSepTrail(ImportAttribute) '}' ','? '}' | Type))? ')' ('.' (TypeIdentifier | NestedTypeIdentifier))? TypeArguments?"] -> Node {
+  @sourceFlags |= NodeFlags.PossiblyContainsDynamicImport
+  pos := @pos
+  isTypeOf := 'typeof'?
+  'import'
+  '('
+  typeNode := parseType()
+  var attributes: Node
+  if opt(',') {
+    var openBracePosition: int = @tokenStart
+    '{'
+    currentToken := @token
+    if var(currentToken) == %WithKeyword || var(currentToken) == %AssertKeyword {
+      if var(currentToken) == %AssertKeyword {
+        error Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert
+      }
+      next()
+    } else {
+      error X_0_expected(tokenToString(%WithKeyword))
+    }
+    ':'
+    attributes = parseImportAttributes(currentToken, true)
+    ','?
+    if !expect('}') {
+      if var(@diagnosticCount) != 0 {
+        var lastDiagnostic: Diagnostic = @lastDiagnostic
+        if var(lastDiagnostic.Code()) == Diagnostic.X_0_expected.Code() {
+          var related: Diagnostic = newDiagnostic(
+            null,
+            textRange(openBracePosition, openBracePosition),
+            Diagnostic.The_parser_expected_to_find_a_1_to_match_the_0_token_here,
+            "{",
+            "}"
+          )
+          call lastDiagnostic.AddRelatedInfo(related)
+        }
+      }
+    }
+  }
+  ')'
+  var qualifier: Node
+  if opt('.') {
+    qualifier = parseEntityNameOfTypeReference()
+  }
+  typeArguments := parseTypeArgumentsOfTypeReference()
+  => ImportTypeNode(isTypeOf, typeNode, attributes, qualifier, typeArguments)
+}
+
+rule ImportAttributes [pos, spec="('with' | 'assert') '{' commaSepTrail(ImportAttribute) '}'"] (token: Kind, skipKeyword: bool) -> Node {
+  if !var(skipKeyword) {
+    expectVar(token)
+  }
+  var elements: NodeList
+  var multiLine: bool
+  var openBracePosition: int = @tokenStart
+  if expect('{') {
+    multiLine = @lineBreak
+    elements = delimited<ImportAttributes, ImportAttribute>
+    if !expect('}') {
+      if var(@diagnosticCount) != 0 {
+        var lastDiagnostic: Diagnostic = @lastDiagnostic
+        if var(lastDiagnostic.Code()) == Diagnostic.X_0_expected.Code() {
+          var related: Diagnostic = newDiagnostic(
+            null,
+            textRange(openBracePosition, openBracePosition),
+            Diagnostic.The_parser_expected_to_find_a_1_to_match_the_0_token_here,
+            "{",
+            "}"
+          )
+          call lastDiagnostic.AddRelatedInfo(related)
+        }
+      }
+    }
+  } else {
+    elements = @parseEmptyNodeList()
+  }
+  => ImportAttributes(token, elements, multiLine)
+}
+
+rule TupleElementType [pos] -> TypeNode {
+  if opt('...') {
+    => RestTypeNode(@parseType())
+  }
+  typeNode := parseType()
+  if fn(isJSDocNullableType, typeNode) && var(typeNode.Pos()) == typeNode.Type().Pos() {
+    node := => OptionalTypeNode(typeNode.Type()) [nofinish]
+    node.Flags = typeNode.Flags
+    node.Loc = typeNode.Loc
+    call setParent(typeNode.Type(), node)
+    return node
+  }
+  return typeNode
+}
+
+rule TemplateTypeSpans [pos] -> NodeList {
+  var list: Node[]
+  loop {
+    span := parseTemplateTypeSpan()
+    list = append(list, span)
+    if var(span.AsTemplateLiteralTypeSpan().Literal.Kind) != %TemplateMiddle {
+      break
+    }
+  }
+  return @newNodeList(textRange(pos, @pos), list)
+}
+
+// Function and constructor type shorthand is disallowed directly inside union
+// and intersection types; parse gracefully and emit a helpful diagnostic.
+rule FunctionOrConstructorTypeToError (
+  isInUnionType: bool,
+  parseConstituentType: () -> TypeNode
+) -> TypeNode {
+  if isStartOfFunctionTypeOrConstructorType() {
+    typeNode := parseFunctionOrConstructorType()
+    var diagnostic: DiagnosticMessage
+    if kind(typeNode) == %FunctionType {
+      diagnostic = (isInUnionType ? Diagnostic.Function_type_notation_must_be_parenthesized_when_used_in_a_union_type : Diagnostic.Function_type_notation_must_be_parenthesized_when_used_in_an_intersection_type)
+    } else {
+      diagnostic = (isInUnionType ? Diagnostic.Constructor_type_notation_must_be_parenthesized_when_used_in_a_union_type : Diagnostic.Constructor_type_notation_must_be_parenthesized_when_used_in_an_intersection_type)
+    }
+    @parseErrorAtRange(typeNode.Loc, diagnostic)
+    return typeNode
+  }
+  return call invokeRule(parseConstituentType)
+}
+
+rule ModifiersForConstructorType -> ModifierList {
+  if 'abstract' {
+    pos := @pos
+    modifier := => Modifier(@token) [nofinish]
+    next()
+    finish(modifier)
+    return @newModifierList(modifier.Loc, singleList(modifier))
+  }
+  return null
+}
+
+rule ParametersWorker (flags: ParseFlags, allowAmbiguity: bool) -> NodeList {
+  var inAwaitContext: bool = @contextFlags&NodeFlags.AwaitContext != 0
+  var parameters: NodeList
+  withFlags(
+    YieldContext=flags&ParseFlags.Yield != 0,
+    AwaitContext=flags&ParseFlags.Await != 0
+  ) {
+    parameters = call @parseDelimitedList(Context.Parameters, () => { parameter := ParameterEx(inAwaitContext, allowAmbiguity)
+      if var(parameter) != null && var(flags & ParseFlags.Type) == 0 { @checkJSSyntax(parameter) }
+      return parameter })
+  }
+  return parameters
+}
+
+// Declarative type sub-productions shared with Tree-sitter and Grammarkdown.
+syntax TypePredicateAnnotation = "':' (TypePredicate | AssertsTypePredicate)"
+syntax DefaultType = "'=' Type"
+syntax TypeIdentifier = "Identifier | ReservedIdentifier"
+syntax NestedTypeIdentifier = "(Identifier | ReservedIdentifier | PrimitiveIdentifier | 'this' | NestedTypeIdentifier) '.' (TypeIdentifier | PrivateIdentifier)"
+syntax NestedIdentifier = "(Identifier | ReservedIdentifier | PrimitiveIdentifier | NestedIdentifier) '.' (Identifier | ReservedIdentifier | PrimitiveIdentifier)"
+syntax JsdocNullableType = "precRight(TYPE_UNARY, '?' Type) | precLeft(TYPE_POSTFIX, PrimaryType '?')"
+syntax JsdocNonNullableType = "precRight(TYPE_UNARY, '!' Type) | precLeft(TYPE_POSTFIX, PrimaryType '!')"
+syntax UnionType = "precLeft(UNION, Type '|' Type) | precDynamic(-3, precLeft(UNION, '|' Type))"
+syntax IntersectionType = "precLeft(INTERSECTION, Type '&' Type) | precDynamic(-3, precLeft(INTERSECTION, '&' Type))"
+syntax ConditionalType = "left:Type ConditionalExtends right:Type TernaryQmark consequence:Type ':' alternative:Type"
+syntax ConstructorType = "'abstract'? 'new' type_parameters:TypeParameters? parameters:FormalParameters '=>' return_type:Type"
+syntax IndexTypeQuery = "'keyof' (PrimaryType | InferType | ReadonlyType)"
+syntax TypeQuery = "'typeof' (ImportType | (TypeIdentifier | NestedTypeIdentifier) NoLineBreakTypeArguments? | PredefinedType | 'this')"
+syntax NoLineBreakTypeArguments = "NoLineBreakLt commaSepTrail(Type) '>'"
+syntax ArrayType = "PrimaryType '[' ']'"
+syntax LookupType = "PrimaryType '[' Type ']'"
+syntax RestType = "'...' Type"
+syntax OptionalType = "Type '?'"
+syntax ObjectType = "prec(PRIMARY, '{' '}') | '{' (MappedTypeClause | ObjectTypeMembers) '}'"
+syntax ObjectTypeMembers = "(TypeMember (',' | ';')?)+"
+syntax MappedTypeClause = "(('+' | '-')? 'readonly')? '[' name:TypeIdentifier 'in' type:Type ('as' alias:Type)? ']' (('+' | '-')? '?')? (':' Type)? (';' | ',')?"
+syntax MethodSignature = "MemberModifier* ('get' | 'set')? name:PropertyName '?'? CallSignature"
+syntax CallSignatureRule = "CallSignature"
+syntax ValueIdentifier = "Identifier | ReservedIdentifier | PrimitiveIdentifier"

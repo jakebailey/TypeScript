@@ -1,0 +1,1138 @@
+// Declarations grammar rules.
+
+rule DeclarationWorker [cat=declaration] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Statement {
+  switch {
+    case 'var', 'let', 'const', 'using':
+      return VariableStatement(pos, jsdoc, modifiers)
+    case 'await':
+      if isAwaitUsingDeclaration() {
+        return VariableStatement(pos, jsdoc, modifiers)
+      }
+    case 'function':
+      return FunctionDeclaration(pos, jsdoc, modifiers)
+    case 'class':
+      return ClassDeclaration(pos, jsdoc, modifiers)
+    case 'interface':
+      return InterfaceDeclaration(pos, jsdoc, modifiers)
+    case 'type':
+      return TypeAliasDeclaration(pos, jsdoc, modifiers)
+    case 'enum':
+      return EnumDeclaration(pos, jsdoc, modifiers)
+    case 'global', 'module', 'namespace':
+      return ModuleDeclaration(pos, jsdoc, modifiers)
+    case 'import':
+      return ImportDeclarationOrImportEqualsDeclaration(pos, jsdoc, modifiers)
+    case 'export':
+      next()
+      switch {
+        case 'default', '=':
+          return ExportAssignment(pos, jsdoc, modifiers)
+        case 'as':
+          return NamespaceExportDeclaration(pos, jsdoc, modifiers)
+        default:
+          return ExportDeclaration(pos, jsdoc, modifiers)
+      }
+  }
+  if var(modifiers) != null {
+    // We reached this point because we encountered decorators and/or modifiers and assumed a declaration
+    // would follow. For recovery and error reporting purposes, return an incomplete declaration.
+    error@pos Declaration_expected
+    => MissingDeclaration(modifiers)
+  }
+  panic "Unhandled case in parseDeclarationWorker"
+}
+
+rule VariableStatement [cat=declaration, ts=variable_declaration, spec="'var' (commaSep1(VariableDeclarator) Semicolon | ';')"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  declarationList := VariableDeclarationList(false)
+  ;
+  => VariableStatement(modifiers, declarationList) [jsdoc, checkJS]
+}
+
+rule ArrayBindingPattern [pos, cat=declaration, ts=array_pattern, spec="'[' ((ValueIdentifier | MemberExpression | SubscriptExpression | MemberAssignmentPattern | ParenthesizedExpression | Pattern)? ',')* (ValueIdentifier | MemberExpression | SubscriptExpression | MemberAssignmentPattern | ParenthesizedExpression | Pattern)? ']'"] -> Node {
+  '['
+  var elements: NodeList
+  withFlags(clear=NodeFlags.DisallowInContext) {
+    elements = delimited<ArrayBindingElements, ArrayBindingElement>
+  }
+  ']'
+  => BindingPattern(%ArrayBindingPattern, elements)
+}
+
+rule ArrayBindingElement [pos, cat=declaration] -> Node {
+  var dotDotDotToken: Node
+  var name: Node
+  var initializer: Expression
+  if !',' {
+    // These are all null for a missing element
+    dotDotDotToken = '...'?token
+    name = IdentifierOrPattern()
+    initializer = Initializer()
+  }
+  => BindingElement(dotDotDotToken, null, name, initializer)
+}
+
+rule ObjectBindingPattern [pos, cat=declaration, ts=object_pattern, spec="'{' commaSepTrail(PairPattern | RestPattern | '...' PropertyName ':' (ValueIdentifier | Pattern) | ObjectAssignmentPattern | ValueIdentifier) '}'"] -> Node {
+  '{'
+  var elements: NodeList
+  withFlags(clear=NodeFlags.DisallowInContext) {
+    elements = delimited<ObjectBindingElements, ObjectBindingElement>
+  }
+  '}'
+  => BindingPattern(%ObjectBindingPattern, elements)
+}
+
+rule ObjectBindingElement [pos, cat=declaration] -> Node {
+  dotDotDotToken := '...'?token
+  var tokenIsIdentifier: bool = @isBindingIdentifier()
+  propertyName := PropertyName()
+  var name: Node
+  if var(tokenIsIdentifier) && !':' {
+    name = propertyName
+    propertyName = null
+  } else {
+    ':'
+    name = IdentifierOrPattern()
+  }
+  initializer := Initializer()
+  => BindingElement(dotDotDotToken, propertyName, name, initializer)
+}
+
+rule Initializer [cat=helper] -> Expression {
+  if opt('=') {
+    return AssignmentExpressionOrHigher()
+  }
+  return null
+}
+
+rule TypeAnnotation [cat=type, ts=type_annotation] -> TypeNode {
+  if opt(':') {
+    return Type()
+  }
+  return null
+}
+
+rule InterfaceDeclaration [cat=declaration, ts=interface_declaration, spec="'interface' name:TypeIdentifier type_parameters:TypeParameters? ExtendsTypeClause? body:ObjectType"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  'interface'
+  name := Identifier()
+  typeParameters := TypeParameters()
+  heritageClauses := HeritageClauses(true)
+  members := ObjectTypeMembers()
+  => InterfaceDeclaration(
+    modifiers,
+    name,
+    typeParameters,
+    heritageClauses,
+    members
+  ) [jsdoc, checkJS]
+}
+
+rule TypeAliasDeclaration [cat=declaration, ts=type_alias_declaration, spec="'type' name:TypeIdentifier type_parameters:TypeParameters? '=' value:Type Semicolon"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  'type'
+  if @hasLineBreak {
+    error Line_break_not_permitted_here
+  }
+  name := Identifier()
+  typeParameters := TypeParameters()
+  '='
+  var typeNode: TypeNode
+  if %IntrinsicKeyword && lookAhead(nextIsNotDot) {
+    typeNode = KeywordTypeNode()
+  } else {
+    typeNode = Type()
+  }
+  ;
+  => TypeAliasDeclaration(modifiers, name, typeParameters, typeNode) [jsdoc, checkJS]
+}
+
+// In an ambient declaration, the grammar only allows integer literals as initializers.
+// In a non-ambient declaration, the grammar allows uninitialized members only in a
+// ConstantEnumMemberSection, which starts at the beginning of an enum declaration
+// or any time an integer literal initializer is encountered.
+rule EnumMember [pos, jsdoc, cat=declaration, ts=enum_assignment, spec="name:(PropertyIdentifier | PrivateIdentifier | StringLiteral | NumericLiteral | ComputedPropertyName) '=' value:Expression"] -> Node {
+  name := PropertyName()
+  initializer := Initializer() [ctx: NodeFlags.DisallowInContext = false]
+  => EnumMember(name, initializer)
+}
+
+rule EnumDeclaration [cat=declaration, ts=enum_declaration, spec="'const'? 'enum' name:Identifier body:EnumBody"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  var saveHasAwaitIdentifier: bool = @hasAwaitId
+  'enum'
+  name := Identifier()
+  var members: NodeList
+  if fn(@parseExpected, %OpenBraceToken) {
+    withFlags(clear=NodeFlags.YieldContext | NodeFlags.AwaitContext) {
+      members = delimited<EnumMembers, EnumMember>
+    }
+    '}'
+  } else {
+    members = call @createMissingList()
+  }
+  result := => EnumDeclaration(modifiers, name, members) [jsdoc, checkJS, noreturn]
+  @hasAwaitId = saveHasAwaitIdentifier
+  return result
+}
+
+rule ModuleBlock [pos, cat=declaration] -> Node {
+  var statements: NodeList
+  if fn(@parseExpected, %OpenBraceToken) {
+    statements = list<BlockStatements, Statement>
+    '}'
+  } else {
+    statements = call @createMissingList()
+  }
+  => ModuleBlock(statements)
+}
+
+rule ModuleReference [cat=declaration] -> Node {
+  if 'require' && lookAhead(nextTokenIsOpenParen) {
+    return ExternalModuleReference()
+  }
+  return EntityName(false, false, null)
+}
+
+rule ModuleSpecifier [cat=declaration] -> Expression {
+  if %StringLiteral {
+    return LiteralExpression()
+  }
+  // We allow arbitrary expressions here, even though the grammar only allows string
+  // literals. We check to ensure that it is only a string literal later in the grammar
+  // check pass.
+  return Expression()
+}
+
+// NameSpaceImport:
+//  * as ImportedBinding
+rule NamespaceImport [pos, cat=declaration, ts=namespace_import] -> Node =
+  '*' 'as' name:Identifier => NamespaceImport(name)
+
+rule NamedImports [pos, cat=declaration, ts=named_imports] -> Node {
+  // NamedImports:
+  //  { }
+  //  { ImportsList }
+  //  { ImportsList, }
+  imports := bracketed<ImportOrExportSpecifiers, ImportSpecifier, '{', '}'>
+  => NamedImports(imports)
+}
+
+rule NamespaceExport [cat=declaration, ts=namespace_export] (pos: int) -> Node {
+  (exportName, _) := ModuleExportName(false)
+  => NamespaceExport(exportName)
+}
+
+rule NamedExports [pos, cat=declaration, ts=export_clause] -> Node {
+  // NamedExports:
+  //  { }
+  //  { ExportsList }
+  //  { ExportsList, }
+  exports := bracketed<ImportOrExportSpecifiers, ExportSpecifier, '{', '}'>
+  => NamedExports(exports)
+}
+
+rule ClassStaticBlockDeclaration [cat=declaration, ts=class_static_block] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  token('static')
+  body := ClassStaticBlockBody()
+  => ClassStaticBlockDeclaration(modifiers, body) [jsdoc]
+}
+
+rule Decorator [pos, cat=declaration, ts=decorator] -> Node {
+  '@'
+  expression := DecoratorExpression() [ctx: NodeFlags.DecoratorContext = true]
+  => Decorator(expression)
+}
+
+rule ClassDeclaration [cat=declaration, spec="Decorator* 'class' name:TypeIdentifier? type_parameters:TypeParameters? ClassHeritage? body:ClassBody AutomaticSemicolon?"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  return ClassDeclarationOrExpression(pos, jsdoc, modifiers, %ClassDeclaration)
+}
+
+rule ClassExpression [cat=expression, spec="Decorator* 'class' name:TypeIdentifier? type_parameters:TypeParameters? ClassHeritage? body:ClassBody"] -> Node {
+  return ClassDeclarationOrExpression(@pos, @jsdoc, null, %ClassExpression)
+}
+
+rule NameOfClassDeclarationOrExpression [cat=helper] -> Node {
+  // implements is a future reserved word so
+  // 'class implements' might mean either
+  // - class expression with omitted name, 'implements' starts heritage clause
+  // - class with name 'implements'
+  // 'isImplementsClause' helps to disambiguate between these two cases
+  if isBindingIdentifier() && !isImplementsClause() {
+    var id: Node
+    saveAwait {
+      id = @createIdentifier(@isBindingIdentifier())
+    }
+    return id
+  }
+  return null
+}
+
+rule HeritageClauses [cat=declaration, spec="ExtendsClause ImplementsClause? | ImplementsClause"] (isInterface: bool) -> NodeList {
+  // ClassTail[Yield,Await] : (Modified) See 14.5
+  //      ClassHeritage[?Yield,?Await]opt { ClassBody[?Yield,?Await]opt }
+  if isHeritageClause() {
+    return @parseList(Context.HeritageClauses, () => HeritageClause(isInterface))
+  }
+  return null
+}
+
+rule HeritageClause [pos, cat=declaration] (isInterface: bool) -> Node {
+  kind := @token
+  next()
+  var parseElement: () -> Node = &parseExpressionWithTypeArguments
+  if fn(isTypeHeritageClause, isInterface, kind) {
+    parseElement = &parseTypeHeritageClauseElement
+  }
+  types := @parseDelimitedList(Context.HeritageClauseElement, parseElement)
+  => HeritageClause(kind, types) [checkJS]
+}
+
+rule TypeHeritageClauseElement [pos, cat=declaration] -> HeritageClauseElement {
+  exprNode := ExpressionWithTypeArguments()
+  var expressionWithTypeArguments: ExpressionWithTypeArguments = exprNode.AsExpressionWithTypeArguments()
+  if !fn(isValidHeritageTypeReferenceExpression, expressionWithTypeArguments.Expression) {
+    return expressionWithTypeArguments.AsNode()
+  }
+  typeName := @convertEntityNameExpressionToEntityName(expressionWithTypeArguments.Expression)
+  => TypeReferenceNode(typeName, expressionWithTypeArguments.TypeArguments)
+}
+
+rule ExpressionWithTypeArguments [pos, cat=declaration] -> Node {
+  expression := LeftHandSideExpressionOrHigher()
+  if fn(isExpressionWithTypeArguments, expression) {
+    return expression
+  }
+  typeArguments := TypeArguments()
+  => ExpressionWithTypeArguments(expression, typeArguments)
+}
+
+rule ClassStaticBlockBody [cat=declaration] -> Node {
+  var body: Node
+  withFlags(YieldContext=false, AwaitContext=true) {
+    body = Block(false, null)
+  }
+  return body
+}
+
+rule TryParseConstructorDeclaration [jsdoc, cat=declaration] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  mark state
+  if 'constructor' ||
+      (
+        %StringLiteral && fn(@scanner.TokenValue) == "constructor" &&
+        lookAhead(nextTokenIsOpenParen)
+      ) {
+    next()
+    typeParameters := TypeParameters()
+    parameters := Parameters(ParseFlags.None)
+    returnType := ReturnType(%ColonToken, false)
+    body := FunctionBlockOrSemicolon(ParseFlags.None, Diagnostic.X_or_expected)
+    => ConstructorDeclaration(
+      modifiers,
+      typeParameters,
+      parameters,
+      returnType,
+      null,
+      body
+    ) [checkJS]
+  }
+  rewind state
+  return null
+}
+
+rule PropertyOrMethodDeclaration [cat=declaration] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  asteriskToken := '*'?token
+  name := PropertyName()
+  // Note: this is not legal as per the grammar. But we allow it in the parser and
+  // report an error in the grammar checker.
+  questionToken := '?'?token
+  if var(asteriskToken) != null || ('(' | '<') {
+    return MethodDeclaration(
+      pos,
+      jsdoc,
+      modifiers,
+      asteriskToken,
+      name,
+      questionToken,
+      Diagnostic.X_or_expected
+    )
+  }
+  return PropertyDeclaration(pos, jsdoc, modifiers, name, questionToken)
+}
+
+rule MethodDeclaration [jsdoc, cat=declaration, spec="Decorator* MemberModifier* 'async' '*'? name:PropertyName '?'? CallSignature (body:AsyncStatementBlock | (';' | FuncSigAsi)?) | Decorator* MemberModifier* ('get' | 'set' | '*')? '*'? name:PropertyName '?'? CallSignature (body:SyncStatementBlock | (';' | FuncSigAsi)?)"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList,
+  asteriskToken: Node,
+  name: Node,
+  questionToken: Node,
+  diagnosticMessage: DiagnosticMessage
+) -> Node {
+  var signatureFlags: ParseFlags = (asteriskToken != null ? ParseFlags.Yield : ParseFlags.None) |
+      (modifierListHasAsync(modifiers) ? ParseFlags.Await : ParseFlags.None)
+  typeParameters := TypeParameters()
+  parameters := Parameters(signatureFlags)
+  typeNode := ReturnType(%ColonToken, false)
+  body := FunctionBlockOrSemicolon(signatureFlags, diagnosticMessage)
+  => MethodDeclaration(
+    modifiers,
+    asteriskToken,
+    name,
+    questionToken,
+    typeParameters,
+    parameters,
+    typeNode,
+    null,
+    body
+  ) [checkJS]
+}
+
+rule PropertyDeclaration [jsdoc, cat=declaration, spec="Decorator* MemberModifier* name:PropertyName ('?' | '!')? type:TypeAnnotation? ('=' value:Expression)? Semicolon?"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList,
+  name: Node,
+  questionToken: Node
+) -> Node {
+  var postfixToken: Node = questionToken
+  if var(postfixToken) == null && @noLineBreak {
+    postfixToken = '!'?token
+  }
+  typeNode := TypeAnnotation()
+  initializer := Initializer() [ctx: NodeFlags.YieldContext|NodeFlags.AwaitContext|NodeFlags.DisallowInContext = false]
+  @parseSemicolonAfterPropertyName(name, typeNode, initializer)
+  => PropertyDeclaration(modifiers, name, postfixToken, typeNode, initializer) [checkJS]
+}
+
+rule ModuleDeclaration [cat=declaration, spec="('module' | 'namespace') name:(StringLiteral | Identifier | ReservedIdentifier | NestedIdentifier) ImportAttributes? (body:Block | ';' | FuncSigAsi) | 'global' body:Block"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Statement {
+  var keyword: Kind = %ModuleKeyword
+  if 'global' {
+    // global augmentation
+    return AmbientExternalModuleDeclaration(pos, jsdoc, modifiers)
+  } else if opt('namespace') {
+    keyword = %NamespaceKeyword
+  } else {
+    'module'
+    if %StringLiteral {
+      return AmbientExternalModuleDeclaration(pos, jsdoc, modifiers)
+    }
+  }
+  return ModuleOrNamespaceDeclaration(pos, jsdoc, modifiers, false, keyword)
+}
+
+rule AmbientExternalModuleDeclaration [jsdoc, cat=declaration] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  var name: Node
+  var keyword: Kind = %ModuleKeyword
+  var result: Node
+  saveAwait {
+    if 'global' {
+      // parse 'global' as name of global scope augmentation
+      name = Identifier()
+      keyword = %GlobalKeyword
+    } else {
+      // parse string literal
+      name = LiteralExpression()
+    }
+    var attributes: TypeLiteralNode
+    if var(keyword) == %ModuleKeyword && opt('with') {
+      attributes = TypeLiteral()
+    }
+    var body: Node
+    if '{' {
+      body = ModuleBlock()
+    } else {
+      ;
+    }
+    result = => ModuleDeclaration(modifiers, keyword, name, attributes, body) [noreturn]
+  }
+  return result
+}
+
+rule ImportEqualsDeclaration [jsdoc, cat=declaration] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList,
+  identifier: Node,
+  isTypeOnly: bool
+) -> Node =
+  '=' moduleReference:ModuleReference semicolon
+  => ImportEqualsDeclaration(modifiers, isTypeOnly, identifier, moduleReference)
+
+rule ExternalModuleReference [cat=declaration] -> Node {
+  var result: Node
+  saveAwait {
+    pos := @pos
+    'require'
+    '('
+    expression := ModuleSpecifier()
+    ')'
+    result = => ExternalModuleReference(expression) [noreturn]
+  }
+  return result
+}
+
+rule TryParseImportClause [cat=declaration] (
+  identifier: Node,
+  pos: int,
+  phaseModifier: Kind,
+  skipJSDocLeadingAsterisks: bool
+) -> Node {
+  // ImportDeclaration:
+  //  import ImportClause from ModuleSpecifier ;
+  //  import ModuleSpecifier;
+  if var(identifier) != null || ('*' | '{') {
+    importClause := ImportClause(identifier, pos, phaseModifier, skipJSDocLeadingAsterisks)
+    'from'
+    return importClause
+  }
+  if var(phaseModifier) == %DeferKeyword || var(phaseModifier) == %SourceKeyword {
+    => ImportClause(phaseModifier, null, null)
+  }
+  return null
+}
+
+rule ImportClause [cat=declaration, spec="NamespaceImport | NamedImports | (Identifier | ReservedIdentifier | PrimitiveIdentifier) (',' (NamespaceImport | NamedImports))?"] (
+  identifier: Node,
+  pos: int,
+  phaseModifier: Kind,
+  skipJSDocLeadingAsterisks: bool
+) -> Node {
+  // ImportClause:
+  //  ImportedDefaultBinding
+  //  NameSpaceImport
+  //  NamedImports
+  //  ImportedDefaultBinding, NameSpaceImport
+  //  ImportedDefaultBinding, NamedImports
+  // If there was no default import or if there is comma token after default import
+  // parse namespace or named imports
+  var namedBindings: Node
+  var result: Node
+  saveAwait {
+    if var(identifier) == null || opt(',') {
+      if var(skipJSDocLeadingAsterisks) {
+        @scanner.SetSkipJSDocLeadingAsterisks(true)
+      }
+      if '*' {
+        namedBindings = NamespaceImport()
+      } else {
+        namedBindings = NamedImports()
+      }
+      if var(skipJSDocLeadingAsterisks) {
+        @scanner.SetSkipJSDocLeadingAsterisks(false)
+      }
+    }
+    result = => ImportClause(phaseModifier, identifier, namedBindings) [noreturn]
+  }
+  return result
+}
+
+rule ImportSpecifier [pos, cat=declaration, spec="'type'? name:(Identifier | ReservedIdentifier | StringLiteral) ('as' alias:(Identifier | ReservedIdentifier))?"] -> Node {
+  (isTypeOnly, propertyName, name) := ImportOrExportSpecifier(%ImportSpecifier)
+  var identifierName: Node
+  if kind(name) == %Identifier {
+    identifierName = name
+  } else {
+    @parseErrorAtRange(@skipRangeTrivia(name.Loc), Diagnostic.Identifier_expected)
+    identifierName = @newIdentifier("")
+    finish(identifierName, name.Pos())
+  }
+  => ImportSpecifier(isTypeOnly, propertyName, identifierName) [checkJS]
+}
+
+rule TryParseImportAttributes [cat=declaration] -> Node {
+  if 'with' || ('assert' && @noLineBreak) {
+    if 'assert' {
+      error Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert
+    }
+    return ImportAttributes(@token, false)
+  }
+  return null
+}
+
+rule ExportAssignment [jsdoc, cat=declaration] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  var isExportEquals: bool = false
+  var expression: Expression
+  withFlags(set=NodeFlags.AwaitContext) {
+    saveAwait {
+      if opt('=') {
+        isExportEquals = true
+      } else {
+        'default'
+      }
+      expression = AssignmentExpressionOrHigher()
+      ;
+    }
+  }
+  => ExportAssignment(modifiers, isExportEquals, null, expression) [checkJS]
+}
+
+rule NamespaceExportDeclaration [jsdoc, cat=declaration] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  'as'
+  'namespace'
+  var name: Node
+  saveAwait {
+    name = Identifier()
+  }
+  ;
+  // NamespaceExportDeclaration nodes cannot have decorators or modifiers, we attach them here so we can report them in the grammar checker
+  => NamespaceExportDeclaration(modifiers, name)
+}
+
+rule ExportDeclaration [jsdoc, cat=declaration, spec="'export' 'type'? ('*' ('as' (Identifier | ReservedIdentifier | StringLiteral))? 'from' source:StringLiteral ImportAttributes? | ExportClause ('from' source:StringLiteral ImportAttributes?)?) Semicolon | Decorator* 'export' 'default' (Declaration | Expression Semicolon) | 'export' '=' Expression Semicolon | 'export' 'as' 'namespace' Identifier Semicolon | 'export' ImportStatement | Decorator* 'export' Declaration"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Node {
+  var exportClause: Node
+  var moduleSpecifier: Expression
+  var attributes: Node
+  var isTypeOnly: bool
+  withFlags(set=NodeFlags.AwaitContext) {
+    saveAwait {
+      isTypeOnly = 'type'?
+      namespaceExportPos := @pos
+      if opt('*') {
+        if opt('as') {
+          exportClause = NamespaceExport(namespaceExportPos)
+        }
+        'from'
+        moduleSpecifier = ModuleSpecifier()
+      } else {
+        exportClause = NamedExports()
+        // It is not uncommon to accidentally omit the 'from' keyword. Additionally, in editing scenarios,
+        // the 'from' keyword can be parsed as a named export when the export clause is unterminated (i.e. `export { from "moduleName";`)
+        // If we don't have a 'from' keyword, see if we have a string literal such that ASI won't take effect.
+        if 'from' || (%StringLiteral && @noLineBreak) {
+          'from'
+          moduleSpecifier = ModuleSpecifier()
+        }
+      }
+      if var(moduleSpecifier) != null && ('with' | 'assert') && @noLineBreak {
+        if 'assert' {
+          error Import_assertions_have_been_replaced_by_import_attributes_Use_with_instead_of_assert
+        }
+        attributes = ImportAttributes(@token, false)
+      }
+      ;
+    }
+  }
+  => ExportDeclaration(modifiers, isTypeOnly, exportClause, moduleSpecifier, attributes) [checkJS]
+}
+
+rule ExportSpecifier [pos, jsdoc, cat=declaration, spec="'type'? name:(Identifier | ReservedIdentifier | StringLiteral) ('as' alias:(Identifier | ReservedIdentifier | StringLiteral))?"] -> Node {
+  (isTypeOnly, propertyName, name) := ImportOrExportSpecifier(%ExportSpecifier)
+  => ExportSpecifier(isTypeOnly, propertyName, name) [checkJS]
+}
+
+rule ModifiersEx (
+  allowDecorators: bool,
+  permitConstAsModifier: bool,
+  stopOnStartOfClassStaticBlock: bool
+) -> ModifierList {
+  // Decorators should be contiguous in a list of modifiers but can potentially appear in two places (i.e., `[...leadingDecorators, ...leadingModifiers, ...trailingDecorators, ...trailingModifiers]`).
+  // The leading modifiers *should* only contain `export` and `default` when trailingDecorators are present, but we'll handle errors for any other leading modifiers in the checker.
+  // It is illegal to have both leadingDecorators and trailingDecorators, but we will report that as a grammar check in the checker.
+  var hasLeadingModifier: bool
+  var hasTrailingDecorator: bool
+  var hasTrailingModifier: bool
+  var hasStaticModifier: bool
+  // parse leading decorators
+  pos := @pos
+  var list: Node[] = newList(0, 16)
+  loop {
+    if var(allowDecorators) && '@' && !var(hasTrailingModifier) {
+      decorator := parseDecorator()
+      list = append(list, decorator)
+      if var(hasLeadingModifier) {
+        hasTrailingDecorator = true
+      }
+    } else {
+      modifier := tryParseModifier(
+        hasStaticModifier,
+        permitConstAsModifier,
+        stopOnStartOfClassStaticBlock
+      )
+      if var(modifier) == null {
+        break
+      }
+      if kind(modifier) == 'static' {
+        hasStaticModifier = true
+      }
+      list = append(list, modifier)
+      if var(hasTrailingDecorator) {
+        hasTrailingModifier = true
+      } else {
+        hasLeadingModifier = true
+      }
+    }
+  }
+  if var(len(list)) != 0 {
+    return @newModifierList(textRange(pos, @pos), cloneList(list))
+  }
+  return null
+}
+
+rule ResolutionMode (mode: string, pos: int, end: int) -> ResolutionMode {
+  if var(mode) == "import" {
+    return ModuleKind.ESNext
+  }
+  if var(mode) == "require" {
+    return ModuleKind.CommonJS
+  }
+  error@span(pos, end) X_resolution_mode_should_be_either_require_or_import
+  return ModuleKind.None
+}
+
+// Entry point for declarations that may carry leading decorators or modifiers
+// (`export`, `declare`, `abstract`, `async`, `const enum`, etc.). When `declare`
+// is present, the body is parsed with NodeFlags.Ambient set.
+rule Declaration [pos, jsdoc, spec="FunctionDeclaration | FunctionSignature | ClassDeclaration | AbstractClassDeclaration | InterfaceDeclaration | TypeAliasDeclaration | EnumDeclaration | ModuleDeclaration | AmbientDeclaration | LexicalDeclaration | UsingDeclaration | VariableDeclaration"] -> Statement {
+  modifiers := parseModifiersEx(true, false, false)
+  var isAmbient: bool = modifiers != null && some(modifiers.Nodes, isDeclareModifier)
+  if var(isAmbient) {
+    for m in modifiers.Nodes {
+      m.Flags |= NodeFlags.Ambient
+    }
+    var result: Statement
+    withFlags(set=NodeFlags.Ambient) {
+      result = parseDeclarationWorker(pos, jsdoc, modifiers)
+    }
+    return result
+  } else {
+    return parseDeclarationWorker(pos, jsdoc, modifiers)
+  }
+}
+
+rule FunctionDeclaration [spec="'async' 'function' '*'? name:ValueIdentifier? CallSignature body:AsyncStatementBlock AutomaticSemicolon? | 'function' '*'? name:ValueIdentifier? CallSignature body:SyncStatementBlock AutomaticSemicolon?"] (pos: int, jsdoc: JSDocInfo, modifiers: ModifierList) -> Node {
+  'function'
+  asteriskToken := '*'?token
+  // We don't parse the name here in await context, instead we will report a grammar error in the checker.
+  var name: Node
+  if var(modifiers) == null || var(modifiers.ModifierFlags&ModifierFlags.Default) == 0 ||
+      isBindingIdentifier() {
+    name = parseBindingIdentifier()
+  }
+  var signatureFlags: ParseFlags = (asteriskToken != null ? ParseFlags.Yield : ParseFlags.None) |
+      (
+        modifiers != null &&
+        modifiers.ModifierFlags&ModifierFlags.Async != 0 ? ParseFlags.Await : ParseFlags.None
+      )
+  typeParameters := parseTypeParameters()
+  var parameters: NodeList
+  var returnType: TypeNode
+  var body: Node
+  withFlags {
+    if var(modifiers) != null && var(modifiers.ModifierFlags&ModifierFlags.Export) != 0 {
+      @setContextFlags(NodeFlags.AwaitContext, true)
+    }
+    parameters = parseParameters(signatureFlags)
+    returnType = parseReturnType(%ColonToken, false)
+    body = parseFunctionBlockOrSemicolon(signatureFlags, Diagnostic.X_or_expected)
+  }
+  => FunctionDeclaration(
+    modifiers,
+    asteriskToken,
+    name,
+    typeParameters,
+    parameters,
+    returnType,
+    null,
+    body
+  ) [jsdoc, checkJS]
+}
+
+rule ClassDeclarationOrExpression (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList,
+  kind: Kind
+) -> Node {
+  var saveHasAwaitIdentifier: bool = @hasAwaitId
+  var name: Node
+  var typeParameters: NodeList
+  var heritageClauses: NodeList
+  var members: NodeList
+  withFlags {
+    'class'
+    // We don't parse the name here in await context, instead we will report a grammar error in the checker.
+    name = parseNameOfClassDeclarationOrExpression()
+    typeParameters = parseTypeParameters()
+    if var(modifiers) != null && var(@parsingContexts&(1<<Context.SourceElements)) != 0 &&
+        var(@parsingContexts&((1<<Context.BlockStatements)|(1<<Context.SwitchClauseStatements))) == 0 &&
+        fn(some, modifiers.Nodes, isExportModifier) {
+      @setContextFlags(NodeFlags.AwaitContext, true)
+    }
+    heritageClauses = parseHeritageClauses(false)
+    if expect('{') {
+      // ClassTail[Yield,Await] : (Modified) See 14.5
+      //      ClassHeritage[?Yield,?Await]opt { ClassBody[?Yield,?Await]opt }
+      members = list<ClassMembers, ClassElement>
+      '}'
+    } else {
+      members = @createMissingList()
+    }
+  }
+  var result: Node
+  if var(modifiers) != null && var(modifiersToFlags(modifiers.Nodes)&ModifierFlags.Ambient) != 0 {
+    @hasAwaitId = saveHasAwaitIdentifier
+  }
+  if var(kind) == %ClassDeclaration {
+    result = => ClassDeclaration(
+      modifiers,
+      name,
+      typeParameters,
+      heritageClauses,
+      members
+    ) [nofinish]
+  } else {
+    result = => ClassExpression(
+      modifiers,
+      name,
+      typeParameters,
+      heritageClauses,
+      members
+    ) [nofinish]
+  }
+  finish(result)
+  @withJSDoc(result, jsdoc)
+  if var(result.Flags&NodeFlags.JavaScriptFile) != 0 {
+    @checkJSSyntax(result)
+    if var(heritageClauses) != null {
+      for clause in heritageClauses.Nodes {
+        if var(clause.AsHeritageClause().Token) == %ExtendsKeyword {
+          for expr in clause.AsHeritageClause().Types.Nodes {
+            @checkJSSyntax(expr)
+          }
+        }
+      }
+    }
+  }
+  return result
+}
+
+rule ClassElement [pos, jsdoc] -> Node {
+  if ';' {
+    next()
+    => SemicolonClassElement() [jsdoc]
+  }
+  modifiers := parseModifiersEx(true, true, true)
+  if 'static' && lookAhead(nextTokenIsOpenBrace) {
+    return parseClassStaticBlockDeclaration(pos, jsdoc, modifiers)
+  }
+  if parseContextualModifier(%GetKeyword) {
+    return AccessorDeclaration(pos, jsdoc, modifiers, %GetAccessor, ParseFlags.None)
+  }
+  if parseContextualModifier(%SetKeyword) {
+    return AccessorDeclaration(pos, jsdoc, modifiers, %SetAccessor, ParseFlags.None)
+  }
+  if 'constructor' | %StringLiteral {
+    constructorDeclaration := tryParseConstructorDeclaration(pos, jsdoc, modifiers)
+    if var(constructorDeclaration) != null {
+      return constructorDeclaration
+    }
+  }
+  if isIndexSignature() {
+    return @checkJSSyntax(@parseIndexSignatureDeclaration(pos, jsdoc, modifiers))
+  }
+  // It is very important that we check this *after* checking indexers because
+  // the [ token can start an index signature or a computed property name
+  if fn(tokenIsIdentifierOrKeyword, @token) ||
+      (%StringLiteral | %NumericLiteral | %BigIntLiteral | '*' | '[') {
+    var isAmbient: bool = modifiers != null && some(modifiers.Nodes, isDeclareModifier)
+    if var(isAmbient) {
+      for m in modifiers.Nodes {
+        m.Flags |= NodeFlags.Ambient
+      }
+      var result: Node
+      withFlags(set=NodeFlags.Ambient) {
+        result = parsePropertyOrMethodDeclaration(pos, jsdoc, modifiers)
+      }
+      return result
+    } else {
+      return parsePropertyOrMethodDeclaration(pos, jsdoc, modifiers)
+    }
+  }
+  if var(modifiers) != null {
+    // treat this as a property declaration with a missing name.
+    error@pos Declaration_expected
+    name := @createMissingIdentifier()
+    return parsePropertyDeclaration(pos, jsdoc, modifiers, name, null)
+  }
+  // 'isClassMemberStart' should have hinted not to attempt parsing.
+  panic "Should not have attempted to parse class member declaration."
+}
+
+rule SemicolonAfterPropertyName (name: Node, typeNode: TypeNode, initializer: Expression) {
+  if '@' && @noLineBreak {
+    error Decorators_must_precede_the_name_and_all_keywords_of_property_declarations
+    return
+  }
+  if '(' {
+    error Cannot_start_a_function_call_in_a_type_annotation
+    next()
+    return
+  }
+  if var(typeNode) != null && !canParseSemicolon() {
+    if var(initializer) != null {
+      error X_0_expected(tokenToString(%SemicolonToken))
+    } else {
+      error Expected_for_property_initializer
+    }
+    return
+  }
+  if tryParseSemicolon() {
+    return
+  }
+  if var(initializer) != null {
+    error X_0_expected(tokenToString(%SemicolonToken))
+    return
+  }
+  @parseErrorForMissingSemicolonAfter(name)
+}
+
+rule ModuleOrNamespaceDeclaration (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList,
+  nested: bool,
+  keyword: Kind
+) -> Node {
+  var result: Node
+  saveAwait {
+    var name: Node
+    if var(nested) {
+      name = parseIdentifierName()
+    } else {
+      name = parseIdentifier()
+    }
+    var body: Node
+    if opt('.') {
+      implicitExport := => Modifier(%ExportKeyword) [nofinish]
+      implicitExport.Loc = textRange(@pos, @pos)
+      implicitExport.Flags = NodeFlags.Reparsed
+      implicitModifiers := @newModifierList(
+        implicitExport.Loc,
+        singleList(implicitExport)
+      )
+      body = parseModuleOrNamespaceDeclaration(@pos, 0, implicitModifiers, true, keyword)
+    } else {
+      body = parseModuleBlock()
+    }
+    result = => ModuleDeclaration(modifiers, keyword, name, null, body) [jsdoc, checkJS]
+  }
+  return result
+}
+
+rule ImportDeclarationOrImportEqualsDeclaration [spec="'import' ('type' | 'defer' | 'source')? (ImportClause 'from' source:StringLiteral ImportAttributes? | source:StringLiteral ImportAttributes? | ImportRequireClause) Semicolon?"] (
+  pos: int,
+  jsdoc: JSDocInfo,
+  modifiers: ModifierList
+) -> Statement {
+  'import'
+  afterImportPos := @pos
+  // We don't parse the identifier here in await context, instead we will report a grammar error in the checker.
+  var saveHasAwaitIdentifier: bool = @hasAwaitId
+  phaseModifierCandidate := @currentImportPhaseModifier()
+  var identifier: Node
+  if isIdentifier() {
+    identifier = parseIdentifier()
+  }
+  var phaseModifier: Kind = %Unknown
+  if var(identifier) != null && var(identifier.Text()) == "type" &&
+      (!'from' || (isIdentifier() && lookAhead(nextTokenIsFromKeywordOrEqualsToken))) &&
+      (isIdentifier() || tokenAfterImportDefinitelyProducesImportDeclaration()) {
+    phaseModifier = %TypeKeyword
+    identifier = null
+    if isIdentifier() {
+      identifier = parseIdentifier()
+    }
+  } else if var(identifier) != null && var(phaseModifierCandidate) != %Unknown &&
+      shouldParseImportPhaseModifier() {
+    phaseModifier = phaseModifierCandidate
+    identifier = null
+    if isIdentifier() {
+      identifier = parseIdentifier()
+    }
+  }
+  if var(identifier) != null && tokenAfterImportedIdentifierAllowsImportEqualsDeclaration() &&
+      var(phaseModifier) != %DeferKeyword && var(phaseModifier) != %SourceKeyword {
+    importEquals := @checkJSSyntax(@parseImportEqualsDeclaration(pos, jsdoc, modifiers, identifier, phaseModifier == %TypeKeyword))
+    @hasAwaitId = saveHasAwaitIdentifier
+    return importEquals
+  }
+  importClause := tryParseImportClause(identifier, afterImportPos, phaseModifier, false)
+  @hasAwaitId = saveHasAwaitIdentifier
+  moduleSpecifier := parseModuleSpecifier()
+  attributes := tryParseImportAttributes()
+  ;
+  => ImportDeclaration(modifiers, importClause, moduleSpecifier, attributes) [jsdoc, checkJS]
+}
+
+rule CurrentImportPhaseModifier -> Kind {
+  if var(@tokenText) == "defer" {
+    return %DeferKeyword
+  }
+  if var(@tokenText) == "source" {
+    return %SourceKeyword
+  }
+  return %Unknown
+}
+
+rule ImportOrExportSpecifier (kind: Kind) -> (isTypeOnly: bool, propertyName: Node, name: Node) {
+  // ImportSpecifier:
+  //   BindingIdentifier
+  //   ModuleExportName as BindingIdentifier
+  // ExportSpecifier:
+  //   ModuleExportName
+  //   ModuleExportName as ModuleExportName
+  var canParseAsKeyword: bool = true
+  var disallowKeywords: bool = kind == %ImportSpecifier
+  var nameOk: bool
+  (name, nameOk) = ModuleExportName(disallowKeywords)
+  if kind(name) == %Identifier && var(name.Text()) == "type" {
+    // If the first token of an import specifier is 'type', there are a lot of possibilities,
+    // especially if we see 'as' afterwards:
+    //
+    // import { type } from "mod";          - isTypeOnly: false,   name: type
+    // import { type as } from "mod";       - isTypeOnly: true,    name: as
+    // import { type as as } from "mod";    - isTypeOnly: false,   name: as,    propertyName: type
+    // import { type as as as } from "mod"; - isTypeOnly: true,    name: as,    propertyName: as
+    if 'as' {
+      // { type as ...? }
+      firstAs := parseIdentifierName()
+      if 'as' {
+        // { type as as ...? }
+        secondAs := parseIdentifierName()
+        if canParseModuleExportName() {
+          // { type as as something }
+          // { type as as "something" }
+          isTypeOnly = true
+          propertyName = firstAs
+          (name, nameOk) = ModuleExportName(disallowKeywords)
+          canParseAsKeyword = false
+        } else {
+          // { type as as }
+          propertyName = name
+          name = secondAs
+          canParseAsKeyword = false
+        }
+      } else if canParseModuleExportName() {
+        // { type as something }
+        // { type as "something" }
+        propertyName = name
+        canParseAsKeyword = false
+        (name, nameOk) = ModuleExportName(disallowKeywords)
+      } else {
+        // { type as }
+        isTypeOnly = true
+        name = firstAs
+      }
+    } else if canParseModuleExportName() {
+      // { type something ...? }
+      // { type "something" ...? }
+      isTypeOnly = true
+      (name, nameOk) = ModuleExportName(disallowKeywords)
+    }
+  }
+  if var(canParseAsKeyword) && 'as' {
+    propertyName = name
+    'as'
+    (name, nameOk) = ModuleExportName(disallowKeywords)
+  }
+  if !var(nameOk) {
+    error@range(@skipRangeTrivia(name.Loc)) Identifier_expected
+  }
+  return (isTypeOnly, propertyName, name)
+}
+
+rule ModuleExportName (disallowKeywords: bool) -> (node: Node, nameOk: bool) {
+  nameOk = true
+  if %StringLiteral {
+    return (LiteralExpression(), nameOk)
+  }
+  if var(disallowKeywords) && fn(isKeyword, @token) && !isIdentifier() {
+    nameOk = false
+  }
+  return (IdentifierName(), nameOk)
+}
+
+// Declarative declaration sub-productions shared with Tree-sitter and Grammarkdown.
+syntax UsingDeclaration = "'await'? 'using' commaSep1(UsingDeclarator) Semicolon"
+syntax UsingDeclarator = "name:ValueIdentifier type:TypeAnnotation? '=' value:Expression"
+syntax VariableDeclarator = "name:(ValueIdentifier | ObjectPattern | ArrayPattern) '!'? type:TypeAnnotation? ('=' value:Expression)?"
+syntax FunctionSignature = "'async'? 'function' '*'? name:ValueIdentifier CallSignature (';' | FuncSigAsi)?"
+syntax AbstractClassDeclaration = "Decorator* 'abstract' 'class' name:TypeIdentifier? type_parameters:TypeParameters? ClassHeritage? body:ClassBody AutomaticSemicolon?"
+syntax ExtendsClause = "'extends' commaSep1(value:PrimaryExpression)"
+syntax ImplementsClause = "'implements' commaSep1(Type | value:PrimaryExpression)"
+syntax ExtendsTypeClause = "'extends' commaSep1(Type | precDynamic(1, value:PrimaryExpression))"
+syntax ImportRequireClause = "ValueIdentifier '=' (prec(1, 'require' '(' source:StringLiteral ')') | ValueIdentifier | NestedIdentifier)"
+syntax ClassBody = "'{' (MethodDefinition | PublicFieldDefinition | IndexSignature | ClassStaticBlock | ';')* '}'"
+syntax EnumBody = "'{' commaSepTrail(PropertyIdentifier | PrivateIdentifier | StringLiteral | NumericLiteral | ComputedPropertyName | EnumAssignment) '}'"
+syntax AmbientDeclaration = "'declare' (Declaration | 'module' '.' Identifier ':' Type Semicolon)"
+syntax DecoratorExpression = "RawIdentifier | DecoratorMemberExpression | DecoratorCallExpression | ParenthesizedExpression | DecoratorNonNullExpression"
+syntax DecoratorNonNullExpression = "(RawIdentifier | DecoratorMemberExpression | DecoratorCallExpression | ParenthesizedExpression) '!'"
+syntax DecoratorMemberExpression = "(RawIdentifier | DecoratorMemberExpression | DecoratorMemberNonNull) '.' PropertyIdentifier"
+syntax DecoratorMemberNonNull = "(RawIdentifier | DecoratorMemberExpression) '!'"
+syntax DecoratorCallExpression = "(Identifier | DecoratorMemberExpression) type_arguments:TypeArguments? Arguments"
+syntax CallSignature = "type_parameters:TypeParameters? parameters:FormalParameters return_type:(TypeAnnotation | TypePredicateAnnotation)?"
+syntax FormalParameter = "RequiredParameter | OptionalParameter | RestParameter"
+syntax RequiredParameter = "Decorator* MemberModifier* pattern:(ValueIdentifier | 'this' | Pattern) type:TypeAnnotation? precRight(ASSIGN, '=' value:Expression)?"
+syntax RestParameter = "'...' (ValueIdentifier | Pattern) type:TypeAnnotation?"
+syntax OptionalParameter = "Decorator* MemberModifier* pattern:(ValueIdentifier | Pattern) '?' type:TypeAnnotation? ('=' value:Expression)?"
+syntax Pattern = "ObjectPattern | ArrayPattern | AssignmentPattern | RestPattern"
+syntax ObjectPattern = "prec(PRIMARY, '{' '}') | '{' ObjectPatternElement prec(PRIMARY, ',' ObjectPatternElement)* ','? '}'"
+syntax ObjectPatternElement = "PairPattern | RestPattern | '...' PropertyName ':' (ValueIdentifier | Pattern) | ObjectAssignmentPattern | ValueIdentifier"
+syntax PairPattern = "key:PropertyName ':' value:(ValueIdentifier | MemberExpression | SubscriptExpression | MemberAssignmentPattern | ParenthesizedExpression | Pattern)"
+syntax ObjectAssignmentPattern = "left:ValueIdentifier '=' right:Expression"
+syntax MemberAssignmentPattern = "left:(MemberExpression | SubscriptExpression) '=' right:Expression"
+syntax AssignmentPattern = "left:(ValueIdentifier | Pattern) '=' right:Expression"
+syntax RestPattern = "'...' (Pattern | Expression)"
