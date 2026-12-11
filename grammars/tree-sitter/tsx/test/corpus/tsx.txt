@@ -1,0 +1,270 @@
+==================
+Bare ampersand in JSX text (upstream #366)
+==================
+
+const el = <div>a & b</div>;
+
+---
+
+(program
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_element
+        (jsx_opening_element
+          (identifier))
+        (jsx_closing_element
+          (identifier))))))
+
+==================
+Generic JSX elements and fragments
+==================
+
+const a = <C<number> />;
+const b = <C<number>>hello</C>;
+const c = <><span>ok</span></>;
+
+---
+
+(program
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_self_closing_element
+        (identifier)
+        (type_arguments
+          (primary_type
+            (predefined_type))))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_element
+        (jsx_opening_element
+          (identifier)
+          (type_arguments
+            (primary_type
+              (predefined_type))))
+        (jsx_closing_element
+          (identifier)))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_fragment
+        (jsx_element
+          (jsx_opening_element
+            (identifier))
+          (jsx_closing_element
+            (identifier)))))))
+
+==================
+Generic arrow function in TSX
+==================
+
+const id = <T extends object>(arg: T) => {
+  const a = arg;
+  return a;
+};
+
+---
+
+(program
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (arrow_function
+        (type_parameters
+          (type_parameter
+            (type_identifier
+              (identifier))
+            (constraint
+              (primary_type
+                (predefined_type)))))
+        (formal_parameters
+          (required_parameter
+            (identifier)
+            (type_annotation
+              (primary_type
+                (type_identifier
+                  (identifier))))))
+        (statement_block
+          (lexical_declaration
+            (variable_declarator
+              (identifier)
+              (identifier)))
+          (return_statement
+            (identifier)))))))
+
+==================
+Namespaced JSX elements and attributes
+==================
+
+const ns = <svg:path xlink:href="x" />;
+const member = <namespaced:Klass.comp.onent />;
+
+---
+
+(program
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_self_closing_element
+        (jsx_namespace_name
+          (identifier)
+          (identifier))
+        (jsx_attribute
+          (jsx_namespace_name
+            (identifier)
+            (identifier))
+          (jsx_string)))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_self_closing_element
+        (jsx_member_expression
+          (jsx_member_expression
+            (jsx_namespace_name
+              (identifier)
+              (identifier))
+            (identifier))
+          (identifier))))))
+
+==================
+Generic class extends and JSX edge cases
+==================
+
+export class Text extends React.Component<{}, {}> {
+  render() {
+    return (
+      <>
+        <this._tagName />
+        <this type="foo" />
+        <meta />
+        <Subscribe>{([value = false]) => <div>{value}</div>}</Subscribe>
+      </>
+    );
+  }
+}
+
+function F() {}
+<F />;
+
+---
+
+(program
+  (export_statement
+    (class_declaration
+      (type_identifier
+        (identifier))
+      (class_heritage
+        (extends_clause
+          (instantiation_expression
+            (member_expression
+              (identifier)
+              (property_identifier
+                (identifier)))
+            (type_arguments
+              (primary_type
+                (object_type))
+              (primary_type
+                (object_type))))))
+      (class_body
+        (method_definition
+          (property_identifier
+            (identifier))
+          (formal_parameters)
+          (statement_block
+            (return_statement
+              (parenthesized_expression
+                (jsx_fragment
+                  (jsx_self_closing_element
+                    (jsx_member_expression
+                      (identifier)))
+                  (jsx_self_closing_element
+                    (jsx_attribute
+                      (jsx_string)))
+                  (jsx_self_closing_element)
+                  (jsx_element
+                    (jsx_opening_element
+                      (identifier))
+                    (jsx_expression
+                      (arrow_function
+                        (formal_parameters
+                          (required_parameter
+                            (array_pattern
+                              (assignment_pattern
+                                (identifier)))))
+                        (jsx_element
+                          (jsx_opening_element
+                            (identifier))
+                          (jsx_expression
+                            (identifier))
+                          (jsx_closing_element
+                            (identifier)))))
+                    (jsx_closing_element
+                      (identifier)))))))))))
+  (function_declaration
+    (identifier)
+    (formal_parameters)
+    (statement_block))
+  (expression_statement
+    (jsx_self_closing_element
+      (identifier))))
+
+==================
+Keyword JSX tags, unescaped string attributes, and ambient function ASI
+==================
+
+declare function GenericComponent<T>(props: T): null
+
+<GenericComponent {...omit(['bar'], otherProps)} />;
+const a = <const T extends/>;
+const b = <div attr="&#0123;\"></div>;
+
+---
+
+(program
+  (ambient_declaration
+    (function_signature
+      (identifier)
+      (type_parameters
+        (type_parameter
+          (type_identifier
+            (identifier))))
+      (formal_parameters
+        (required_parameter
+          (identifier)
+          (type_annotation
+            (primary_type
+              (type_identifier
+                (identifier))))))
+      (type_annotation
+        (primary_type
+          (predefined_type)))))
+  (expression_statement
+    (jsx_self_closing_element
+      (identifier)
+      (jsx_expression
+        (call_expression
+          (identifier)
+          (arguments
+            (array
+              (string))
+            (identifier))))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_self_closing_element
+        (jsx_attribute
+          (identifier))
+        (jsx_attribute))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_element
+        (jsx_opening_element
+          (identifier)
+          (jsx_attribute
+            (identifier)
+            (jsx_string)))
+        (jsx_closing_element
+          (identifier))))))

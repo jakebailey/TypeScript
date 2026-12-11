@@ -1,0 +1,827 @@
+==================
+Variance annotations (upstream #370)
+==================
+
+interface Box<in T, out U, in out V> {
+  get(): U;
+  set(v: T): void;
+  both(v: V): V;
+}
+
+---
+
+(program
+  (interface_declaration
+    (type_identifier
+      (identifier))
+    (type_parameters
+      (type_parameter
+        (type_identifier
+          (identifier)))
+      (type_parameter
+        (type_identifier
+          (identifier)))
+      (type_parameter
+        (type_identifier
+          (identifier))))
+    (object_type
+      (method_signature
+        (property_identifier)
+        (formal_parameters)
+        (type_annotation
+          (primary_type
+            (type_identifier
+              (identifier)))))
+      (property_signature
+        (property_identifier))
+      (call_signature
+        (formal_parameters
+          (required_parameter
+            (identifier)
+            (type_annotation
+              (primary_type
+                (type_identifier
+                  (identifier))))))
+        (type_annotation
+          (primary_type
+            (predefined_type))))
+      (property_signature
+        (property_identifier
+          (identifier)))
+      (call_signature
+        (formal_parameters
+          (required_parameter
+            (identifier)
+            (type_annotation
+              (primary_type
+                (type_identifier
+                  (identifier))))))
+        (type_annotation
+          (primary_type
+            (type_identifier
+              (identifier))))))))
+
+==================
+Export type namespace re-export (upstream #348)
+==================
+
+export type * as Types from "./types";
+
+---
+
+(program
+  (export_statement
+    (identifier)
+    (string)))
+
+==================
+Keyof and typeof import types (upstream #352, #367)
+==================
+
+type Keys = keyof import("./mod").Foo;
+type Mod = typeof import("./mod");
+
+---
+
+(program
+  (type_alias_declaration
+    (type_identifier
+      (identifier))
+    (primary_type
+      (index_type_query
+        (primary_type
+          (import_type
+            (primary_type
+              (literal_type
+                (string)))
+            (type_identifier
+              (identifier)))))))
+  (type_alias_declaration
+    (type_identifier
+      (identifier))
+    (primary_type
+      (type_query
+        (import_type
+          (primary_type
+            (literal_type
+              (string))))))))
+
+==================
+ASI before identifier starting with in (upstream #373)
+==================
+
+const x = 1
+in_point()
+
+---
+
+(program
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (number)))
+  (expression_statement
+    (call_expression
+      (identifier)
+      (arguments))))
+
+==================
+Contextual keywords as identifiers and members (upstream #369, #377, #378, #379, #380, #386)
+==================
+
+class C {
+  abstract() {}
+  type = 1;
+  override(override: number) { return override; }
+  accessor() {
+    const using = 1;
+    const namespace = 2;
+    const accessor = 3;
+    return using + namespace + accessor;
+  }
+}
+
+---
+
+(program
+  (class_declaration
+    (type_identifier
+      (identifier))
+    (class_body
+      (method_definition
+        (property_identifier)
+        (formal_parameters)
+        (statement_block))
+      (public_field_definition
+        (property_identifier)
+        (number))
+      (method_definition
+        (property_identifier)
+        (formal_parameters
+          (required_parameter
+            (type_annotation
+              (primary_type
+                (predefined_type)))))
+        (statement_block
+          (return_statement)))
+      (method_definition
+        (property_identifier)
+        (formal_parameters)
+        (statement_block
+          (lexical_declaration
+            (variable_declarator
+              (number)))
+          (lexical_declaration
+            (variable_declarator
+              (number)))
+          (lexical_declaration
+            (variable_declarator
+              (number)))
+          (return_statement
+            (binary_expression
+              (binary_expression))))))))
+
+==================
+As expression with intersection and object types
+==================
+
+const x = node as Node & { readonly modifiers?: readonly ModifierLike[]; };
+const y = items.map(({ field }) => field.name);
+let symbol = 1;
+
+---
+
+(program
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (as_expression
+        (identifier)
+        (intersection_type
+          (primary_type
+            (type_identifier
+              (identifier)))
+          (primary_type
+            (object_type
+              (property_signature
+                (property_identifier
+                  (identifier))
+                (type_annotation
+                  (readonly_type
+                    (primary_type
+                      (array_type
+                        (primary_type
+                          (type_identifier
+                            (identifier))))))))))))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (call_expression
+        (member_expression
+          (identifier)
+          (property_identifier
+            (identifier)))
+        (arguments
+          (arrow_function
+            (formal_parameters
+              (required_parameter
+                (object_pattern
+                  (identifier))))
+            (member_expression
+              (identifier)
+              (property_identifier
+                (identifier))))))))
+  (lexical_declaration
+    (variable_declarator
+      (number))))
+
+==================
+Decorators with type arguments and satisfies
+==================
+
+@dec<{ a: number }>()
+class Service {
+  readonly config = { port: 8080 } satisfies Record<string, number>;
+}
+
+---
+
+(program
+  (class_declaration
+    (decorator
+      (decorator_call_expression
+        (identifier)
+        (type_arguments
+          (primary_type
+            (object_type
+              (property_signature
+                (property_identifier
+                  (identifier))
+                (type_annotation
+                  (primary_type
+                    (predefined_type)))))))
+        (arguments)))
+    (type_identifier
+      (identifier))
+    (class_body
+      (public_field_definition
+        (property_identifier
+          (identifier))
+        (as_expression
+          (object
+            (pair
+              (property_identifier
+                (identifier))
+              (number)))
+          (primary_type
+            (generic_type
+              (type_identifier
+                (identifier))
+              (type_arguments
+                (primary_type
+                  (predefined_type))
+                (primary_type
+                  (predefined_type))))))))))
+
+==================
+Using declarations and mapped conditional types
+==================
+
+using resource = acquire();
+type Mapped<T> = { readonly [K in keyof T as `get_${K & string}`]?: T[K] extends infer U ? U : never };
+
+---
+
+(program
+  (using_declaration
+    (variable_declarator
+      (identifier)
+      (call_expression
+        (identifier)
+        (arguments))))
+  (type_alias_declaration
+    (type_identifier
+      (identifier))
+    (type_parameters
+      (type_parameter
+        (type_identifier
+          (identifier))))
+    (primary_type
+      (object_type
+        (mapped_type_clause
+          (type_identifier
+            (identifier))
+          (primary_type
+            (index_type_query
+              (primary_type
+                (type_identifier
+                  (identifier)))))
+          (primary_type
+            (literal_type
+              (template_literal_type
+                (intersection_type
+                  (primary_type
+                    (type_identifier
+                      (identifier)))
+                  (primary_type
+                    (predefined_type))))))
+          (conditional_type
+            (primary_type
+              (lookup_type
+                (primary_type
+                  (type_identifier
+                    (identifier)))
+                (primary_type
+                  (type_identifier
+                    (identifier)))))
+            (infer_type
+              (type_identifier
+                (identifier)))
+            (primary_type
+              (type_identifier
+                (identifier)))
+            (primary_type
+              (predefined_type))))))))
+
+==================
+Arrow parameter defaults, destructuring, and ASI before brace
+==================
+
+@dec
+export class A
+{
+  constructor ()
+  {
+  }
+}
+
+const f = (x = 1, { a = 0 } = {}) => x + a;
+const g = (a?, ...b) => {};
+const h = ([value = false]) => value;
+import { x } from "./a"
+(function() { return x; }())
+export import Y = N.Y;
+type T = typeof this.foo;
+
+---
+
+(program
+  (export_statement
+    (decorator
+      (identifier))
+    (class_declaration
+      (type_identifier
+        (identifier))
+      (class_body
+        (method_definition
+          (property_identifier)
+          (formal_parameters)
+          (statement_block)))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (arrow_function
+        (formal_parameters
+          (required_parameter
+            (assignment_pattern
+              (identifier)
+              (number)))
+          (required_parameter
+            (assignment_pattern
+              (object_pattern
+                (object_assignment_pattern
+                  (identifier)
+                  (number)))
+              (object))))
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (arrow_function
+        (formal_parameters
+          (optional_parameter
+            (identifier))
+          (rest_parameter
+            (identifier)))
+        (statement_block))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (arrow_function
+        (formal_parameters
+          (required_parameter
+            (array_pattern
+              (assignment_pattern
+                (identifier)))))
+        (identifier))))
+  (import_statement
+    (import_clause
+      (named_imports
+        (import_specifier
+          (identifier))))
+    (string))
+  (expression_statement
+    (parenthesized_expression
+      (call_expression
+        (function_expression
+          (formal_parameters)
+          (statement_block
+            (return_statement
+              (identifier))))
+        (arguments))))
+  (export_statement
+    (import_statement
+      (import_require_clause
+        (identifier)
+        (nested_identifier
+          (identifier)
+          (identifier)))))
+  (type_alias_declaration
+    (type_identifier
+      (identifier))
+    (primary_type
+      (type_query
+        (nested_type_identifier
+          (type_identifier
+            (identifier)))))))
+
+==================
+TS 7 imports, ambient module attributes, infer extends, and interface ASI
+==================
+
+import defer * as ns from "./a.js";
+import source mod from "./a.wasm"
+  with { type: "webassembly" };
+const d = import.defer("./a.js");
+const s = import.source("./a.wasm");
+declare module "*.css" with { type: "css" } {
+  global {
+    interface I {
+      foo: string
+      [k: string]: string
+    }
+  }
+}
+export default abstract class {}
+const bar = goodDeclaration<{}>;
+type X<T> = T extends (infer U extends number ? 1 : 0) ? keyof infer V extends string : 0;
+async function loop(x: any) {
+  for await (async of x) {}
+}
+
+---
+
+(program
+  (import_statement
+    (import_clause
+      (namespace_import
+        (identifier)))
+    (string))
+  (import_statement
+    (import_clause
+      (identifier))
+    (string)
+    (import_attributes
+      (import_attribute
+        (property_identifier)
+        (string))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (call_expression
+        (meta_property
+          (property_identifier))
+        (arguments
+          (string)))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (call_expression
+        (meta_property
+          (property_identifier))
+        (arguments
+          (string)))))
+  (ambient_declaration
+    (module_declaration
+      (string)
+      (import_attributes
+        (import_attribute
+          (property_identifier)
+          (string)))
+      (statement_block
+        (module_declaration
+          (statement_block
+            (interface_declaration
+              (type_identifier
+                (identifier))
+              (object_type
+                (property_signature
+                  (property_identifier
+                    (identifier))
+                  (type_annotation
+                    (primary_type
+                      (predefined_type))))
+                (index_signature
+                  (identifier)
+                  (primary_type
+                    (predefined_type))
+                  (type_annotation
+                    (primary_type
+                      (predefined_type)))))))))))
+  (export_statement
+    (abstract_class_declaration
+      (class_body)))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (instantiation_expression
+        (identifier)
+        (type_arguments
+          (primary_type
+            (object_type))))))
+  (type_alias_declaration
+    (type_identifier
+      (identifier))
+    (type_parameters
+      (type_parameter
+        (type_identifier
+          (identifier))))
+    (conditional_type
+      (primary_type
+        (type_identifier
+          (identifier)))
+      (primary_type
+        (parenthesized_type
+          (conditional_type
+            (infer_type
+              (type_identifier
+                (identifier)))
+            (primary_type
+              (predefined_type))
+            (primary_type
+              (literal_type
+                (number)))
+            (primary_type
+              (literal_type
+                (number))))))
+      (primary_type
+        (index_type_query
+          (infer_type
+            (type_identifier
+              (identifier))
+            (constraint
+              (primary_type
+                (predefined_type))))))
+      (primary_type
+        (literal_type
+          (number)))))
+  (function_declaration
+    (identifier)
+    (formal_parameters
+      (required_parameter
+        (identifier)
+        (type_annotation
+          (primary_type
+            (predefined_type)))))
+    (statement_block
+      (for_in_statement
+        (identifier)
+        (statement_block)))))
+
+==================
+Conditional type no-line-break extends, parenthesized object types, and for-in assignment
+==================
+
+interface JSONSchema4 {
+  a?: number
+  extends?: string | string[]
+}
+type T2 = ({ a });
+type F2 = ({ a }) => void;
+for (a = 1 in b) {}
+
+---
+
+(program
+  (interface_declaration
+    (type_identifier
+      (identifier))
+    (object_type
+      (property_signature
+        (property_identifier
+          (identifier))
+        (type_annotation
+          (primary_type
+            (predefined_type))))
+      (property_signature
+        (property_identifier)
+        (type_annotation
+          (union_type
+            (primary_type
+              (predefined_type))
+            (primary_type
+              (array_type
+                (primary_type
+                  (predefined_type)))))))))
+  (type_alias_declaration
+    (type_identifier
+      (identifier))
+    (primary_type
+      (parenthesized_type
+        (primary_type
+          (object_type
+            (property_signature
+              (property_identifier
+                (identifier))))))))
+  (type_alias_declaration
+    (type_identifier
+      (identifier))
+    (function_type
+      (formal_parameters
+        (required_parameter
+          (object_pattern
+            (identifier))))
+      (primary_type
+        (predefined_type))))
+  (for_in_statement
+    (assignment_expression
+      (identifier)
+      (number))
+    (identifier)
+    (statement_block)))
+
+==================
+Async await scoping, let ASI, coalesce precedence, chained destructuring, and typeof no-line-break
+==================
+
+function syncFn() {
+  const x = await(Promise.resolve(1));
+  const f = async () => await this;
+  return x;
+}
+async function asyncFn() {
+  return await(Promise.resolve(1));
+}
+let
+x;
+({} = { x, y } = a);
+const q = a ?? b || c;
+const t = a ? (b) : c => (d) : e => f;
+interface I {
+  (a: number): typeof a
+
+  <T>(): void;
+}
+interface GenericCallSigs {
+  <T>(value: T): T
+  <T>(value: T, other: any): T
+}
+
+---
+
+(program
+  (function_declaration
+    (identifier)
+    (formal_parameters)
+    (statement_block
+      (lexical_declaration
+        (variable_declarator
+          (identifier)
+          (call_expression
+            (arguments
+              (call_expression
+                (member_expression
+                  (identifier)
+                  (property_identifier
+                    (identifier)))
+                (arguments
+                  (number)))))))
+      (lexical_declaration
+        (variable_declarator
+          (identifier)
+          (arrow_function
+            (formal_parameters)
+            (await_expression))))
+      (return_statement
+        (identifier))))
+  (function_declaration
+    (identifier)
+    (formal_parameters)
+    (statement_block
+      (return_statement
+        (await_expression
+          (parenthesized_expression
+            (call_expression
+              (member_expression
+                (identifier)
+                (property_identifier
+                  (identifier)))
+              (arguments
+                (number))))))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)))
+  (expression_statement
+    (parenthesized_expression
+      (assignment_expression
+        (object_pattern)
+        (assignment_expression
+          (object_pattern
+            (identifier)
+            (identifier))
+          (identifier)))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (binary_expression
+        (binary_expression
+          (identifier)
+          (identifier))
+        (identifier))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (ternary_expression
+        (identifier)
+        (arrow_function
+          (formal_parameters
+            (required_parameter
+              (identifier)))
+          (type_annotation
+            (primary_type
+              (type_identifier
+                (identifier))))
+          (parenthesized_expression
+            (identifier)))
+        (arrow_function
+          (identifier)
+          (identifier)))))
+  (interface_declaration
+    (type_identifier
+      (identifier))
+    (object_type
+      (call_signature
+        (formal_parameters
+          (required_parameter
+            (identifier)
+            (type_annotation
+              (primary_type
+                (predefined_type)))))
+        (type_annotation
+          (primary_type
+            (type_query
+              (type_identifier
+                (identifier))))))
+      (call_signature
+        (type_parameters
+          (type_parameter
+            (type_identifier
+              (identifier))))
+        (formal_parameters)
+        (type_annotation
+          (primary_type
+            (predefined_type))))))
+  (interface_declaration
+    (type_identifier
+      (identifier))
+    (object_type
+      (call_signature
+        (type_parameters
+          (type_parameter
+            (type_identifier
+              (identifier))))
+        (formal_parameters
+          (required_parameter
+            (identifier)
+            (type_annotation
+              (primary_type
+                (type_identifier
+                  (identifier))))))
+        (type_annotation
+          (primary_type
+            (type_identifier
+              (identifier)))))
+      (call_signature
+        (type_parameters
+          (type_parameter
+            (type_identifier
+              (identifier))))
+        (formal_parameters
+          (required_parameter
+            (identifier)
+            (type_annotation
+              (primary_type
+                (type_identifier
+                  (identifier)))))
+          (required_parameter
+            (identifier)
+            (type_annotation
+              (primary_type
+                (predefined_type)))))
+        (type_annotation
+          (primary_type
+            (type_identifier
+              (identifier))))))))
+
