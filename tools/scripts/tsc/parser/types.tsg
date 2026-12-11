@@ -68,8 +68,13 @@ rule TypeParameterOfInferType [pos, spec="Identifier ('extends' Type)?"] -> Node
   => TypeParameterDeclaration(null, name, constraint, null, null)
 }
 
-rule PostfixTypeOrHigher [pos, spec="NonArrayType ('[' Type? ']' | '!' | '?')*"] -> Node {
-  typeNode := NonArrayType()
+rule PostfixTypeOrHigher [spec="NonArrayType ('[' Type? ']' | '!' | '?')*"] -> Node {
+  (typeNode, _) := PostfixTypeOrHigherEx(false)
+  return typeNode
+}
+
+rule PostfixTypeOrHigherEx [pos, cat=helper] (deferTrailingQuestion: bool) -> (typeNode: Node, isOptional: bool) {
+  typeNode = NonArrayType()
   while @noLineBreak {
     switch {
       case '!':
@@ -78,9 +83,13 @@ rule PostfixTypeOrHigher [pos, spec="NonArrayType ('[' Type? ']' | '!' | '?')*"]
       case '?':
         // If the next token can start a type, this '?' begins a conditional type.
         if lookAhead(nextIsStartOfType) {
-          return typeNode
+          return (typeNode, false)
         }
         next()
+        if var(deferTrailingQuestion) && !'|' && !'&' && !('extends' && @noLineBreak) &&
+            (@hasLineBreak || !('[' | '!' | '?')) {
+          return (typeNode, true)
+        }
         typeNode = => JSDocNullableType(typeNode) [noreturn]
       case '[':
         '['
@@ -93,10 +102,10 @@ rule PostfixTypeOrHigher [pos, spec="NonArrayType ('[' Type? ']' | '!' | '?')*"]
           typeNode = => ArrayTypeNode(typeNode) [noreturn]
         }
       default:
-        return typeNode
+        return (typeNode, false)
     }
   }
-  return typeNode
+  return (typeNode, false)
 }
 
 rule NonArrayType [spec="PredefinedType | TypeIdentifier | NestedTypeIdentifier | GenericType | ObjectType | TupleType | ArrayType | LookupType | TypeQuery | ImportType | IndexTypeQuery | LiteralType | ParenthesizedType | JsdocAllType | JsdocNullableType | JsdocNonNullableType | 'this'"] -> Node {
@@ -909,6 +918,29 @@ rule ParseAnyContextualModifier [cat=helper] -> bool {
   return false
 }
 
+rule UnionOrIntersectionTypeRest [cat=helper] (
+  pos: int,
+  operator: Kind,
+  typeNode: TypeNode,
+  parseConstituentType: () -> TypeNode
+) -> TypeNode {
+  var isUnionType: bool = operator == %BarToken
+  var types: Node[] = newList(1, 8)
+  types[0] = typeNode
+  while fn(@parseOptional, operator) {
+    types = append(
+      types,
+      @parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType)
+    )
+  }
+  typeNode = @createUnionOrIntersectionTypeNode(
+    operator,
+    @newNodeList(textRange(pos, @pos), cloneList(types))
+  )
+  finish(typeNode)
+  return typeNode
+}
+
 rule UnionOrIntersectionType [pos] (
   operator: Kind,
   parseConstituentType: () -> TypeNode
@@ -922,19 +954,7 @@ rule UnionOrIntersectionType [pos] (
     typeNode = call invokeRule(parseConstituentType)
   }
   if var(@token) == operator || var(hasLeadingOperator) {
-    var types: Node[] = newList(1, 8)
-    types[0] = typeNode
-    while fn(@parseOptional, operator) {
-      types = append(
-        types,
-        @parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType)
-      )
-    }
-    typeNode = @createUnionOrIntersectionTypeNode(
-      operator,
-      @newNodeList(textRange(pos, @pos), cloneList(types))
-    )
-    finish(typeNode)
+    return UnionOrIntersectionTypeRest(pos, operator, typeNode, parseConstituentType)
   }
   return typeNode
 }
@@ -1034,13 +1054,35 @@ rule TupleElementType [pos] -> TypeNode {
   if opt('...') {
     => RestTypeNode(@parseType())
   }
-  typeNode := parseType()
-  if fn(isJSDocNullableType, typeNode) && var(typeNode.Pos()) == typeNode.Type().Pos() {
-    node := => OptionalTypeNode(typeNode.Type()) [nofinish]
-    node.Flags = typeNode.Flags
-    node.Loc = typeNode.Loc
-    call setParent(typeNode.Type(), node)
-    return node
+  if isStartOfFunctionTypeOrConstructorType() || '|' | '&' ||
+      (fn(isContextualTypePrefixKeyword, @token) && !lookAhead(nextTokenIsDot)) {
+    return Type()
+  }
+  var typeNode: TypeNode
+  withFlags(clear=NodeFlags.TypeExcludesFlags) {
+    var isOptional: bool = false
+    withFlags(clear=NodeFlags.DisallowConditionalTypesContext) {
+      (typeNode, isOptional) = PostfixTypeOrHigherEx(true)
+      if var(isOptional) {
+        typeNode = => OptionalTypeNode(typeNode) [noreturn]
+      }
+    }
+    if !var(isOptional) {
+      if '&' {
+        typeNode = UnionOrIntersectionTypeRest(pos, %AmpersandToken, typeNode, &TypeOperatorOrHigher)
+      }
+      if '|' {
+        typeNode = UnionOrIntersectionTypeRest(pos, %BarToken, typeNode, &IntersectionTypeOrHigher)
+      }
+      if !@inDisallowConditionalTypes && @noLineBreak && opt('extends') {
+        extendsType := Type() [ctx: NodeFlags.DisallowConditionalTypesContext = true]
+        '?'
+        trueType := Type() [ctx: NodeFlags.DisallowConditionalTypesContext = false]
+        ':'
+        falseType := Type() [ctx: NodeFlags.DisallowConditionalTypesContext = false]
+        typeNode = => ConditionalTypeNode(typeNode, extendsType, trueType, falseType) [noreturn]
+      }
+    }
   }
   return typeNode
 }

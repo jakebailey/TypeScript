@@ -563,8 +563,7 @@ DecoratorExpression :
     LeftHandSideExpressionOrHigher
 
 UnionOrIntersectionType :
-    FunctionOrConstructorTypeToError?
-        (FunctionOrConstructorTypeToError* CreateUnionOrIntersectionTypeNode)?
+    FunctionOrConstructorTypeToError? UnionOrIntersectionTypeRest
 
 ImportType :
     `import` `(` Type
@@ -576,6 +575,8 @@ ImportAttributes :
 
 TupleElementType :
     `...`? Type
+    PostfixTypeOrHigherEx
+        (UnionOrIntersectionTypeRest? UnionOrIntersectionTypeRest? (`extends` Type `?` Type `:` Type)?)?
 
 TemplateTypeSpans :
     TemplateTypeSpan*

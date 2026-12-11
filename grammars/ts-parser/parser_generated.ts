@@ -4062,8 +4062,15 @@ export class GeneratedParser extends ParserRuntime {
     }
 
     parsePostfixTypeOrHigher(): any {
+        let [typeNode, _unused1] = this.parsePostfixTypeOrHigherEx(false);
+        return typeNode;
+    }
+
+    parsePostfixTypeOrHigherEx(deferTrailingQuestion: boolean): [any, boolean] {
+        let typeNode: any = null;
+        let isOptional: any = false;
         let pos = this.nodePos();
-        let typeNode = this.parseNonArrayType();
+        typeNode = this.parseNonArrayType();
         while (!this.hasPrecedingLineBreak()) {
             switch (this.token) {
                 case SyntaxKind.ExclamationToken:
@@ -4075,9 +4082,12 @@ export class GeneratedParser extends ParserRuntime {
                 case SyntaxKind.QuestionToken:
                 {
                 if (this.lookAhead(p => p.nextIsStartOfType())) {
-                    return typeNode;
+                    return [typeNode, false];
                 }
                 this.nextToken();
+                if ((Boolean(deferTrailingQuestion) && this.token !== SyntaxKind.BarToken && this.token !== SyntaxKind.AmpersandToken && !((this.token === SyntaxKind.ExtendsKeyword && !this.hasPrecedingLineBreak())) && (this.hasPrecedingLineBreak() || (this.token !== SyntaxKind.OpenBracketToken && this.token !== SyntaxKind.ExclamationToken && this.token !== SyntaxKind.QuestionToken)))) {
+                    return [typeNode, true];
+                }
                 typeNode = this.finishNode(this.factory.NewJSDocNullableType(typeNode), pos);
                 break;
                 }
@@ -4096,11 +4106,11 @@ export class GeneratedParser extends ParserRuntime {
                 break;
                 }
                 default: {
-                return typeNode;
+                return [typeNode, false];
                 break; }
             }
         }
-        return typeNode;
+        return [typeNode, false];
     }
 
     parseNonArrayType(): any {
@@ -4921,6 +4931,18 @@ export class GeneratedParser extends ParserRuntime {
         return false;
     }
 
+    parseUnionOrIntersectionTypeRest(pos: number, operator: number, typeNode: any, parseConstituentType: (p: GeneratedParser) => any): any {
+        let isUnionType: any = operator == SyntaxKind.BarToken;
+        let types: any = makeList(1, 8);
+        types[0] = typeNode;
+        while (this.parseOptional(operator)) {
+            types = append(types, this.parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType));
+        }
+        typeNode = this.createUnionOrIntersectionTypeNode(operator, this.newNodeList(textRange(pos, this.nodePos()), [...(types)]));
+        this.finishNode(typeNode, pos);
+        return typeNode;
+    }
+
     parseUnionOrIntersectionType(operator: number, parseConstituentType: (p: GeneratedParser) => any): any {
         let pos = this.nodePos();
         let isUnionType: any = operator == SyntaxKind.BarToken;
@@ -4933,13 +4955,7 @@ export class GeneratedParser extends ParserRuntime {
             typeNode = parseConstituentType(this);
         }
         if ((this.token == operator || Boolean(hasLeadingOperator))) {
-            let types: any = makeList(1, 8);
-            types[0] = typeNode;
-            while (this.parseOptional(operator)) {
-                types = append(types, this.parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType));
-            }
-            typeNode = this.createUnionOrIntersectionTypeNode(operator, this.newNodeList(textRange(pos, this.nodePos()), [...(types)]));
-            this.finishNode(typeNode, pos);
+            return this.parseUnionOrIntersectionTypeRest(pos, operator, typeNode, parseConstituentType);
         }
         return typeNode;
     }
@@ -5037,14 +5053,49 @@ export class GeneratedParser extends ParserRuntime {
         if (this.parseOptional(SyntaxKind.DotDotDotToken)) {
             return this.finishNode(this.factory.NewRestTypeNode(this.parseType()), pos);
         }
-        let typeNode: any = this.parseType();
-        if ((this.isJSDocNullableType(typeNode) && typeNode.Pos() == typeNode.Type().Pos())) {
-            let node = this.factory.NewOptionalTypeNode(typeNode.Type());
-            node.Flags = typeNode.Flags;
-            node.Loc = typeNode.Loc;
-            void (typeNode.Type(), node);
-            return node;
+        if ((this.isStartOfFunctionTypeOrConstructorType() || this.token === SyntaxKind.BarToken || this.token === SyntaxKind.AmpersandToken || (this.isContextualTypePrefixKeyword(this.token) && !(this.lookAhead(p => p.nextTokenIsDot()))))) {
+            return this.parseType();
         }
+        let typeNode: any = null;
+        const saveContextFlags_0 = this.contextFlags;
+        this.setContextFlags(NodeFlags.TypeExcludesFlags, false);
+        let isOptional: any = false;
+        const saveContextFlags_1 = this.contextFlags;
+        this.setContextFlags(NodeFlags.DisallowConditionalTypesContext, false);
+        [typeNode, isOptional] = this.parsePostfixTypeOrHigherEx(true);
+        if (Boolean(isOptional)) {
+            typeNode = this.finishNode(this.factory.NewOptionalTypeNode(typeNode), pos);
+        }
+        this.contextFlags = saveContextFlags_1;
+        if (!(Boolean(isOptional))) {
+            if (this.token === SyntaxKind.AmpersandToken) {
+                typeNode = this.parseUnionOrIntersectionTypeRest(pos, SyntaxKind.AmpersandToken, typeNode, (p: GeneratedParser) => p.parseTypeOperatorOrHigher());
+            }
+            if (this.token === SyntaxKind.BarToken) {
+                typeNode = this.parseUnionOrIntersectionTypeRest(pos, SyntaxKind.BarToken, typeNode, (p: GeneratedParser) => p.parseIntersectionTypeOrHigher());
+            }
+            if ((!(this.inDisallowConditionalTypesContext()) && !this.hasPrecedingLineBreak() && this.parseOptional(SyntaxKind.ExtendsKeyword))) {
+                let extendsType: any;
+                { const _savedCtx = this.contextFlags;
+                this.setContextFlags(NodeFlags.DisallowConditionalTypesContext, true);
+                extendsType = this.parseType();
+                this.contextFlags = _savedCtx; }
+                this.parseExpected(SyntaxKind.QuestionToken);
+                let trueType: any;
+                { const _savedCtx = this.contextFlags;
+                this.setContextFlags(NodeFlags.DisallowConditionalTypesContext, false);
+                trueType = this.parseType();
+                this.contextFlags = _savedCtx; }
+                this.parseExpected(SyntaxKind.ColonToken);
+                let falseType: any;
+                { const _savedCtx = this.contextFlags;
+                this.setContextFlags(NodeFlags.DisallowConditionalTypesContext, false);
+                falseType = this.parseType();
+                this.contextFlags = _savedCtx; }
+                typeNode = this.finishNode(this.factory.NewConditionalTypeNode(typeNode, extendsType, trueType, falseType), pos);
+            }
+        }
+        this.contextFlags = saveContextFlags_0;
         return typeNode;
     }
 

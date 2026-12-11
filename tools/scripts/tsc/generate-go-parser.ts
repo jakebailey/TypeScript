@@ -925,6 +925,7 @@ function generatePredicate(w: CodeWriter, name: string, pred: PredicateSpec) {
 
 function emitSteps(w: CodeWriter, steps: Step[], prod: ProductionSpec) {
     let bracketCounter = 0;
+    let saveContextDepth = 0;
 
     const emitStepList = (list: Step[]) => {
         for (const step of list) {
@@ -1310,7 +1311,9 @@ function emitSteps(w: CodeWriter, steps: Step[], prod: ProductionSpec) {
                 w.write(`panic(${JSON.stringify(step.panic)})`);
             }
             else if ("saveContextFlags" in step) {
-                w.write("saveContextFlags := p.contextFlags");
+                const saveVar = saveContextDepth === 0 ? "saveContextFlags" : `saveContextFlags${saveContextDepth}`;
+                saveContextDepth++;
+                w.write(`${saveVar} := p.contextFlags`);
                 if (step.saveContextFlags.clear) {
                     w.write(`p.setContextFlags(${emitGoExpr(step.saveContextFlags.clear)}, false)`);
                 }
@@ -1324,7 +1327,8 @@ function emitSteps(w: CodeWriter, steps: Step[], prod: ProductionSpec) {
                     }
                 }
                 emitStepList(step.saveContextFlags.body);
-                w.write("p.contextFlags = saveContextFlags");
+                w.write(`p.contextFlags = ${saveVar}`);
+                saveContextDepth--;
             }
             else if ("saveAwaitIdentifier" in step) {
                 w.write("saveHasAwaitIdentifier := p.statementHasAwaitIdentifier");

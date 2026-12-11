@@ -3431,8 +3431,13 @@ func (p *Parser) parseTypeParameterOfInferType() *ast.Node {
 }
 
 func (p *Parser) parsePostfixTypeOrHigher() *ast.Node {
+	typeNode, _ := p.parsePostfixTypeOrHigherEx(false)
+	return typeNode
+}
+
+func (p *Parser) parsePostfixTypeOrHigherEx(deferTrailingQuestion bool) (typeNode *ast.Node, isOptional bool) {
 	pos := p.nodePos()
-	typeNode := p.parseNonArrayType()
+	typeNode = p.parseNonArrayType()
 	for !p.hasPrecedingLineBreak() {
 		switch p.token {
 		case ast.KindExclamationToken:
@@ -3440,9 +3445,12 @@ func (p *Parser) parsePostfixTypeOrHigher() *ast.Node {
 			typeNode = p.finishNode(p.factory.NewJSDocNonNullableType(typeNode), pos)
 		case ast.KindQuestionToken:
 			if p.lookAhead((*Parser).nextIsStartOfType) {
-				return typeNode
+				return typeNode, false
 			}
 			p.nextToken()
+			if deferTrailingQuestion && p.token != ast.KindBarToken && p.token != ast.KindAmpersandToken && !(p.token == ast.KindExtendsKeyword && !p.hasPrecedingLineBreak()) && (p.hasPrecedingLineBreak() || (p.token != ast.KindOpenBracketToken && p.token != ast.KindExclamationToken && p.token != ast.KindQuestionToken)) {
+				return typeNode, true
+			}
 			typeNode = p.finishNode(p.factory.NewJSDocNullableType(typeNode), pos)
 		case ast.KindOpenBracketToken:
 			p.parseExpected(ast.KindOpenBracketToken)
@@ -3455,10 +3463,10 @@ func (p *Parser) parsePostfixTypeOrHigher() *ast.Node {
 				typeNode = p.finishNode(p.factory.NewArrayTypeNode(typeNode), pos)
 			}
 		default:
-			return typeNode
+			return typeNode, false
 		}
 	}
-	return typeNode
+	return typeNode, false
 }
 
 func (p *Parser) parseNonArrayType() *ast.Node {
@@ -4198,6 +4206,18 @@ func (p *Parser) parseAnyContextualModifier() bool {
 	return false
 }
 
+func (p *Parser) parseUnionOrIntersectionTypeRest(pos int, operator ast.Kind, typeNode *ast.TypeNode, parseConstituentType func(*Parser) *ast.TypeNode) *ast.TypeNode {
+	isUnionType := operator == ast.KindBarToken
+	types := make([]*ast.Node, 1, 8)
+	types[0] = typeNode
+	for p.parseOptional(operator) {
+		types = append(types, p.parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType))
+	}
+	typeNode = p.createUnionOrIntersectionTypeNode(operator, p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(types)))
+	p.finishNode(typeNode, pos)
+	return typeNode
+}
+
 func (p *Parser) parseUnionOrIntersectionType(operator ast.Kind, parseConstituentType func(*Parser) *ast.TypeNode) *ast.TypeNode {
 	pos := p.nodePos()
 	isUnionType := operator == ast.KindBarToken
@@ -4209,13 +4229,7 @@ func (p *Parser) parseUnionOrIntersectionType(operator ast.Kind, parseConstituen
 		typeNode = parseConstituentType(p)
 	}
 	if p.token == operator || hasLeadingOperator {
-		types := make([]*ast.Node, 1, 8)
-		types[0] = typeNode
-		for p.parseOptional(operator) {
-			types = append(types, p.parseFunctionOrConstructorTypeToError(isUnionType, parseConstituentType))
-		}
-		typeNode = p.createUnionOrIntersectionTypeNode(operator, p.newNodeList(core.NewTextRange(pos, p.nodePos()), p.nodeSliceArena.Clone(types)))
-		p.finishNode(typeNode, pos)
+		return p.parseUnionOrIntersectionTypeRest(pos, operator, typeNode, parseConstituentType)
 	}
 	return typeNode
 }
@@ -4304,14 +4318,37 @@ func (p *Parser) parseTupleElementType() *ast.TypeNode {
 	if p.parseOptional(ast.KindDotDotDotToken) {
 		return p.finishNode(p.factory.NewRestTypeNode(p.parseType()), pos)
 	}
-	typeNode := p.parseType()
-	if ast.IsJSDocNullableType(typeNode) && typeNode.Pos() == typeNode.Type().Pos() {
-		node := p.factory.NewOptionalTypeNode(typeNode.Type())
-		node.Flags = typeNode.Flags
-		node.Loc = typeNode.Loc
-		typeNode.Type().Parent = node
-		return node
+	if p.isStartOfFunctionTypeOrConstructorType() || p.token == ast.KindBarToken || p.token == ast.KindAmpersandToken || (isContextualTypePrefixKeyword(p.token) && !p.lookAhead((*Parser).nextTokenIsDot)) {
+		return p.parseType()
 	}
+	var typeNode *ast.TypeNode
+	saveContextFlags := p.contextFlags
+	p.setContextFlags(ast.NodeFlagsTypeExcludesFlags, false)
+	isOptional := false
+	saveContextFlags1 := p.contextFlags
+	p.setContextFlags(ast.NodeFlagsDisallowConditionalTypesContext, false)
+	typeNode, isOptional = p.parsePostfixTypeOrHigherEx(true)
+	if isOptional {
+		typeNode = p.finishNode(p.factory.NewOptionalTypeNode(typeNode), pos)
+	}
+	p.contextFlags = saveContextFlags1
+	if !isOptional {
+		if p.token == ast.KindAmpersandToken {
+			typeNode = p.parseUnionOrIntersectionTypeRest(pos, ast.KindAmpersandToken, typeNode, (*Parser).parseTypeOperatorOrHigher)
+		}
+		if p.token == ast.KindBarToken {
+			typeNode = p.parseUnionOrIntersectionTypeRest(pos, ast.KindBarToken, typeNode, (*Parser).parseIntersectionTypeOrHigher)
+		}
+		if !p.inDisallowConditionalTypesContext() && !p.hasPrecedingLineBreak() && p.parseOptional(ast.KindExtendsKeyword) {
+			extendsType := p.doInContext(ast.NodeFlagsDisallowConditionalTypesContext, true, (*Parser).parseType)
+			p.parseExpected(ast.KindQuestionToken)
+			trueType := p.doInContext(ast.NodeFlagsDisallowConditionalTypesContext, false, (*Parser).parseType)
+			p.parseExpected(ast.KindColonToken)
+			falseType := p.doInContext(ast.NodeFlagsDisallowConditionalTypesContext, false, (*Parser).parseType)
+			typeNode = p.finishNode(p.factory.NewConditionalTypeNode(typeNode, extendsType, trueType, falseType), pos)
+		}
+	}
+	p.contextFlags = saveContextFlags
 	return typeNode
 }
 
