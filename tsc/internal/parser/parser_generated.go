@@ -2669,6 +2669,10 @@ func (p *Parser) parseTypeHeritageClauseElement() *ast.HeritageClauseElement {
 				break
 			}
 			right := p.parseRightSideOfDot(true, false, true)
+			if !ast.NodeIsPresent(right) {
+				isEntityName = false
+				break
+			}
 			typeName = p.finishNode(p.factory.NewQualifiedName(typeName, right), pos)
 		}
 		if isEntityName {

@@ -327,6 +327,10 @@ rule TypeHeritageClauseElement [pos, cat=declaration] -> HeritageClauseElement {
         break
       }
       right := @parseRightSideOfDot(true, false, true)
+      if !fn(nodeIsPresent, right) {
+        isEntityName = false
+        break
+      }
       typeName = => QualifiedName(typeName, right) [noreturn]
     }
     if var(isEntityName) {

@@ -3305,6 +3305,10 @@ export class GeneratedParser extends ParserRuntime {
                     break;
                 }
                 let right = this.parseRightSideOfDot(true, false, true);
+                if (!(this.nodeIsPresent(right))) {
+                    isEntityName = false;
+                    break;
+                }
                 typeName = this.finishNode(this.factory.NewQualifiedName(typeName, right), pos);
             }
             if (Boolean(isEntityName)) {
