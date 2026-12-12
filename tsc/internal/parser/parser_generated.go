@@ -3280,17 +3280,17 @@ func (p *Parser) parseImportOrExportSpecifier(kind ast.Kind) (isTypeOnly bool, p
 	disallowKeywords := kind == ast.KindImportSpecifier
 	var nameOk bool
 	if p.token == ast.KindTypeKeyword || (p.token == ast.KindIdentifier && p.scanner.TokenValue() == "type") {
-		typePos := p.nodePos()
+		typePos := p.identifierPos()
 		typeText := p.scanner.TokenValue()
 		p.nextTokenWithoutCheck()
 		typeEnd := p.nodePos()
 		if p.token == ast.KindAsKeyword {
-			firstAsPos := p.nodePos()
+			firstAsPos := p.identifierPos()
 			firstAsText := p.scanner.TokenValue()
 			p.nextTokenWithoutCheck()
 			firstAsEnd := p.nodePos()
 			if p.token == ast.KindAsKeyword {
-				secondAsPos := p.nodePos()
+				secondAsPos := p.identifierPos()
 				secondAsText := p.scanner.TokenValue()
 				p.nextTokenWithoutCheck()
 				secondAsEnd := p.nodePos()

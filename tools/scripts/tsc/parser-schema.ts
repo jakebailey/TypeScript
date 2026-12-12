@@ -347,6 +347,7 @@ export const HOST_CONTRACT = {
         "newNodeList": { params: "loc: TextRange, nodes: Node[]", returns: "NodeList", description: "Wrap a node slice and span into a NodeList" },
         "newModifierList": { params: "loc: TextRange, nodes: Node[]", returns: "ModifierList", description: "Wrap modifier/decorator nodes into a ModifierList with precomputed ModifierFlags" },
         "newIdentifier": { params: "text: string", returns: "Node", description: "Allocate an Identifier node (tracking top-level 'await' identifiers)" },
+        "identifierPos": { params: "", returns: "int", description: "Start position for an identifier node, skipping preceding JSDoc leading asterisks" },
         "createIdentifier": { params: "isId: bool", returns: "Node", description: "Consume current token as Identifier if isId, otherwise create missing Identifier" },
         "createIdentifierWithDiagnostic": { params: "isId: bool, diag: DiagnosticMessage", returns: "Node", description: "Like createIdentifier with a custom diagnostic on missing identifier" },
         "createMissingIdentifier": { params: "", returns: "Node", description: "Create a zero-length missing Identifier at the current position" },

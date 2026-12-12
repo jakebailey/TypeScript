@@ -3919,17 +3919,17 @@ export class GeneratedParser extends ParserRuntime {
         let disallowKeywords: any = kind == SyntaxKind.ImportSpecifier;
         let nameOk: any = false;
         if ((this.token === SyntaxKind.TypeKeyword || (this.token === SyntaxKind.Identifier && this.scanner.TokenValue() == "type"))) {
-            let typePos = this.nodePos();
+            let typePos = this.identifierPos();
             let typeText: any = this.scanner.TokenValue();
             this.nextTokenWithoutCheck();
             let typeEnd = this.nodePos();
             if (this.token === SyntaxKind.AsKeyword) {
-                let firstAsPos = this.nodePos();
+                let firstAsPos = this.identifierPos();
                 let firstAsText: any = this.scanner.TokenValue();
                 this.nextTokenWithoutCheck();
                 let firstAsEnd = this.nodePos();
                 if (this.token === SyntaxKind.AsKeyword) {
-                    let secondAsPos = this.nodePos();
+                    let secondAsPos = this.identifierPos();
                     let secondAsText: any = this.scanner.TokenValue();
                     this.nextTokenWithoutCheck();
                     let secondAsEnd = this.nodePos();

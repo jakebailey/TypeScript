@@ -1050,14 +1050,16 @@ func (p *Parser) createIdentifier(isIdentifier bool) *ast.Node {
 	return p.createIdentifierWithDiagnostic(isIdentifier, nil, nil)
 }
 
+func (p *Parser) identifierPos() int {
+	if p.scanner.HasPrecedingJSDocLeadingAsterisks() {
+		return p.scanner.TokenStart()
+	}
+	return p.nodePos()
+}
+
 func (p *Parser) createIdentifierWithDiagnostic(isIdentifier bool, diagnosticMessage *diagnostics.Message, privateIdentifierDiagnosticMessage *diagnostics.Message) *ast.Node {
 	if isIdentifier {
-		var pos int
-		if p.scanner.HasPrecedingJSDocLeadingAsterisks() {
-			pos = p.scanner.TokenStart()
-		} else {
-			pos = p.nodePos()
-		}
+		pos := p.identifierPos()
 		text := p.scanner.TokenValue()
 		p.nextTokenWithoutCheck()
 		return p.finishNode(p.newIdentifier(text), pos)

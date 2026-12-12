@@ -909,6 +909,10 @@ export class ParserRuntime {
         return this.fullStartPos;
     }
 
+    identifierPos(): number {
+        return this.nodePos();
+    }
+
     jsdocScannerInfo(): number {
         return this.jsdocScannerInfoVal;
     }

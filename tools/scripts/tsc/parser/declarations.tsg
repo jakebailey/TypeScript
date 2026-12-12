@@ -1087,19 +1087,19 @@ rule ImportOrExportSpecifier (kind: Kind) -> (isTypeOnly: bool, propertyName: No
     // import { type as } from "mod";       - isTypeOnly: true,    name: as
     // import { type as as } from "mod";    - isTypeOnly: false,   name: as,    propertyName: type
     // import { type as as as } from "mod"; - isTypeOnly: true,    name: as,    propertyName: as
-    typePos := @pos
+    typePos := @identifierPos()
     typeText := @tokenValue
     @nextTokenWithoutCheck()
     typeEnd := @pos
     if 'as' {
       // { type as ...? }
-      firstAsPos := @pos
+      firstAsPos := @identifierPos()
       firstAsText := @tokenValue
       @nextTokenWithoutCheck()
       firstAsEnd := @pos
       if 'as' {
         // { type as as ...? }
-        secondAsPos := @pos
+        secondAsPos := @identifierPos()
         secondAsText := @tokenValue
         @nextTokenWithoutCheck()
         secondAsEnd := @pos
